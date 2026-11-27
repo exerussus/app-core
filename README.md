@@ -50,6 +50,6 @@ After registering a `settings` page, add the button below to another page. AppCo
 
 ## Documentation
 
-- [AppCore reference](./Documentation~/reference.ru.md) covers the runtime, navigation, localization, AppDeck, and analytics in Russian.
-- [Changelog](./CHANGELOG.md) lists package changes by release.
-- [Editor tests](./Tests/Editor) can be run in Unity Test Runner in Edit Mode. Add `com.exerussus.app-core` to `testables` in the project’s `Packages/manifest.json` to include package tests.
+- [AppCore reference](./Documentation~/reference.en.md) covers the runtime, navigation, localization, AppDeck, and analytics.
+- [Changelog](./Documentation~/changelog.en.md) lists package changes by release.
+- [Editor tests](./Documentation~/reference.en.md#editor-tests) explains how to run the package's Edit Mode tests in Unity.

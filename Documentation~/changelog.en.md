@@ -1,0 +1,238 @@
+# AppCore changelog
+
+[English README](../README.md) · [Русская версия](../CHANGELOG.md)
+
+AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
+
+## [6.3.1]
+
+### Added
+
+- AppDeck can copy the filtered console log or a single entry. Exported logs include build information, timestamps, repeat counts, and available warning and error stacks.
+- Added `log.copy [all|errors]`, `AppDeck.ExportLog(problemsOnly)`, and `AppDeck.CopyLog(problemsOnly)`. WebGL uses the browser clipboard.
+
+### Fixed
+
+- Console toolbar buttons now use text labels that render with the configured fonts. The search field shrinks on narrow screens.
+- Copying the log includes every matching entry and its metadata.
+
+## [6.3.0]
+
+### Added
+
+- Page, popup, and fragment controllers expose `Track(IDisposable)`, `MountToken`, and `OnUnmount()`. `AppRunner.LifetimeToken` covers the runner's lifetime.
+- `LoadingScreen.Text` resolves caret-prefixed localization keys.
+- Shared localization usage rules through `LocUsageIndex`, key normalization through `LocUsages.NormalizeKey`, and separate rename planning and application.
+- `FileAnalyticsStore.WaitIdle` and an attempt-aware `AppAnalytics.Fail(id, attempt, retryAfter)` overload.
+
+### Changed
+
+- Built-in `APPCORE_*` keys are excluded from unused-key reports.
+- AppDeck unwraps a fully quoted trailing argument.
+- The analytics file store writes in order on a background thread. Shutdown can wait up to three seconds for pending writes. Persistent queue limits use UTF-8 bytes.
+
+### Fixed
+
+- Popup operations share the mount and unmount paths. Duplicate opens are handled by stack position, and page navigation waits for popup operations to finish.
+- Back navigation consumes history when a transition starts. Startup and loading-screen timers use unscaled time and cancel on runner teardown.
+- Event subscribers are isolated from each other's exceptions. The navigator releases its subscriptions, and navigation and screen-metrics state resets when Domain Reload is disabled.
+- Loading screen visibility follows the latest show or hide request. Moving a fragment to another host deactivates its previous presentation.
+- Navigation to a view without UXML keeps the current page and reports the error. Missing startup configuration shows the critical screen. Restart also works for scenes outside Build Settings.
+- AppSound cleans up after Play Mode, retains the master volume across reloads, and honors focus-based pausing.
+- Localization preserves package-owner ordering, ignores conflicting auto-loaded packages, and invalidates caches when passes change inside a batch.
+- Localization usage scans report cancelled or unreadable files, distinguish whole YAML values and known prefixes, and skip C# comments and binary assets. Ambiguous identifiers are left alone during rename.
+- Analytics replaces queue files atomically, bounds the disk queue before loading, and ignores late failures.
+- AppDeck does not split an action form's quoted semicolon into a new command. Execution requires the main thread, and captured output resets between runs.
+
+### Removed
+
+- The internal AppRunner main-thread dispatcher and the unused `SwitchWithFakeLoading` method.
+
+## [6.2.0]
+
+- Added localization packages through `LocPackage`, `SetPackages`, `ClearPackages`, and `PackagesOf`. Package layers sit between the base table and explicit overrides. File-backed packages support reload.
+- Added lenient parsing, package masks and exclusions, auto-loading or project-owned loading, and configurable usage patterns.
+- Added `LocPackageCatalog` and `ILocPackageProvider`, the merged `LocWorkspace`, usage indexing and rename tools, and the `[LocKey]` editor picker.
+- Generated keys, font checks, and build validation include module packages. Usage scans map `L.X` constants back to dotted keys.
+
+## [6.1.1]
+
+- Added `AppRunner.IsChangingPage` and a `CriticalQuit` callback for critical screens and boot fallback overlays.
+- Fixed popup markup teardown, including popups without controllers. A new emergency overlay replaces the previous one.
+
+## [6.1.0]
+
+- Added editor APIs for creating, deleting, and inspecting views, generating controllers, configuring pages, and managing the runner and its scene objects.
+- `AppNavigation` manages view IDs and generates the same navigation files as the Nexus App page.
+- Added `AppDeck.ExecuteCaptured` and `AppDeck.ListCommands()`.
+
+## [6.0.1]
+
+- Documented analytics enablement, generated events, player profiles, packet formats, adapters, WebGL, memory limits, and the Nexus upgrade order.
+
+## [6.0.0]
+
+### Breaking changes
+
+- New analytics settings disable the module and collection by default. Existing serialized settings keep their values.
+- WebGL always uses the lean in-memory queue. Delivery now runs on a hidden component rather than a global player-loop hook.
+- Waiting packets count toward queue limits. In-flight delivery is bounded separately. A storage error switches the module to memory.
+
+### Added
+
+- Added `SetProfileId(id)` and `RetryNow()`, WebGL adapter guidance, and analytics Edit Mode tests.
+
+### Fixed
+
+- Analytics handles storage failures and invalid settings safely, avoids redundant PlayerPrefs writes, and preserves the build hash in packet headers.
+- Pause and quit deliver queued packets before the flush callback. WebGL reacts to page visibility. Browser listeners are removed on shutdown.
+- File export uses an invariant date format. The runtime avoids relying on implicit exceptions in WebGL builds.
+
+## [5.0.0]
+
+### Breaking changes
+
+- Analytics reports now use editor-only views in `Assets/App/Settings/Editor/AnalyticsReport.json`. The editor migrates the previous event-role settings when available.
+- Run labels, outcomes, and the primary interval come from project configuration. Focus events were removed, while mobile and WebGL lifecycle handling still closes packets.
+
+### Added
+
+- Report views cover counts, intervals, funnels, breakdowns, distributions, outcomes, timelines, ratios, conversions, time series, activity, retention, progression, heatmaps, correlation, transitions, state, and resource flow.
+- Views support bindings from event keys, filters, computed fields, dimensions, period comparison, export profiles, and shared catalog metadata.
+- Added `AppAnalytics.SetProperty(name, value)` and precomputed aggregates and timeline data in HTML reports.
+
+## [4.8.2]
+
+- HTML reports track the main interval in the overview and per-tag tables. Added interval-duration and time-share cards, catalog labels, and more compact daily and funnel charts.
+
+## [4.8.1]
+
+- Fixed reading concatenated JSONL, decimal formatting for semicolon-delimited CSV, collisions with reserved CSV column names, and anonymization of profile fields.
+- Fixed HTML sorting, malformed page links, and timeline rendering when game time is invalid.
+
+## [4.8.0]
+
+- Added editor analytics reports with event roles, named intervals, session and run summaries, funnels, profile anonymization, filtering, and packet and event deduplication.
+- Added standalone HTML, CSV ZIP, JSON, and combined JSONL export. Run headers now include `runStart` for placement within a session.
+
+## [4.7.1]
+
+- Hardened analytics against adapter reentrancy, storage exceptions, invalid retry delays, oversized numeric values, and malformed JSON field names.
+- Packet buffers allocate lazily. Startup enforces queue limits and clears temporary files. Play Mode shutdown cleans up even with Domain Reload disabled.
+- Added WebGL page-visibility handling and corrected generated event naming, documentation, and catalog sorting.
+
+## [4.7.0]
+
+- Introduced the analytics module, typed event catalog, generated `AppEvents`, player profiles and consent, session and run APIs, and game-time tracking.
+- Added JSONL packet delivery with disk persistence or lean memory mode, delivery leases, retries, and a project adapter interface.
+- Added analytics and profile commands in AppDeck plus editor catalog validation and build integration.
+
+## [4.6.0]
+
+- Added the optional AppCore audio module with hierarchical sound keys, defaults, variants, pitch and volume controls, cooldowns, mixer groups, and pooled voices.
+- Added generated sound IDs, clip conventions, catalog validation and preview tools, Nexus integration, and sound tests.
+
+## [4.5.0]
+
+- Added named formatting arguments and cached templates with a numeric format allowlist. Unknown tokens stay available to project processors. Generic overloads format numbers without boxing.
+- Added `ILocPass` pattern and text stages, dependency refresh, missing-key resolvers, bare-key APIs, and startup or batch-mode localization overrides.
+- AppDeck can list localization passes and resolved missing keys. Added localization Edit Mode tests.
+- Missing positional arguments preserve just their own tokens. Caret-prefixed and bare keys use the same cache.
+
+## [4.4.0]
+
+- Added localization with the `.loc` format, editor importing, language and plural rules, fallbacks, and runtime patch layers with mod restrictions.
+- Added localized UI bindings, live text processors, layer tracing, AppDeck inspection commands, generated keys, and build-time key checks.
+- Font baking scans localization tables for required characters.
+
+## [4.3.1]
+
+- Fixed controller attachment for declarations such as `public sealed partial class`. An already compiled controller with generated fields can be attached without rewriting files.
+
+## [4.3.0]
+
+- Exposed the build-step contract so assemblies can contribute steps to the Nexus build pipeline.
+- Added completed-step IDs and lookup of the last artifact by extension.
+
+## [4.2.4]
+
+- AppDeck console entry details scroll and allow text selection, so long output and stack traces are readable.
+
+## [4.2.3]
+
+- AppDeck settings are added to the active build profile's Preloaded Assets. Development builds report missing settings.
+
+## [4.2.2]
+
+- The version overlay, AppDeck controls, and pinned metrics now respect the safe area.
+
+## [4.2.1]
+
+- Added `AppDeck.PickAt(screenPosition)` for custom cursors and `HardwareCursorHidden` for projects that draw their own pointer.
+- Fixed action-form target fields and suggestions, the initial target label, and a runtime cursor warning.
+
+## [4.2.0]
+
+- Added external argument insertion, project-defined target resolvers, and hit testing through `AppDeck.IsOverWindow`.
+- Removed the built-in physics target picker and its settings. Projects own their target selection.
+
+## [4.1.1]
+
+- AppDeck writes its Preloaded Assets registration immediately.
+
+## [4.1.0]
+
+- Introduced AppDeck with Console, Actions, Metrics, and a pinned metrics HUD. The overlay offers drawer and full-screen modes.
+- Added typed command signatures, suggestions, history, filtered logs, action forms, gauges, counters, and trends. Activation is controlled by `AppDeckSettings`.
+
+## [4.0.0]
+
+### Breaking changes
+
+- Moved project configuration under `Assets/App` and standardized paths through `AppCorePaths`. Use **Exerussus → App → Migrate to 4.0** to migrate open scenes.
+- View IDs now determine the object, controller, and UXML. A single UXML uses `FullLayer` and `SafeLayer`. The editor generates typed bindings and fragment IDs.
+- Replaced legacy Back and cursor hooks with page settings, simplified view manipulators, and removed the old pipeline based on USS sound tags, payloads, and external signals.
+
+### Added
+
+- Added `AppSignals` and `SignalButton`, build stamping and a version overlay, font baking and validation, and editor tools for validating and syncing views.
+
+## [3.0.0]
+
+### Breaking changes
+
+- Raised the Unity requirement to 6.5 and moved from `UIDocument` to `PanelRenderer`. Transfer panel settings, source asset, and sorting when migrating a scene.
+- This release used separate `fullTree` and `safeTree` slots. Replace old named safe-area containers and change `IAppView.Root` references to `VisualElement`. Override `BuildFallbackBackdrop` and `BuildFallbackContent` for custom screens.
+- Frame cropping now shares a content root and uses the panel's reference aspect ratio. Runtime changes use a copy of Panel Settings. Disable `frameToReferenceAspect` if the project needs the full width.
+
+### Added
+
+- Added replaceable `AppFragment` content, `FragmentHost`, typed fragment IDs, and optional teardown on hide.
+- Added versioned safe-area and frame metrics, reference-aspect bars, and the optional `ScreenFrameCamera`.
+
+## [2.1.2]
+
+- Named page, popup, and fallback screen roots for the UI Toolkit Debugger.
+- Changed page-root picking so its empty wrapper no longer blocks world-space input. Popups retain their modal behavior.
+
+## [2.1.1]
+
+- Fixed a stale local variable in the main-thread queue drain that prevented 2.1.0 from compiling.
+
+## [2.1.0]
+
+- Added optional page prewarming. Lazy mounting remains the default, and mount events reach initialized services.
+- Fixed popup-aware Back handling, view initialization order, popup controller dependency injection, and duplicate navigation entries and ID diagnostics.
+- Optimized navigation enumeration and reused the main-thread queue drain buffer.
+
+## [2.0.1]
+
+- Fixed first-mount popup manipulators and removed the dependency between button navigation and UI sound configuration.
+- Fixed view sound overrides and per-button payload cleanup.
+- Loading-screen fades now use unscaled time. Removed noisy runtime logs.
+
+## [2.0.0]
+
+- Reorganized subsystems and renamed the assemblies to `Exerussus.AppCore` and `Exerussus.AppCore.Editor`.
+- Renamed IDs, service registries, navigation settings, and related types. Updated boot progress to expose `BootState` and preserved serialized runner field mappings.
+- Fixed player builds that included editor-only code, qualified the external signal call, and split `AppRunner` into partial files.
