@@ -4,6 +4,14 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [6.4.0]
+
+### Added
+
+- Probes: switchable debug modes driven by the `probe` command (list, toggle, masks, arguments, `off`, `dump`, `copy`). Adds `IProbe`, `IProbeTick`, `ProbeBase`, `[Probe(scope)]` discovery, `Probes.Enter/Exit` scopes, `Probes.Register/Unregister`, remembered state, and `ProbePoint<T>`. Game-side calls are `[Conditional]` on UNITY_EDITOR, DEVELOPMENT_BUILD, and APPCORE_PROBES. Disabled probes cost nothing.
+- PRB, a compact record format for probes: `ProbeLog.Define`, allocation-free rows, one file per run in `Probes/` (project root with `.gitignore` in the editor, next to the executable or in `persistentDataPath` in builds), and in-memory records printed to the console on WebGL. `PrbFile` reads, filters, and converts to PRB, JSON, or CSV.
+- AppDeck: named `name=value` arguments after positional ones; `name="a b"` keeps spaces.
+
 ## [6.3.1]
 
 ### Added

@@ -3,6 +3,19 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [6.4.0]
+
+### Добавлено
+
+- Пробы: переключаемые отладочные режимы с командой `probe` (список, вкл/выкл, маски, аргументы, `off`,
+  `dump`, `copy`). `IProbe`, `IProbeTick`, `ProbeBase`, `[Probe(scope)]` с поиском при старте, скоупы
+  `Probes.Enter/Exit`, ручные `Probes.Register/Unregister`, память включения, `ProbePoint<T>`. Вызовы игры
+  помечены `[Conditional]` (UNITY_EDITOR, DEVELOPMENT_BUILD, APPCORE_PROBES). Выключенная проба ничего не стоит.
+- PRB — сжатый формат записей проб: `ProbeLog.Define`, строки без аллокаций, один файл на запуск в
+  `Probes/` (редактор — корень проекта с `.gitignore`, сборка — рядом с исполняемым файлом или
+  `persistentDataPath`), WebGL — память и вывод в консоль. `PrbFile` — чтение, фильтры, PRB/JSON/CSV, сводка.
+- AppDeck: именованные аргументы `имя=значение` после позиционных, `имя="a b"` — с пробелами.
+
 ## [6.3.1]
 
 ### Добавлено

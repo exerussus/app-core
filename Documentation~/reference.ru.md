@@ -363,6 +363,9 @@ nexus app.deck "analytics.status" | app.deck --list
   версия, платформа), строки `[чч:мм:сс] Тип сообщение ×N`, стеки предупреждений и ошибок. «Копировать запись» в
   панели деталей — выбранная запись со стеком. Команда `log.copy [all|errors]`, из кода `AppDeck.CopyLog()` /
   `AppDeck.ExportLog()`. На WebGL — в буфер браузера (`navigator.clipboard`, запасной путь — `execCommand`).
+- **Именованные аргументы.** После позиционных — `имя=значение`, как в Python: `give sword count=3`,
+  `say text="a b; c"`. Позиционный после именованного и один аргумент дважды — ошибка; слово с «=», чьё имя
+  не совпало ни с одним аргументом, — обычное значение.
 - **Из кода.** `AppDeck.Execute` / `ExecuteCaptured` — только с главного потока: с другого команда не
   выполняется (в редакторе и dev-сборке — ошибка в лог). Хвостовой аргумент, целиком взятый в кавычки,
   раскрывается: `echo "a; b"` печатает `a; b`.
@@ -387,6 +390,88 @@ AppDeck.UnregisterAll(owner);                                 // снять вс
 ```
 
 Регистрируйте не раньше `BeforeSceneLoad`: на `SubsystemRegistration` реестры сбрасываются.
+
+## Пробы
+
+Проба — переключаемый отладочный режим: подробные логи, рисование, мок за интерфейсом, бот на своём герое,
+метрики мира. Включается и выключается только командой `probe`. Выключенная проба ничего не стоит: нет тика,
+подписок, подмен и буферов.
+
+- **Контракт.** `IProbe`: `Id` (`combat.hits`), `Purpose` (одна строка), `Signature` (как у команд),
+  `Enable(CommandContext args)` / `Disable()`. Кадр — через `IProbeTick.Tick()` (LateUpdate), только пока
+  включена. Конструктор дешёвый, всё берётся в `Enable` и возвращается в `Disable`.
+- **Где живут.** Отдельная сборка `<Game>.Probes` с
+  `defineConstraints: UNITY_EDITOR || DEVELOPMENT_BUILD || APPCORE_PROBES`. `[Probe]` / `[Probe("battle")]` —
+  AppCore находит тип один раз при старте и создаёт конструктором без параметров.
+- **Скоупы.** Игра отмечает, где она: `Probes.Enter("battle", owner)`, `Probes.Exit(owner)`. Проба со скоупом
+  есть, только пока он открыт; закрытие выключает её. Разово — `Probes.Register(probe, owner, scope)` и
+  `Probes.Unregister(owner)`. Эти вызовы и `ProbePoint<T>.Emit` помечены `[Conditional]` на те же символы —
+  в релизе их нет.
+- **Память.** Включённая проба и её аргументы запоминаются: при новом входе в скоуп она включается снова (в
+  пределах запуска; в редакторе и dev-сборке — и между запусками).
+- **Точки пробы.** `ProbePoint<T>.Emit(in value)` — данные, которых игра не публикует. Без слушателя — одна
+  проверка; проба подписывается `Listen` в `Enable` и снимается `Unlisten` в `Disable`.
+- **Сеть.** `Probes.TickSource = () => tick` — строки кадров PRB несут и тик.
+
+```
+probe                      список: on / off / wait (ждёт скоуп) / - (скоуп закрыт)
+probe combat.hits          переключить
+probe combat.hits on|off
+probe ai.bot me aggr=0.7   включить с аргументами (включена — перезапуск)
+probe combat.*             маска (on|off — явно)
+probe off                  выключить всё и забыть
+probe dump | probe copy    путь к файлу (или записи в консоль) | записи в буфер обмена
+```
+
+```csharp
+[Probe("battle")]
+sealed class HitsProbe : ProbeBase
+{
+    ProbeRecord _hit;
+    public override string Id => "combat.hits";
+    public override string Purpose => "Удары и урон";
+
+    public override void Enable(CommandContext args)
+    {
+        _hit = ProbeLog.Define(this, "hit", "src dst dmg.2 crit");
+        ProbePoint<HitEvent>.Listen(OnHit);
+    }
+
+    public override void Disable() => ProbePoint<HitEvent>.Unlisten(OnHit);
+
+    void OnHit(in HitEvent e) => _hit.Row().Int(e.Src).Int(e.Dst).Float(e.Damage).Bool(e.Crit).End();
+}
+```
+
+### PRB — записи проб
+
+Пробы пишут только через `ProbeLog`: схема записи один раз, дальше только значения.
+
+- **Где.** Редактор — `Probes/` в корне проекта рядом с `Assets` (AppCore создаёт её с `.gitignore` «*», как
+  только в проекте появляются пробы). Сборка — `Probes/` рядом с исполняемым файлом (macOS — рядом с `.app`),
+  если туда можно писать, иначе `persistentDataPath/Probes`. WebGL — память (предел `ProbeLog.MemoryLimit`),
+  вывод в консоль одной записью по `probe dump` и когда выключилась последняя проба.
+- **Файл.** Один на запуск: `<yyyyMMdd-HHmmss>.prb`. Открывается при первой строке; на диск — порциями из
+  фонового потока.
+
+```
+#prb 1 app=jopa v=0.4.2 plat=WindowsEditor run=20261201-0205
+@a ai.bot:act act arg              схема: тег, проба:запись, колонки (.n — знаков после точки)
+@b combat.hits:hit src dst dmg.2 crit
+>1 16                              кадр: Δкадров Δмс [Δтик]; строки кадра — без времени
+$1=fireball                        словарь: дальше $1
+a cast $1
+b 7 12 34.5 1                      1/0, - пропуск, \s пробел
+! bot lost target                  свободная строка (ProbeLog.Note)
+>=812 13520                        абсолютный кадр (после обрезки памяти)
+```
+
+- **Запись.** `ProbeLog.Define(probe, "hit", "src dst dmg.2 crit")` → `ProbeRecord`;
+  `record.Row().Int(..).Float(..).Bool(..).Text(..).Sym(..).Missing().End()` — без аллокаций (`Sym` — первый
+  раз). Дробные — с точностью колонки (по умолчанию 3), без хвостовых нулей.
+- **Чтение.** `PrbFile.Load(path)` / `Parse(text)`: строки с абсолютными кадром, мс и тиком; `ResolveTags`,
+  `Select(tags, where, tail)`, `ToPrb`, `ToJson`, `ToCsv`, `Stats`. Агенту — Nexus:
+  `nexus probe.read [last|<файл>] [--tag hit] [--where dst=12] [--tail 200] [--stats] [--json|--csv]`.
 
 ## Аналитика
 

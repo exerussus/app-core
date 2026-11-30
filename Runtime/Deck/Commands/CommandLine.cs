@@ -37,7 +37,8 @@ namespace Exerussus.AppCore.Deck
     /// <summary>
     /// Разбор строки команды без аллокаций: токены — диапазоны в исходной строке.
     /// Разделители: пробелы; <c>;</c> вне кавычек — конец команды (несколько команд в строке);
-    /// <c>"..."</c> — токен с пробелами, внутри <c>\"</c> и <c>\\</c>.
+    /// <c>"..."</c> — токен с пробелами, внутри <c>\"</c> и <c>\\</c>. Именованный аргумент
+    /// <c>имя="a b"</c> — один токен: кавычки сразу после <c>=</c> держат пробелы.
     /// Чистые функции, состояния нет.
     /// </summary>
     public static class CommandLine
@@ -110,7 +111,25 @@ namespace Exerussus.AppCore.Deck
                 else
                 {
                     int s = i;
-                    while (i < end && !char.IsWhiteSpace(text[i])) i++;
+                    while (i < end && !char.IsWhiteSpace(text[i]))
+                    {
+                        // имя="a b" — кавычки сразу после «=» держат пробелы до закрывающей
+                        if (text[i] == '"' && i > s && text[i - 1] == '=')
+                        {
+                            i++;
+                            while (i < end && text[i] != '"')
+                            {
+                                if (text[i] == '\\' && i + 1 < end) i++;
+                                i++;
+                            }
+
+                            if (i < end) i++;
+                            continue;
+                        }
+
+                        i++;
+                    }
+
                     tokens[count++] = new TokenRange(s, i - s, s, i, false, false);
                 }
             }
