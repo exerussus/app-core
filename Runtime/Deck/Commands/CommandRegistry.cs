@@ -287,9 +287,27 @@ namespace Exerussus.AppCore.Deck
                 return false;
             }
 
-            CommandSpec spec = _specs[slot];
-            CommandHandler handler = _handlers[slot];
+            return Run(_specs[slot], _handlers[slot], line, start, end, tokens.Slice(0, count), source, target);
+        }
 
+        /// <summary>
+        /// Выполнить строку <c>«имя аргументы…»</c> обработчиком, которого нет в реестре (пробы и прочие
+        /// владельцы своих сигнатур). Первый токен — имя, он не разбирается. Ошибки печатаются как у команд.
+        /// </summary>
+        internal bool ExecuteWith(CommandSpec spec, CommandHandler handler, string line, CommandSource source, DeckTarget target)
+        {
+            if (spec == null || handler == null || line == null) return false;
+
+            Span<TokenRange> tokens = stackalloc TokenRange[CommandLine.MaxTokens];
+            int count = CommandLine.Tokenize(line, 0, line.Length, tokens);
+            if (count == 0) return false;
+
+            return Run(spec, handler, line, 0, line.Length, tokens.Slice(0, count), source, target);
+        }
+
+        private bool Run(CommandSpec spec, CommandHandler handler, string line, int start, int end,
+                         ReadOnlySpan<TokenRange> tokens, CommandSource source, DeckTarget target)
+        {
             if (_depth >= 16)
             {
                 AppDeck.Print($"«{spec.Name}»: слишком глубокая вложенность команд — похоже на цикл.", DeckLogType.Error);
@@ -300,7 +318,7 @@ namespace Exerussus.AppCore.Deck
             CommandContext ctx = _contexts[_depth];
             ctx.Begin(spec, source, target, line, start, end);
 
-            if (!BindArgs(spec, line, tokens.Slice(0, count), end, ctx.Values, target, out string error))
+            if (!BindArgs(spec, line, tokens, end, ctx.Values, target, out string error))
             {
                 ctx.End();
                 AppDeck.Print($"{error}\n  {spec.Signature}", DeckLogType.Error);
@@ -327,71 +345,172 @@ namespace Exerussus.AppCore.Deck
 
         // ---------------------------------------------------------------- аргументы
 
+        /// <summary>
+        /// Разложить токены по аргументам. Сначала позиционные, потом именованные <c>имя=значение</c>
+        /// (как в Python): позиционный после именованного — ошибка. Токен с «=», чьё имя не совпало ни с
+        /// одним аргументом, — обычное позиционное значение (<c>echo a=b</c> печатает <c>a=b</c>).
+        /// </summary>
         private static bool BindArgs(CommandSpec spec, string line, ReadOnlySpan<TokenRange> tokens, int statementEnd,
                                      ArgValue[] values, DeckTarget target, out string error)
         {
             ArgSpec[] args = spec.Args;
-            int given = tokens.Length - 1;
+            int n = args.Length;
 
-            if (given > args.Length && (args.Length == 0 || args[args.Length - 1].Kind != ArgKind.Rest))
+            // какие аргументы получили значение именем; аргументов у команды единицы — маски хватает
+            ulong named = 0;
+            int positional = 0;
+            var seenNamed = false;
+
+            for (var t = 1; t < tokens.Length; t++)
             {
-                error = $"«{spec.Name}»: лишние аргументы (ждёт {args.Length}, дано {given}).";
-                return false;
-            }
+                TokenRange token = tokens[t];
+                int index = NamedIndex(args, line, token, out TokenRange valueToken);
 
-            for (var i = 0; i < args.Length; i++)
-            {
-                ArgSpec arg = args[i];
-                int t = i + 1;
-
-                if (t >= tokens.Length)
+                if (index >= 0)
                 {
-                    if (arg.Kind == ArgKind.Target)
-                    {
-                        values[i].Target = target;
-                        values[i].Present = target.IsValid || arg.HasDefault;
-                        continue;
-                    }
+                    ArgSpec namedArg = args[index];
+                    ulong bit = index < 64 ? 1UL << index : 0;
 
-                    if (arg.HasDefault)
+                    if (index < positional || (named & bit) != 0)
                     {
-                        values[i] = arg.DefaultValue;
-                        continue;
-                    }
-
-                    if (!arg.Optional)
-                    {
-                        error = $"«{spec.Name}»: не хватает аргумента «{arg.Name}».";
+                        error = $"«{spec.Name}»: аргумент «{namedArg.Name}» задан дважды.";
                         return false;
                     }
 
+                    if (namedArg.Kind == ArgKind.Rest)
+                    {
+                        values[index].Text = CommandLine.Value(line, valueToken);
+                        values[index].Present = true;
+                    }
+                    else if (!TryParse(namedArg, line, valueToken, target, ref values[index], out error))
+                    {
+                        error = $"«{spec.Name}»: {error}";
+                        return false;
+                    }
+
+                    named |= bit;
+                    seenNamed = true;
                     continue;
                 }
 
+                if (seenNamed)
+                {
+                    error = $"«{spec.Name}»: «{CommandLine.Value(line, token)}» — позиционный аргумент после именованных.";
+                    return false;
+                }
+
+                if (positional >= n)
+                {
+                    error = $"«{spec.Name}»: лишние аргументы (ждёт {n}, дано {CountGiven(tokens)}).";
+                    return false;
+                }
+
+                ArgSpec arg = args[positional];
+
                 if (arg.Kind == ArgKind.Rest)
                 {
-                    int s = tokens[t].OuterStart;
+                    int s = token.OuterStart;
                     int e = statementEnd;
                     while (e > s && char.IsWhiteSpace(line[e - 1])) e--;
 
                     // хвост — один закрытый токен в кавычках (форма экранирует «;»): раскрыть, иначе — текст как есть
-                    TokenRange token = tokens[t];
-                    values[i].Text = token.Quoted && token.OuterEnd == e && token.OuterEnd == token.End + 1
+                    values[positional].Text = token.Quoted && token.OuterEnd == e && token.OuterEnd == token.End + 1
                         ? CommandLine.Value(line, token)
                         : line.Substring(s, statementEnd - s).Trim();
-                    values[i].Present = true;
+                    values[positional].Present = true;
+                    positional++;
                     break;
                 }
 
-                if (!TryParse(arg, line, tokens[t], target, ref values[i], out error))
+                if (!TryParse(arg, line, token, target, ref values[positional], out error))
                 {
                     error = $"«{spec.Name}»: {error}";
+                    return false;
+                }
+
+                positional++;
+            }
+
+            // не заданные ни позицией, ни именем: цель, умолчание или ошибка
+            for (int i = positional; i < n; i++)
+            {
+                if (i < 64 && (named & (1UL << i)) != 0) continue;
+
+                ArgSpec arg = args[i];
+
+                if (arg.Kind == ArgKind.Target)
+                {
+                    values[i].Target = target;
+                    values[i].Present = target.IsValid || arg.HasDefault;
+                    continue;
+                }
+
+                if (arg.HasDefault)
+                {
+                    values[i] = arg.DefaultValue;
+                    continue;
+                }
+
+                if (!arg.Optional)
+                {
+                    error = $"«{spec.Name}»: не хватает аргумента «{arg.Name}».";
                     return false;
                 }
             }
 
             error = null;
             return true;
+        }
+
+        private static int CountGiven(ReadOnlySpan<TokenRange> tokens) => tokens.Length - 1;
+
+        /// <summary>
+        /// Токен — именованный аргумент <c>имя=значение</c>? Возвращает индекс аргумента и диапазон значения
+        /// (кавычки вокруг значения снимаются). -1 — токен позиционный.
+        /// </summary>
+        private static int NamedIndex(ArgSpec[] args, string line, in TokenRange token, out TokenRange value)
+        {
+            value = default;
+            if (token.Quoted || args.Length == 0) return -1;
+
+            ReadOnlySpan<char> span = token.Span(line);
+            int eq = span.IndexOf('=');
+            if (eq <= 0) return -1;
+
+            ReadOnlySpan<char> name = span.Slice(0, eq);
+            int index = -1;
+            for (var i = 0; i < args.Length; i++)
+            {
+                if (!name.Equals(args[i].Name.AsSpan(), StringComparison.OrdinalIgnoreCase)) continue;
+
+                index = i;
+                break;
+            }
+
+            if (index < 0) return -1;
+
+            int start = token.Start + eq + 1;
+            int length = token.Length - eq - 1;
+
+            if (length >= 2 && line[start] == '"' && line[start + length - 1] == '"')
+            {
+                var escaped = false;
+                for (int i = start + 1; i < start + length - 1; i++)
+                {
+                    if (line[i] != '\\') continue;
+
+                    escaped = true;
+                    break;
+                }
+
+                value = new TokenRange(start + 1, length - 2, start, start + length, true, escaped);
+            }
+            else
+            {
+                value = new TokenRange(start, length, start, start + length, false, false);
+            }
+
+            return index;
         }
 
         /// <summary>Разобрать значение одного аргумента из токена.</summary>
@@ -515,7 +634,7 @@ namespace Exerussus.AppCore.Deck
         }
 
         /// <summary>Разобрать умолчания один раз при регистрации: битое умолчание — ошибка регистрации, а не вызова.</summary>
-        private static void PrepareDefaults(CommandSpec spec)
+        internal static void PrepareDefaults(CommandSpec spec)
         {
             ArgSpec[] args = spec.Args;
             for (var i = 0; i < args.Length; i++)

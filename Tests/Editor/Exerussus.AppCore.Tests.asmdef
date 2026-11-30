@@ -4,6 +4,7 @@
     "references": [
         "Exerussus.AppCore",
         "Exerussus.AppCore.Editor",
+        "Exerussus.AppCore.Deck",
         "Exerussus.AppCore.Analytics",
         "Exerussus.AppCore.Audio",
         "Exerussus.AppCore.Audio.Editor",

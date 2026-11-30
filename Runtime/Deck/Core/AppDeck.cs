@@ -76,6 +76,8 @@ namespace Exerussus.AppCore.Deck
 
             _mainThreadId = Thread.CurrentThread.ManagedThreadId;
 
+            ProbeRegistry.Reset();
+
             // логи ловим с самого начала: бут, загрузка сцены — всё попадёт в консоль.
             // Если настройка скажет «выключено», подписка снимется в Boot.
             _intake = new LogIntake(2048);

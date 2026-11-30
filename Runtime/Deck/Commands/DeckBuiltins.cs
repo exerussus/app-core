@@ -67,6 +67,8 @@ namespace Exerussus.AppCore.Deck
                    .Summary("Снять выбранную цель")
                    .Run(ctx => AppDeck.ClearTarget())
                    .Register(owner);
+
+            ProbeCommands.Register();
         }
 
         private static void CollectCommands(ReadOnlySpan<char> prefix, List<string> results, int max)

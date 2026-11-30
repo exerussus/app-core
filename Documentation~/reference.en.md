@@ -194,6 +194,7 @@ Commands that generate C# wait for compilation. New controllers attach after dom
 - Use the grave-accent key to toggle the window, Shift plus that key to switch layouts, and Esc to close suggestions or the window.
 - `AppDeck.BlocksInput`, `IsTyping`, and `OpenChanged` help coordinate game input. Projects provide their own target selection with `SetTarget` and `RegisterTargetResolver`.
 - The console's copy action exports entries matching filters and search, including timestamps and available stacks. Use `log.copy [all|errors]`, `AppDeck.CopyLog()`, or `AppDeck.ExportLog()`. WebGL copies to the browser clipboard.
+- Named arguments follow positional ones, Python-style: `give sword count=3`, `say text="a b; c"`. A positional argument after a named one, or the same argument twice, is an error; a word with `=` whose name matches no argument stays a plain value.
 - Register at `BeforeSceneLoad` or later. `Execute` and `ExecuteCaptured` run on the main thread. A trailing argument entirely in quotes is unwrapped.
 
 ~~~csharp
@@ -209,6 +210,37 @@ var selected = AppDeck.AddCounter("ui.selections", "UI", track: true, owner: own
 AppDeck.Count(selected);
 AppDeck.UnregisterAll(owner);
 ~~~
+
+## Probes
+
+A probe is a switchable debug mode: verbose logs, drawing, a mock behind an interface, a bot driving the local hero, world metrics. Probes are toggled only with the `probe` console command. A disabled probe costs nothing: no tick, subscriptions, swaps, or buffers.
+
+- **Contract.** `IProbe`: `Id` (`combat.hits`), `Purpose` (one line), `Signature` (command syntax), `Enable(CommandContext args)` and `Disable()`. Per-frame work goes through `IProbeTick.Tick()` (LateUpdate) only while enabled. `ProbeBase` covers probes without arguments.
+- **Assembly.** Keep probes in `<Game>.Probes` with `defineConstraints: UNITY_EDITOR || DEVELOPMENT_BUILD || APPCORE_PROBES`. Types marked `[Probe]` or `[Probe("battle")]` are discovered once at startup and created with a parameterless constructor.
+- **Scopes.** The game marks where it is with `Probes.Enter("battle", owner)` and `Probes.Exit(owner)`. A scoped probe exists only while its scope is open; closing the scope disables it. `Probes.Register(probe, owner, scope)` and `Probes.Unregister(owner)` handle one-off probes. These calls and `ProbePoint<T>.Emit` are `[Conditional]` on the same symbols, so release builds drop them.
+- **Memory.** Enabled probes and their arguments are remembered and re-enabled when the scope opens again, within a run and, in the editor and development builds, across runs.
+- **Probe points.** `ProbePoint<T>.Emit(in value)` publishes data the game does not otherwise expose. Without listeners it is a null check. Probes call `Listen` in `Enable` and `Unlisten` in `Disable`.
+- **Network tick.** Set `Probes.TickSource` to add the tick to PRB frame lines.
+
+~~~
+probe                      list: on / off / wait (scope closed, remembered) / - (scope closed)
+probe combat.hits          toggle
+probe combat.hits on|off
+probe ai.bot me aggr=0.7   enable with arguments (restarts if enabled)
+probe combat.*             mask (on|off explicitly)
+probe off                  disable everything and forget
+probe dump | probe copy    file path (or records into the console) | records to the clipboard
+~~~
+
+### PRB probe records
+
+Probes write only through `ProbeLog`: a record schema once, then values.
+
+- **Location.** Editor: `Probes/` at the project root next to `Assets`; AppCore creates it with a `*` `.gitignore` once the project has probes. Builds: `Probes/` next to the executable (next to the `.app` on macOS) when writable, otherwise `persistentDataPath/Probes`. WebGL keeps records in memory (`ProbeLog.MemoryLimit`) and prints them to the console on `probe dump` and when the last probe turns off.
+- **File.** One per run, `<yyyyMMdd-HHmmss>.prb`, opened on the first row and written in chunks by a background thread.
+- **Format.** `#prb 1 …` header; `@<tag> <probe>:<record> <col> <col.2>` schema (`.n` is decimal places); `>Δframes Δms [Δtick]` frame line only when a new frame writes, `>=` for an absolute frame; `$n=text` dictionary; rows `<tag> v v v` with `1`/`0`, `-` for missing, `\s` for a space; `! text` for free lines.
+- **Writing.** `ProbeLog.Define(probe, "hit", "src dst dmg.2 crit")` returns a `ProbeRecord`; `record.Row().Int(..).Float(..).Bool(..).Text(..).Sym(..).Missing().End()` writes without allocations (except the first `Sym` of a string).
+- **Reading.** `PrbFile.Load(path)` or `Parse(text)` restores absolute frame, ms, and tick; `ResolveTags`, `Select(tags, where, tail)`, `ToPrb`, `ToJson`, `ToCsv`, and `Stats` filter and convert. Agents use `nexus probe.read [last|<file>] [--tag hit] [--where dst=12] [--tail 200] [--stats] [--json|--csv]`.
 
 ## Analytics
 
