@@ -22,7 +22,7 @@ In Unity Package Manager, install **Input System** from the Unity Registry. Add 
 ## First page
 
 1. Set up a scene with an `AppRunner` and its `PanelRenderer`. Assign a **Panel Settings** asset to the renderer.
-2. Register a page ID, such as `main_menu`, in the App plugin in [Nexus](https://github.com/exerussus/nexus). Scaffold the page and keep its `AppPage` object under `AppRunner`. The first page in the hierarchy is the start page.
+2. Register a page ID, such as `main_menu`, in the App page of [Nexus](https://github.com/exerussus/nexus). The page ships with AppCore; Nexus finds it by its root marker. Scaffold the page and keep its `AppPage` object under `AppRunner`. The first page in the hierarchy is the start page.
 3. Open the generated UXML under `Assets/App/Pages/`. Edit the layout, run **Exerussus → App → Validate**, and enter Play Mode.
 
 With the Nexus **App** plugin deployed and **CLI** enabled, you can create the runner and starter page from the command line.

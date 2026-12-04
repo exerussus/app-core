@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "name": "AppCore",
+  "description": "Страница App для Nexus: вью, навигация, сборка, локализация, звуки, аналитика, AppDeck."
+}

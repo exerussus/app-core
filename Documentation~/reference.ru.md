@@ -174,6 +174,21 @@ Id и аргумент — строки: для обвязки и модульн
 лежать в любом пакете со ссылкой на `Exerussus.AppCore.Editor`: нет пакета — нет шага.
 Подробности и правила — в шапке `Editor/Build/Pipeline/BuildSteps.cs`.
 
+Страница App для Nexus лежит в самом пакете: `Editor/NexusPlugins/app`, корень помечен
+`Editor/NexusPlugins/nexus-plugins.json`. Nexus 2.0.0-pre.19+ находит его сам при смене пакетов, старее —
+Manage → «Найти корни плагинов». Страница и runtime всегда одной версии.
+
+Версия игры — `VersionBumper` (`Exerussus.AppCore.Editor.Build`): X.Y.Z, Android versionCode и iOS buildNumber
+пишутся во все носители сразу — Project Settings, профили сборки с переопределением Player Settings и активные
+настройки — и перечитываются; не сошлось — второй проход и предупреждение с именами носителей. Им пользуются
+кнопки вкладки «Сборка», `nexus app.version` и шаг Android.
+
+Встроенный пре-шаг **«Android: номер сборки и подпись»** (`android-signing`, ставится первым в пайплайне
+Android-профиля): поднимает versionCode на 1 во всех носителях и подставляет keystore, алиас и оба пароля из личного
+`UserSettings/…/android-signing.json` (в git не попадают). В настройках шага — «Выбрать», «Создать» (окно нового
+keystore: PKCS12, RSA 2048, `keytool` из JDK Unity) и «Проверить» (`keytool -list` и `-certreq`: файл, пароль,
+алиас, пароль алиаса). На других платформах шаг пропускается.
+
 ## Текст
 
 `TextSettings` описывает наборы символов (кириллица и т.д.), сканирование исходников и цепочку

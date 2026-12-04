@@ -3,6 +3,30 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [Unreleased]
+
+### Добавлено
+
+- Страница App для Nexus теперь в пакете: `Editor/NexusPlugins/app` (плагин app 4.0.0) и маркер корня
+  `Editor/NexusPlugins/nexus-plugins.json`. Страница и runtime всегда одной версии; правило «сначала Nexus, потом
+  AppCore» больше не нужно. Nexus 2.0.0-pre.19+ находит корень сам при смене пакетов, старее — Manage →
+  «Найти корни плагинов», затем Restore + Apply для App.
+- Пре-шаг сборки «Android: номер сборки и подпись» (`android-signing`): versionCode +1 во всех носителях, keystore,
+  алиас и пароли из личного `UserSettings/…/android-signing.json`; в настройках — выбрать, создать (окно нового
+  keystore: PKCS12, RSA 2048, `keytool` из JDK Unity) и проверить ключ. На других платформах пропускается.
+- `VersionBumper` (`Exerussus.AppCore.Editor.Build`, публичный): версия X.Y.Z и номера сборок во всех носителях —
+  перенесён со страницы App. `IncrementAndroidCode()`, `Differences()`, `BuildNumbersMode.IncrementAndroid`;
+  итог записи — с номерами и признаком `InSync`.
+- `nexus app.version`: номера сборок в выводе, `--sync`, `--build-numbers` / `--no-build-numbers` поверх настройки
+  вкладки; после записи носители перечитываются, расхождение — предупреждение с именами носителей и exit 1.
+
+### Исправлено
+
+- Версия расходилась между носителями, и выравнивание приходилось жать снова: у профиля без iOS buildNumber пара
+  `iPhone` в Player Settings отсутствовала, запись её молча пропускала, и носитель навсегда оставался
+  «несогласованным». Теперь пара добавляется. Запись также идёт в активные настройки через статический
+  `PlayerSettings` и проверяется перечтением со вторым проходом.
+
 ## [6.4.0]
 
 ### Добавлено

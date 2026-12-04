@@ -110,6 +110,12 @@ Both Back inputs close the top popup first. When no popup is open, `Previous` fo
 
 Pre- and post-build extensions use `Exerussus.AppCore.Editor.Build`. A step derives from `BuildStep<TSettings>` and declares `[BuildStep(id, name, stage)]`. `BuildStepContext`, `BuildTokens`, and `IBuildStepHost` provide the build metadata, token expansion, and settings host. The pipeline discovers steps from project assemblies that reference `Exerussus.AppCore.Editor`. See [the build step contract](../Editor/Build/Pipeline/BuildSteps.cs) for the registration rules.
 
+The Nexus App page ships inside this package (`Editor/NexusPlugins/app`, root marker `Editor/NexusPlugins/nexus-plugins.json`). Nexus 2.0.0-pre.19 and later finds it when packages change; older versions need Manage → «Найти корни плагинов». The page and the runtime always share one version.
+
+`VersionBumper` (`Exerussus.AppCore.Editor.Build`) writes the X.Y.Z version, Android versionCode, and iOS buildNumber to every carrier at once: Project Settings, build profiles that override Player Settings, and the active settings. It re-reads them afterwards, retries once, and reports the carriers that still differ. The Build tab, `nexus app.version`, and the Android step all use it.
+
+The built-in pre-step **Android: build number and signing** (`android-signing`) goes first in an Android profile's pipeline. It raises versionCode by 1 in every carrier and applies the keystore, alias, and both passwords from the personal `UserSettings/…/android-signing.json`, which stays out of git. Its settings can pick a keystore, create one in a popup (PKCS12, RSA 2048, through the `keytool` of Unity's JDK), and check it (`keytool -list` and `-certreq`). Other platforms skip the step.
+
 `TextSettings` defines character sets, source scanning, and font fallbacks. Apply the settings on the Nexus **Text** tab to update panel text settings and bake atlases. The build check also bakes fonts and stops if no configured font contains a required character.
 
 ## Localization
