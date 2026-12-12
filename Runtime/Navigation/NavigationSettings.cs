@@ -48,6 +48,12 @@ namespace Exerussus.AppCore.Navigation
 
             /// <summary>Классы действий (навигация, сигналы), которые встречаются в вёрстке. Через пробел; пишет генератор.</summary>
             public string Actions;
+
+            /// <summary>
+            /// Сколько в вёрстке элементов с классом действия, которые не кнопки (затемнение, карточка). Пишет генератор;
+            /// −1 — неизвестно (реестр ещё не синхронизирован), раннер тогда проверяет все элементы.
+            /// </summary>
+            public int ActionElements;
         }
 
         /// <summary>Строка попапа в реестре.</summary>
@@ -56,6 +62,11 @@ namespace Exerussus.AppCore.Navigation
             public string Id;
             public VisualTreeAsset Tree;
             public string Actions;
+            /// <summary>
+            /// Сколько в вёрстке элементов с классом действия, которые не кнопки (затемнение, карточка). Пишет генератор;
+            /// −1 — неизвестно (реестр ещё не синхронизирован), раннер тогда проверяет все элементы.
+            /// </summary>
+            public int ActionElements;
         }
 
         /// <summary>Строка фрагмента в реестре.</summary>
@@ -75,6 +86,11 @@ namespace Exerussus.AppCore.Navigation
 
             public bool UnmountOnHide;
             public string Actions;
+            /// <summary>
+            /// Сколько в вёрстке элементов с классом действия, которые не кнопки (затемнение, карточка). Пишет генератор;
+            /// −1 — неизвестно (реестр ещё не синхронизирован), раннер тогда проверяет все элементы.
+            /// </summary>
+            public int ActionElements;
         }
 
         /// <summary>Скрин в реестре.</summary>
@@ -131,11 +147,13 @@ namespace Exerussus.AppCore.Navigation
         [SerializeField] private List<string> pageBackTarget = new();
         [SerializeField] private List<PageCursorMode> pageCursor = new();
         [SerializeField] private List<string> pageActions = new();
+        [SerializeField] private List<int> pageActionElements = new();
 
         // ------------------------------------------------------------ колонки попапов (параллельны popups)
 
         [SerializeField] private List<VisualTreeAsset> popupTrees = new();
         [SerializeField] private List<string> popupActions = new();
+        [SerializeField] private List<int> popupActionElements = new();
 
         // ------------------------------------------------------------ колонки фрагментов (параллельны fragments)
 
@@ -145,6 +163,7 @@ namespace Exerussus.AppCore.Navigation
         [SerializeField] private List<string> fragmentHost = new();
         [SerializeField] private List<bool> fragmentUnmountOnHide = new();
         [SerializeField] private List<string> fragmentActions = new();
+        [SerializeField] private List<int> fragmentActionElements = new();
 
         // ------------------------------------------------------------ скрины
 
@@ -179,6 +198,7 @@ namespace Exerussus.AppCore.Navigation
             BackTarget = At(pageBackTarget, index),
             Cursor = At(pageCursor, index),
             Actions = At(pageActions, index),
+            ActionElements = Count(pageActionElements, index),
         };
 
         public PopupRow GetPopup(int index) => new()
@@ -186,6 +206,7 @@ namespace Exerussus.AppCore.Navigation
             Id = popups[index],
             Tree = At(popupTrees, index),
             Actions = At(popupActions, index),
+            ActionElements = Count(popupActionElements, index),
         };
 
         public FragmentRow GetFragment(int index) => new()
@@ -197,6 +218,7 @@ namespace Exerussus.AppCore.Navigation
             Host = At(fragmentHost, index),
             UnmountOnHide = At(fragmentUnmountOnHide, index),
             Actions = At(fragmentActions, index),
+            ActionElements = Count(fragmentActionElements, index),
         };
 
         public ScreenRow GetScreen(ScreenKind kind) => kind switch
@@ -216,6 +238,9 @@ namespace Exerussus.AppCore.Navigation
         }
 
         private static T At<T>(List<T> column, int index) => index < column.Count ? column[index] : default;
+
+        // Колонки нет (реестр до неё) — неизвестно, а не ноль.
+        private static int Count(List<int> column, int index) => index < column.Count ? column[index] : -1;
 
 #if UNITY_EDITOR
         // ------------------------------------------------------------ редакторные точки мутации
@@ -326,7 +351,7 @@ namespace Exerussus.AppCore.Navigation
 
         public void EditorSetPages(IEnumerable<PageRow> rows)
         {
-            pages.Clear(); pageTrees.Clear(); pageBack.Clear(); pageBackTarget.Clear(); pageCursor.Clear(); pageActions.Clear();
+            pages.Clear(); pageTrees.Clear(); pageBack.Clear(); pageBackTarget.Clear(); pageCursor.Clear(); pageActions.Clear(); pageActionElements.Clear();
             foreach (var row in rows)
             {
                 pages.Add(row.Id);
@@ -335,24 +360,26 @@ namespace Exerussus.AppCore.Navigation
                 pageBackTarget.Add(row.BackTarget ?? string.Empty);
                 pageCursor.Add(row.Cursor);
                 pageActions.Add(row.Actions ?? string.Empty);
+                pageActionElements.Add(row.ActionElements);
             }
         }
 
         public void EditorSetPopups(IEnumerable<PopupRow> rows)
         {
-            popups.Clear(); popupTrees.Clear(); popupActions.Clear();
+            popups.Clear(); popupTrees.Clear(); popupActions.Clear(); popupActionElements.Clear();
             foreach (var row in rows)
             {
                 popups.Add(row.Id);
                 popupTrees.Add(row.Tree);
                 popupActions.Add(row.Actions ?? string.Empty);
+                popupActionElements.Add(row.ActionElements);
             }
         }
 
         public void EditorSetFragments(IEnumerable<FragmentRow> rows)
         {
             fragments.Clear(); fragmentTrees.Clear(); fragmentOwnerKind.Clear(); fragmentOwner.Clear();
-            fragmentHost.Clear(); fragmentUnmountOnHide.Clear(); fragmentActions.Clear();
+            fragmentHost.Clear(); fragmentUnmountOnHide.Clear(); fragmentActions.Clear(); fragmentActionElements.Clear();
             foreach (var row in rows)
             {
                 fragments.Add(row.Id);
@@ -362,6 +389,7 @@ namespace Exerussus.AppCore.Navigation
                 fragmentHost.Add(row.Host ?? string.Empty);
                 fragmentUnmountOnHide.Add(row.UnmountOnHide);
                 fragmentActions.Add(row.Actions ?? string.Empty);
+                fragmentActionElements.Add(row.ActionElements);
             }
         }
 

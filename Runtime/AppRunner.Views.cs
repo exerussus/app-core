@@ -244,7 +244,9 @@ namespace Exerussus.AppCore
             _actionBuffer.Clear();
             _buttonBuffer.Clear();
             var classes = _views.ActionClasses[slot] ?? _views.AllActionClasses;
-            CollectActions(root, root, classes, _appManipulatorBuilders.Length > 0);
+            var known = _views.ActionElements[slot];
+            _actionElementsLeft = known >= 0 ? known : int.MaxValue;
+            CollectActions(root, root, classes, _appManipulatorBuilders.Length > 0, false);
 
             _actions[slot] = _actionBuffer.Count > 0 ? _actionBuffer.ToArray() : null;
             if (_actions[slot] != null)
@@ -289,22 +291,35 @@ namespace Exerussus.AppCore
         /// сработала бы дважды. Во вложенный шаблон uxml (<c>ui:Instance</c>) — со всеми классами проекта:
         /// колонка Actions реестра собрана только по файлу самого вью. Сам корень вью действием не бывает.
         /// </summary>
-        private void CollectActions(VisualElement element, VisualElement root, string[] classes, bool collectButtons)
+        // Сколько элементов с действием, которые не кнопки, ещё не найдено в вёрстке вью (из реестра). Ноль — дальше
+        // такие элементы не проверяются: у большинства вью их нет, и проход стоит как по одним кнопкам.
+        private int _actionElementsLeft;
+
+        private void CollectActions(VisualElement element, VisualElement root, string[] classes, bool collectButtons, bool inTemplate)
         {
-            if (element is Button button && collectButtons) _buttonBuffer.Add(button);
-            if (!ReferenceEquals(element, root)) CollectAction(element, classes);
+            if (element is Button button)
+            {
+                if (collectButtons) _buttonBuffer.Add(button);
+                CollectAction(element, classes);
+            }
+            else if (!ReferenceEquals(element, root) && (inTemplate || _actionElementsLeft > 0))
+            {
+                // Во вложенном шаблоне счёт реестра не действует: его вёрстка — в другом файле.
+                if (CollectAction(element, classes) && !inTemplate) _actionElementsLeft--;
+            }
 
             var children = element.hierarchy;
             for (var i = 0; i < children.childCount; i++)
             {
                 var child = children[i];
                 if (child is FragmentHost) continue;
-                var childClasses = child is TemplateContainer && !ReferenceEquals(child, root) ? _views.AllActionClasses : classes;
-                CollectActions(child, root, childClasses, collectButtons);
+                var template = inTemplate || (child is TemplateContainer && !ReferenceEquals(child, root));
+                CollectActions(child, root, template ? _views.AllActionClasses : classes, collectButtons, template);
             }
         }
 
-        private void CollectAction(VisualElement element, string[] classes)
+        /// <summary>Действие элемента в таблицу. <c>true</c> — у элемента есть действие.</summary>
+        private bool CollectAction(VisualElement element, string[] classes)
         {
             var action = default(ButtonAction);
             action.Element = element;
@@ -356,7 +371,9 @@ namespace Exerussus.AppCore
                 action.Signal = AppSignals.Id(element.name);
             }
 
-            if (action.Navigation.Kind != ViewActionKind.None || action.HasSignal) _actionBuffer.Add(action);
+            if (action.Navigation.Kind == ViewActionKind.None && !action.HasSignal) return false;
+            _actionBuffer.Add(action);
+            return true;
         }
 
         private void RunManipulators(int slot, VisualElement root)

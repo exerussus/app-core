@@ -91,6 +91,8 @@ namespace Exerussus.AppCore.Localization
         {
             _culture = null;
             Array.Clear(_slotsById, 0, _slotsById.Length);
+            Array.Clear(RefKeys, 0, RefKeys.Length);
+            Array.Clear(RefSlots, 0, RefSlots.Length);
             ByPrefixed.Clear();
             ByKey.Clear();
             PluralByPrefixed.Clear();
@@ -113,23 +115,35 @@ namespace Exerussus.AppCore.Localization
         private static int _mainThreadId;
         private static bool _threadReported;
 
+        // Главный поток помечен своим флагом: проверка в каждом Get — одно чтение, без запроса текущего потока.
+        [ThreadStatic] private static bool _onMainThread;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void CaptureMainThread()
         {
             _mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            _onMainThread = true;
             _threadReported = false;
         }
 
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
-        private static void CaptureMainThreadInEditor() => _mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+        private static void CaptureMainThreadInEditor()
+        {
+            _mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            _onMainThread = true;
+        }
 #endif
 
         [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
         private static void CheckThread()
         {
-            if (_mainThreadId == 0 || _threadReported) return;
-            if (System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId) return;
+            if (_onMainThread || _mainThreadId == 0 || _threadReported) return;
+            if (System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId)
+            {
+                _onMainThread = true;
+                return;
+            }
 
             _threadReported = true;
             Debug.LogError("[Loc] Вызов не с главного потока: Loc работает только на главном потоке, кэш переводов не потокобезопасен.");
@@ -144,14 +158,36 @@ namespace Exerussus.AppCore.Localization
             KeysRefreshed = null;
         }
 
+        // Кэш по ссылке на строку перед словарём: шаблоны из вёрстки и L.X почти всегда одни и те же экземпляры,
+        // и хэш содержимого строки не считается. Прямое отображение, без вытеснения по возрасту.
+        private const int RefCacheSize = 1024;
+        private static readonly string[] RefKeys = new string[RefCacheSize];
+        private static readonly Slot[] RefSlots = new Slot[RefCacheSize];
+
         private static Slot SlotOf(string prefixed)
         {
             CheckThread();
-            if (ByPrefixed.TryGetValue(prefixed, out var slot)) return Fresh(slot, true);
 
-            var key = KeyOfTemplate(prefixed);
-            slot = SlotOfKey(key);
-            ByPrefixed[prefixed] = slot;
+            // Две ячейки на хэш: соседние ключи с одним хэшем не вытесняют друг друга по кругу.
+            var at = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(prefixed) & (RefCacheSize - 2);
+            if (ReferenceEquals(RefKeys[at], prefixed)) return Fresh(RefSlots[at], true);
+            if (ReferenceEquals(RefKeys[at + 1], prefixed)) return Fresh(RefSlots[at + 1], true);
+
+            if (!ByPrefixed.TryGetValue(prefixed, out var slot))
+            {
+                slot = SlotOfKey(KeyOfTemplate(prefixed));
+                ByPrefixed[prefixed] = slot;
+            }
+            else
+            {
+                Fresh(slot, true);
+            }
+
+            // Новое — в первую ячейку, прежнее из неё — во вторую.
+            RefKeys[at + 1] = RefKeys[at];
+            RefSlots[at + 1] = RefSlots[at];
+            RefKeys[at] = prefixed;
+            RefSlots[at] = slot;
             return slot;
         }
 
@@ -721,6 +757,13 @@ namespace Exerussus.AppCore.Localization
             if (KeyIds.TryGetValue(key, out var id) && id < _slotsById.Length) _slotsById[id] = null;
             ByKey.Remove(key);
             ByPrefixed.Remove(Prefix + key);
+            for (var i = 0; i < RefSlots.Length; i++)
+            {
+                if (RefSlots[i] == null || !string.Equals(RefSlots[i].Key, key, StringComparison.Ordinal)) continue;
+                RefSlots[i] = null;
+                RefKeys[i] = null;
+            }
+
             PluralByKey.Remove(key);
             PluralByPrefixed.Remove(Prefix + key);
         }

@@ -55,6 +55,9 @@ namespace Exerussus.AppCore.Views
         /// <summary>Классы действий, встречающиеся в вёрстке вью. <c>null</c> — генератор не записал, проверяются все.</summary>
         public string[][] ActionClasses;
 
+        /// <summary>Элементов с действием, которые не кнопки, в вёрстке вью. −1 — неизвестно, проверяются все элементы.</summary>
+        public int[] ActionElements;
+
         // ------------------------------------------------------------ страницы (по позиции)
 
         public PageBackAction[] Back;
@@ -123,6 +126,7 @@ namespace Exerussus.AppCore.Views
             t.Kinds = new ViewKind[t.Count];
             t.Trees = new VisualTreeAsset[t.Count];
             t.ActionClasses = new string[t.Count][];
+            t.ActionElements = new int[t.Count];
             t.Back = new PageBackAction[t.PageCount];
             t.BackTarget = new PageId[t.PageCount];
             t.Cursor = new PageCursorMode[t.PageCount];
@@ -139,7 +143,7 @@ namespace Exerussus.AppCore.Views
             for (var i = 0; i < t.PageCount; i++)
             {
                 var row = settings.GetPage(i);
-                if (!t.Register(ViewKind.Page, i, t.PageSlot(i), row.Id, row.Tree, row.Actions, out error)) return null;
+                if (!t.Register(ViewKind.Page, i, t.PageSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
                 t.Back[i] = row.Back;
                 t.Cursor[i] = row.Cursor;
             }
@@ -147,13 +151,13 @@ namespace Exerussus.AppCore.Views
             for (var i = 0; i < t.PopupCount; i++)
             {
                 var row = settings.GetPopup(i);
-                if (!t.Register(ViewKind.Popup, i, t.PopupSlot(i), row.Id, row.Tree, row.Actions, out error)) return null;
+                if (!t.Register(ViewKind.Popup, i, t.PopupSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
             }
 
             for (var i = 0; i < t.FragmentCount; i++)
             {
                 var row = settings.GetFragment(i);
-                if (!t.Register(ViewKind.Fragment, i, t.FragmentSlot(i), row.Id, row.Tree, row.Actions, out error)) return null;
+                if (!t.Register(ViewKind.Fragment, i, t.FragmentSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
                 t.FragmentHost[i] = string.IsNullOrEmpty(row.Host) ? null : row.Host;
                 t.FragmentUnmountOnHide[i] = row.UnmountOnHide;
             }
@@ -182,7 +186,8 @@ namespace Exerussus.AppCore.Views
             return t;
         }
 
-        private bool Register(ViewKind kind, int position, int slot, string id, VisualTreeAsset tree, string actions, out string error)
+        private bool Register(ViewKind kind, int position, int slot, string id, VisualTreeAsset tree, string actions, int actionElements,
+                              out string error)
         {
             error = null;
 
@@ -202,6 +207,7 @@ namespace Exerussus.AppCore.Views
             Ids[slot] = id;
             Kinds[slot] = kind;
             Trees[slot] = tree;
+            ActionElements[slot] = actionElements;
             ActionClasses[slot] = string.IsNullOrWhiteSpace(actions)
                 ? null
                 : actions.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);

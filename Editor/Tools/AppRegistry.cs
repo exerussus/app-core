@@ -120,7 +120,7 @@ namespace Exerussus.AppCore.Editor
             for (var i = 0; i < pages.Count; i++)
             {
                 var row = pages[i];
-                if (!SyncView(ViewKind.Page, row.Id, classes, ref row.Tree, ref row.Actions)) continue;
+                if (!SyncView(ViewKind.Page, row.Id, classes, ref row.Tree, ref row.Actions, ref row.ActionElements)) continue;
                 pages[i] = row;
                 changed++;
             }
@@ -129,7 +129,7 @@ namespace Exerussus.AppCore.Editor
             for (var i = 0; i < popups.Count; i++)
             {
                 var row = popups[i];
-                if (!SyncView(ViewKind.Popup, row.Id, classes, ref row.Tree, ref row.Actions)) continue;
+                if (!SyncView(ViewKind.Popup, row.Id, classes, ref row.Tree, ref row.Actions, ref row.ActionElements)) continue;
                 popups[i] = row;
                 changed++;
             }
@@ -138,7 +138,7 @@ namespace Exerussus.AppCore.Editor
             for (var i = 0; i < fragments.Count; i++)
             {
                 var row = fragments[i];
-                if (!SyncView(ViewKind.Fragment, row.Id, classes, ref row.Tree, ref row.Actions)) continue;
+                if (!SyncView(ViewKind.Fragment, row.Id, classes, ref row.Tree, ref row.Actions, ref row.ActionElements)) continue;
                 fragments[i] = row;
                 changed++;
             }
@@ -170,21 +170,21 @@ namespace Exerussus.AppCore.Editor
                 {
                     var rows = Pages(s);
                     var row = rows[at];
-                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions)) { rows[at] = row; s.EditorSetPages(rows); changed = true; }
+                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions, ref row.ActionElements)) { rows[at] = row; s.EditorSetPages(rows); changed = true; }
                     break;
                 }
                 case ViewKind.Popup:
                 {
                     var rows = Popups(s);
                     var row = rows[at];
-                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions)) { rows[at] = row; s.EditorSetPopups(rows); changed = true; }
+                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions, ref row.ActionElements)) { rows[at] = row; s.EditorSetPopups(rows); changed = true; }
                     break;
                 }
                 default:
                 {
                     var rows = Fragments(s);
                     var row = rows[at];
-                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions)) { rows[at] = row; s.EditorSetFragments(rows); changed = true; }
+                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions, ref row.ActionElements)) { rows[at] = row; s.EditorSetFragments(rows); changed = true; }
                     break;
                 }
             }
@@ -193,7 +193,8 @@ namespace Exerussus.AppCore.Editor
             return changed;
         }
 
-        private static bool SyncView(ViewKind kind, string id, HashSet<string> actionClasses, ref VisualTreeAsset tree, ref string actions)
+        private static bool SyncView(ViewKind kind, string id, HashSet<string> actionClasses, ref VisualTreeAsset tree, ref string actions,
+                                     ref int actionElements)
         {
             var path = AppCorePaths.ViewUxmlPath(kind, id);
             var changed = false;
@@ -205,10 +206,17 @@ namespace Exerussus.AppCore.Editor
                 changed = true;
             }
 
-            var found = File.Exists(path) ? ReadActionClasses(File.ReadAllText(path), actionClasses) : string.Empty;
+            var elements = 0;
+            var found = File.Exists(path) ? ReadActionClasses(File.ReadAllText(path), actionClasses, out elements) : string.Empty;
             if (!string.Equals(found, actions ?? string.Empty, StringComparison.Ordinal))
             {
                 actions = found;
+                changed = true;
+            }
+
+            if (actionElements != elements)
+            {
+                actionElements = elements;
                 changed = true;
             }
 
@@ -225,13 +233,25 @@ namespace Exerussus.AppCore.Editor
         }
 
         /// <summary>Классы действий, встречающиеся в вёрстке, через пробел, по алфавиту.</summary>
-        public static string ReadActionClasses(string uxmlText, HashSet<string> actionClasses)
+        public static string ReadActionClasses(string uxmlText, HashSet<string> actionClasses) =>
+            ReadActionClasses(uxmlText, actionClasses, out _);
+
+        /// <summary>
+        /// Классы действий вёрстки и число элементов с ними, которые не кнопки (<paramref name="elements"/>): раннер
+        /// проверяет такие элементы, только пока не нашёл их все. Неразборчивый uxml — −1 (проверять все).
+        /// </summary>
+        public static string ReadActionClasses(string uxmlText, HashSet<string> actionClasses, out int elements)
         {
+            elements = 0;
             if (string.IsNullOrWhiteSpace(uxmlText)) return string.Empty;
 
             XDocument doc;
             try { doc = XDocument.Parse(uxmlText, LoadOptions.None); }
-            catch (Exception) { return string.Empty; }
+            catch (Exception)
+            {
+                elements = -1;
+                return string.Empty;
+            }
 
             var found = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var el in doc.Descendants())
@@ -239,12 +259,24 @@ namespace Exerussus.AppCore.Editor
                 var value = (string)el.Attribute("class");
                 if (string.IsNullOrWhiteSpace(value)) continue;
 
+                var any = false;
                 foreach (var cls in value.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
-                    if (actionClasses.Contains(cls)) found.Add(cls);
+                {
+                    if (!actionClasses.Contains(cls)) continue;
+                    found.Add(cls);
+                    any = true;
+                }
+
+                // Наследник кнопки под своим тегом посчитается лишним: раннер тогда просто проверит больше элементов.
+                if (any && !IsButtonTag(el.Name.LocalName)) elements++;
             }
 
             return string.Join(" ", found);
         }
+
+        private static bool IsButtonTag(string tag) =>
+            tag == "Button" || tag == "SignalButton" || tag.EndsWith(".Button", StringComparison.Ordinal) ||
+            tag.EndsWith(".SignalButton", StringComparison.Ordinal);
 
         // ============================================================ общее
 
