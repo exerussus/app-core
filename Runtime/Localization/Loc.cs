@@ -54,9 +54,6 @@ namespace Exerussus.AppCore.Localization
         private static Layer _appCoreLayer;
         private static Layer _baseLayer;
 
-        // ключ → слот (ru, ru.few) → текст
-        private static readonly Dictionary<string, Dictionary<string, string>> Values = new(StringComparer.Ordinal);
-
         // ключ → слот → слои, писавшие значение, по порядку (последний — победитель)
         private static readonly Dictionary<string, Dictionary<string, List<string>>> Writers = new(StringComparer.Ordinal);
 
@@ -84,7 +81,17 @@ namespace Exerussus.AppCore.Localization
         /// Таблица пересобрана или сменился язык — тексты пора обновить. <see cref="LocBinder"/>
         /// подписан сам; подписываться вручную нужно только на строки, собранные в коде.
         /// </summary>
-        public static event Action Changed;
+        public static event Action Changed
+        {
+            add => ChangedListeners.Add(value);
+            remove => ChangedListeners.Remove(value);
+        }
+
+        // Рассылка без GetInvocationList: упавший подписчик не оставляет остальные тексты на старом языке.
+        private static readonly Internal.ListenerList ChangedListeners = new();
+
+        /// <summary>Подписчиков на <see cref="Changed"/> — проверка утечек при перезапуске.</summary>
+        internal static int ChangedListenerCount => ChangedListeners.Count;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
@@ -93,7 +100,7 @@ namespace Exerussus.AppCore.Localization
             PackageGroups.Clear();
             _appCoreLayer = null;
             _baseLayer = null;
-            Values.Clear();
+            ClearValues();
             Writers.Clear();
             Trace.Clear();
             LanguageList.Clear();
@@ -110,7 +117,7 @@ namespace Exerussus.AppCore.Localization
             _primary = null;
             _batchDepth = 0;
             _batchDirty = false;
-            Changed = null;
+            ChangedListeners.Clear();
         }
 
         // ================================================================ состояние
@@ -223,7 +230,7 @@ namespace Exerussus.AppCore.Localization
 
             _language = language.Code;
             ReportedMissing.Clear();
-            ClearResolved();
+            ExpireResolved();
             RaiseChanged();
             return true;
         }
@@ -257,7 +264,7 @@ namespace Exerussus.AppCore.Localization
         public static bool Has(string key)
         {
             if (string.IsNullOrEmpty(key) || !EnsureInitialized()) return false;
-            return Values.ContainsKey(KeyOf(key));
+            return TryKeyId(KeyOf(key), out _);
         }
 
         /// <summary>Значение ключа с учётом фолбэков. False — нет нигде (заглушку не подставляет).</summary>
@@ -276,7 +283,10 @@ namespace Exerussus.AppCore.Localization
         public static string GetExact(string key, string language, string form = null)
         {
             if (!EnsureInitialized()) return null;
-            return Values.TryGetValue(KeyOf(key), out var slots) && slots.TryGetValue(LocSlots.Make(language, form), out var text) ? text : null;
+            if (!TryKeyId(KeyOf(key), out var id) || string.IsNullOrEmpty(language) || !LanguageIds.TryGetValue(language, out var lang)) return null;
+
+            var formIndex = FormIndex(form);
+            return formIndex >= 0 && TryGetSlot(_values[id], SlotOf(lang, formIndex), out var text) ? text : null;
         }
 
         /// <summary>Все ключи итоговой таблицы.</summary>
@@ -285,7 +295,7 @@ namespace Exerussus.AppCore.Localization
             get
             {
                 EnsureInitialized();
-                return Values.Keys;
+                return PresentKeys();
             }
         }
 
@@ -295,8 +305,14 @@ namespace Exerussus.AppCore.Localization
             var list = new List<string>();
             if (!EnsureInitialized()) return list;
 
-            foreach (var pair in Values)
-                if (!pair.Value.ContainsKey(language)) list.Add(pair.Key);
+            var lang = 0;
+            var hasLanguage = !string.IsNullOrEmpty(language) && LanguageIds.TryGetValue(language, out lang);
+            for (var id = 0; id < KeyNames.Count; id++)
+            {
+                var values = _values[id];
+                if (values == null) continue;
+                if (!hasLanguage || !TryGetSlot(values, SlotOf(lang, 0), out _)) list.Add(KeyNames[id]);
+            }
 
             list.Sort(StringComparer.Ordinal);
             return list;
@@ -666,7 +682,7 @@ namespace Exerussus.AppCore.Localization
             var settings = Settings;
             _traceActive = settings != null && settings.TraceActive;
 
-            Values.Clear();
+            ClearValues();
             Writers.Clear();
             Trace.Clear();
             LanguageList.Clear();
@@ -762,20 +778,21 @@ namespace Exerussus.AppCore.Localization
 
         private static void SetValue(Layer layer, string key, string language, string form, string text)
         {
-            if (!Values.TryGetValue(key, out var slots))
+            var formIndex = FormIndex(form);
+            if (formIndex < 0)
             {
-                slots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                Values.Add(key, slots);
+                Reject(layer, key, language, form, $"неизвестная форма «{form}»");
+                return;
             }
 
-            var slot = LocSlots.Make(language, form);
-            slots.TryGetValue(slot, out var previous);
-            slots[slot] = text;
+            var id = Intern(key);
+            var previous = SetSlot(id, SlotOf(InternLanguage(language), formIndex), text);
 
             // Кто писал значение — для WhereFrom и Overrides. Только при трассировке: в релизе это
             // удвоило бы память таблицы ради отладочного инструмента.
             if (!_traceActive) return;
 
+            var slot = LocSlots.Make(language, form);
             if (!Writers.TryGetValue(key, out var writerSlots))
             {
                 writerSlots = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
@@ -799,15 +816,15 @@ namespace Exerussus.AppCore.Localization
 
         private static void RemoveValue(Layer layer, string key, string language, string form)
         {
-            if (!Values.TryGetValue(key, out var slots)) return;
+            if (!TryKeyId(key, out var id) || !LanguageIds.TryGetValue(language, out var lang)) return;
 
-            var slot = LocSlots.Make(language, form);
-            if (!slots.TryGetValue(slot, out var previous)) return;
+            var formIndex = FormIndex(form);
+            if (formIndex < 0) return;
 
-            slots.Remove(slot);
-            if (slots.Count == 0) Values.Remove(key);
+            var previous = RemoveSlot(id, SlotOf(lang, formIndex));
+            if (previous == null) return;
 
-            if (Writers.TryGetValue(key, out var writerSlots)) writerSlots.Remove(slot);
+            if (Writers.Count > 0 && Writers.TryGetValue(key, out var writerSlots)) writerSlots.Remove(LocSlots.Make(language, form));
 
             if (_traceActive)
                 AddStep(key, new LocStep { LayerId = layer.Id, Source = layer.Source, Kind = LocStepKind.Remove, Language = language, Form = form, Previous = previous });
@@ -815,18 +832,18 @@ namespace Exerussus.AppCore.Localization
 
         private static void RemoveKey(Layer layer, string key)
         {
-            if (!Values.TryGetValue(key, out var slots)) return;
+            if (!TryKeyId(key, out var id)) return;
 
             if (_traceActive)
             {
-                foreach (var pair in slots)
+                foreach (var value in _values[id])
                 {
-                    SplitSlot(pair.Key, out var language, out var form);
-                    AddStep(key, new LocStep { LayerId = layer.Id, Source = layer.Source, Kind = LocStepKind.Remove, Language = language, Form = form, Previous = pair.Value });
+                    SplitSlot(value.Slot, out var language, out var form);
+                    AddStep(key, new LocStep { LayerId = layer.Id, Source = layer.Source, Kind = LocStepKind.Remove, Language = language, Form = form, Previous = value.Text });
                 }
             }
 
-            Values.Remove(key);
+            _values[id] = null;
             Writers.Remove(key);
         }
 
@@ -1001,14 +1018,18 @@ namespace Exerussus.AppCore.Localization
         private static string Resolve(string key, string language, string form, out string usedLanguage)
         {
             usedLanguage = null;
-            if (string.IsNullOrEmpty(key) || !Values.TryGetValue(key, out var slots)) return null;
+            if (string.IsNullOrEmpty(key) || !TryKeyId(key, out var id)) return null;
+
+            var slots = _values[id];
+            var formIndex = FormIndex(form);
+            if (formIndex < 0) formIndex = 0;
 
             var visited = 0;
             var current = language;
 
             while (!string.IsNullOrEmpty(current) && visited++ < 8)
             {
-                if (TryLanguage(slots, current, form, out var text))
+                if (TryLanguage(slots, current, formIndex, out var text))
                 {
                     usedLanguage = current;
                     return text;
@@ -1019,13 +1040,13 @@ namespace Exerussus.AppCore.Localization
                 current = next;
             }
 
-            if (!string.IsNullOrEmpty(_primary) && TryLanguage(slots, _primary, form, out var primary))
+            if (!string.IsNullOrEmpty(_primary) && TryLanguage(slots, _primary, formIndex, out var primary))
             {
                 usedLanguage = _primary;
                 return primary;
             }
 
-            if (TryLanguage(slots, "en", form, out var english))
+            if (TryLanguage(slots, "en", formIndex, out var english))
             {
                 usedLanguage = "en";
                 return english;
@@ -1034,23 +1055,6 @@ namespace Exerussus.AppCore.Localization
             return null;
         }
 
-        private static bool TryLanguage(Dictionary<string, string> slots, string language, string form, out string text)
-        {
-            if (!string.IsNullOrEmpty(form) && slots.TryGetValue(language + "." + form, out text)) return true;
-            return slots.TryGetValue(language, out text);
-        }
-
-        private static void RaiseChanged()
-        {
-            var handler = Changed;
-            if (handler == null) return;
-
-            // Один упавший подписчик не должен оставить остальные тексты на старом языке.
-            foreach (var listener in handler.GetInvocationList())
-            {
-                try { ((Action)listener)(); }
-                catch (Exception e) { Debug.LogException(e); }
-            }
-        }
+        private static void RaiseChanged() => ChangedListeners.Invoke();
     }
 }

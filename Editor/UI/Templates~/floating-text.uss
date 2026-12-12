@@ -1,0 +1,14 @@
+/* Всплывающий текст. Экземпляр двигается в px через translate; центр над точкой — здесь, процентами. */
+.ui-float__body {
+    position: absolute;
+    translate: -50% -100%;
+}
+
+.ui-float__text {
+    font-size: 22px;
+    -unity-font-style: bold;
+    color: rgb(255, 255, 255);
+    -unity-text-outline-width: 1px;
+    -unity-text-outline-color: rgba(0, 0, 0, 0.8);
+    white-space: nowrap;
+}

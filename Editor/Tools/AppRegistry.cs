@@ -1,0 +1,260 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Xml.Linq;
+using UnityEditor;
+using UnityEngine.UIElements;
+using Exerussus.AppCore.Navigation;
+using Exerussus.AppCore.Screens;
+using Exerussus.AppCore.Views;
+
+namespace Exerussus.AppCore.Editor
+{
+    /// <summary>
+    /// Правка реестра вью (<see cref="NavigationSettings"/>) строками: свойства страниц, фрагментов, скрины, порядок,
+    /// синхронизация вёрстки и классов действий с файлами. Без диалогов — для инструментов и CLI.
+    /// </summary>
+    public static class AppRegistry
+    {
+        // ============================================================ чтение
+
+        public static List<NavigationSettings.PageRow> Pages(NavigationSettings s)
+        {
+            var list = new List<NavigationSettings.PageRow>();
+            for (var i = 0; i < s.Pages.Count; i++) list.Add(s.GetPage(i));
+            return list;
+        }
+
+        public static List<NavigationSettings.PopupRow> Popups(NavigationSettings s)
+        {
+            var list = new List<NavigationSettings.PopupRow>();
+            for (var i = 0; i < s.Popups.Count; i++) list.Add(s.GetPopup(i));
+            return list;
+        }
+
+        public static List<NavigationSettings.FragmentRow> Fragments(NavigationSettings s)
+        {
+            var list = new List<NavigationSettings.FragmentRow>();
+            for (var i = 0; i < s.Fragments.Count; i++) list.Add(s.GetFragment(i));
+            return list;
+        }
+
+        // ============================================================ запись
+
+        /// <summary>Меняет строку страницы и сохраняет ассет.</summary>
+        public static void EditPage(string id, Func<NavigationSettings.PageRow, NavigationSettings.PageRow> edit)
+        {
+            var s = Require();
+            var rows = Pages(s);
+            var at = rows.FindIndex(r => r.Id == id);
+            if (at < 0) throw new AppToolException($"Страница «{id}» не зарегистрирована.");
+
+            Undo.RecordObject(s, "Edit App Page");
+            rows[at] = edit(rows[at]);
+            s.EditorSetPages(rows);
+            Save(s);
+        }
+
+        /// <summary>Меняет строку фрагмента и сохраняет ассет.</summary>
+        public static void EditFragment(string id, Func<NavigationSettings.FragmentRow, NavigationSettings.FragmentRow> edit)
+        {
+            var s = Require();
+            var rows = Fragments(s);
+            var at = rows.FindIndex(r => r.Id == id);
+            if (at < 0) throw new AppToolException($"Фрагмент «{id}» не зарегистрирован.");
+
+            Undo.RecordObject(s, "Edit App Fragment");
+            rows[at] = edit(rows[at]);
+            s.EditorSetFragments(rows);
+            Save(s);
+        }
+
+        /// <summary>Ставит строку скрина и сохраняет ассет.</summary>
+        public static void SetScreen(ScreenKind kind, NavigationSettings.ScreenRow row)
+        {
+            var s = Require();
+            Undo.RecordObject(s, "Edit App Screen");
+            s.EditorSetScreen(kind, row);
+            Save(s);
+        }
+
+        /// <summary>
+        /// Новый порядок страниц: перечисленные — первыми в заданном порядке, остальные — следом в прежнем.
+        /// Первая страница — стартовая.
+        /// </summary>
+        public static void OrderPages(IReadOnlyList<string> first)
+        {
+            var s = Require();
+            var rows = Pages(s);
+
+            foreach (var id in first)
+                if (rows.All(r => r.Id != id)) throw new AppToolException($"Страница «{id}» не зарегистрирована.");
+
+            var ordered = new List<NavigationSettings.PageRow>();
+            foreach (var id in first)
+                if (ordered.All(r => r.Id != id)) ordered.Add(rows.First(r => r.Id == id));
+            foreach (var row in rows)
+                if (ordered.All(r => r.Id != row.Id)) ordered.Add(row);
+
+            Undo.RecordObject(s, "Order App Pages");
+            s.EditorSetPages(ordered);
+            Save(s);
+        }
+
+        // ============================================================ синхронизация с файлами
+
+        /// <summary>
+        /// Канонический uxml и классы действий для всех вью реестра. Ставит вёрстку, если колонка пуста или указывает
+        /// не туда; классы действий пересчитывает по файлу. Возвращает число изменённых строк.
+        /// </summary>
+        public static int SyncAll(NavigationSettings s = null)
+        {
+            s ??= AppCoreAssets.FindNavigationSettings();
+            if (s == null) return 0;
+
+            var classes = ActionClassSet(s);
+            var changed = 0;
+
+            var pages = Pages(s);
+            for (var i = 0; i < pages.Count; i++)
+            {
+                var row = pages[i];
+                if (!SyncView(ViewKind.Page, row.Id, classes, ref row.Tree, ref row.Actions)) continue;
+                pages[i] = row;
+                changed++;
+            }
+
+            var popups = Popups(s);
+            for (var i = 0; i < popups.Count; i++)
+            {
+                var row = popups[i];
+                if (!SyncView(ViewKind.Popup, row.Id, classes, ref row.Tree, ref row.Actions)) continue;
+                popups[i] = row;
+                changed++;
+            }
+
+            var fragments = Fragments(s);
+            for (var i = 0; i < fragments.Count; i++)
+            {
+                var row = fragments[i];
+                if (!SyncView(ViewKind.Fragment, row.Id, classes, ref row.Tree, ref row.Actions)) continue;
+                fragments[i] = row;
+                changed++;
+            }
+
+            if (changed == 0) return 0;
+
+            Undo.RecordObject(s, "Sync App Registry");
+            s.EditorSetPages(pages);
+            s.EditorSetPopups(popups);
+            s.EditorSetFragments(fragments);
+            Save(s);
+            return changed;
+        }
+
+        /// <summary>Синхронизация одного вью (импорт его uxml).</summary>
+        public static bool SyncOne(ViewKind kind, string id)
+        {
+            var s = AppCoreAssets.FindNavigationSettings();
+            if (s == null || s.IndexOf(kind, id) < 0) return false;
+
+            var classes = ActionClassSet(s);
+            var at = s.IndexOf(kind, id);
+            var changed = false;
+
+            Undo.RecordObject(s, "Sync App View");
+            switch (kind)
+            {
+                case ViewKind.Page:
+                {
+                    var rows = Pages(s);
+                    var row = rows[at];
+                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions)) { rows[at] = row; s.EditorSetPages(rows); changed = true; }
+                    break;
+                }
+                case ViewKind.Popup:
+                {
+                    var rows = Popups(s);
+                    var row = rows[at];
+                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions)) { rows[at] = row; s.EditorSetPopups(rows); changed = true; }
+                    break;
+                }
+                default:
+                {
+                    var rows = Fragments(s);
+                    var row = rows[at];
+                    if (SyncView(kind, id, classes, ref row.Tree, ref row.Actions)) { rows[at] = row; s.EditorSetFragments(rows); changed = true; }
+                    break;
+                }
+            }
+
+            if (changed) Save(s);
+            return changed;
+        }
+
+        private static bool SyncView(ViewKind kind, string id, HashSet<string> actionClasses, ref VisualTreeAsset tree, ref string actions)
+        {
+            var path = AppCorePaths.ViewUxmlPath(kind, id);
+            var changed = false;
+
+            var canonical = File.Exists(path) ? AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(path) : null;
+            if (canonical != null && tree != canonical)
+            {
+                tree = canonical;
+                changed = true;
+            }
+
+            var found = File.Exists(path) ? ReadActionClasses(File.ReadAllText(path), actionClasses) : string.Empty;
+            if (!string.Equals(found, actions ?? string.Empty, StringComparison.Ordinal))
+            {
+                actions = found;
+                changed = true;
+            }
+
+            return changed;
+        }
+
+        /// <summary>Все классы действий проекта: навигация, «назад», сигнальные кнопки.</summary>
+        public static HashSet<string> ActionClassSet(NavigationSettings s)
+        {
+            var set = new HashSet<string>(StringComparer.Ordinal) { ViewTable.BackClass, ViewTable.SignalClass };
+            foreach (var entry in s.Entries)
+                if (entry.Bound && !string.IsNullOrEmpty(entry.ClassName)) set.Add(entry.ClassName);
+            return set;
+        }
+
+        /// <summary>Классы действий, встречающиеся в вёрстке, через пробел, по алфавиту.</summary>
+        public static string ReadActionClasses(string uxmlText, HashSet<string> actionClasses)
+        {
+            if (string.IsNullOrWhiteSpace(uxmlText)) return string.Empty;
+
+            XDocument doc;
+            try { doc = XDocument.Parse(uxmlText, LoadOptions.None); }
+            catch (Exception) { return string.Empty; }
+
+            var found = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var el in doc.Descendants())
+            {
+                var value = (string)el.Attribute("class");
+                if (string.IsNullOrWhiteSpace(value)) continue;
+
+                foreach (var cls in value.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
+                    if (actionClasses.Contains(cls)) found.Add(cls);
+            }
+
+            return string.Join(" ", found);
+        }
+
+        // ============================================================ общее
+
+        public static NavigationSettings Require() =>
+            AppCoreAssets.FindNavigationSettings() ?? throw new AppToolException("Нет реестра " + AppCorePaths.NavigationSettingsPath + ".");
+
+        private static void Save(NavigationSettings s)
+        {
+            EditorUtility.SetDirty(s);
+            AssetDatabase.SaveAssetIfDirty(s);
+        }
+    }
+}

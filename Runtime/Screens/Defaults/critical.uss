@@ -1,0 +1,69 @@
+/* Критический скрин. Договор: title, message, details (Label), reboot, quit (Button). details — только в редакторе и dev-сборке. */
+.app-screen__backdrop {
+    flex-grow: 1;
+    background-color: rgb(14, 16, 21);
+}
+
+.app-screen__backdrop--dim {
+    background-color: rgba(8, 9, 12, 0.82);
+}
+
+.app-screen__center {
+    flex-grow: 1;
+    justify-content: center;
+    align-items: center;
+}
+
+.app-screen__panel {
+    width: 480px;
+    max-width: 90%;
+    padding: 24px 28px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: rgba(255, 255, 255, 0.08);
+    background-color: rgb(24, 26, 33);
+}
+
+.app-screen__message {
+    font-size: 16px;
+    color: rgb(205, 210, 220);
+    white-space: normal;
+}
+
+.app-screen__buttons {
+    flex-direction: row;
+    justify-content: flex-end;
+    margin-top: 22px;
+}
+
+.app-screen__button {
+    min-width: 120px;
+    height: 38px;
+    margin-left: 10px;
+    border-radius: 5px;
+    border-width: 0;
+    font-size: 15px;
+    color: rgb(236, 239, 245);
+    background-color: rgb(52, 56, 68);
+}
+
+.app-screen__button--primary {
+    background-color: rgb(70, 120, 230);
+}
+
+.app-screen__title {
+    font-size: 20px;
+    -unity-font-style: bold;
+    color: rgb(240, 242, 247);
+    margin-bottom: 10px;
+    white-space: normal;
+}
+
+.app-screen__details {
+    margin-top: 12px;
+    max-height: 180px;
+    overflow: hidden;
+    font-size: 11px;
+    color: rgb(150, 156, 168);
+    white-space: normal;
+}

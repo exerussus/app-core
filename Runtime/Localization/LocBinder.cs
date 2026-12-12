@@ -47,7 +47,7 @@ namespace Exerussus.AppCore.Localization
     public sealed class LocBinding
     {
         private readonly LocBinder _owner;
-        private readonly List<IDisposable> _tracked = new();
+        private List<IDisposable> _tracked;
 
         private Func<string, string> _decorate;
         private string _decorateIn;
@@ -88,7 +88,7 @@ namespace Exerussus.AppCore.Localization
             _owner = owner;
             Element = element;
             Template = template;
-            Key = Loc.IsKey(template) ? template.Substring(1) : null;
+            Key = Loc.IsKey(template) ? Loc.KeyOfTemplate(template) : null;
         }
 
         /// <summary>Подписка процессора. Снимается на смене языка, при сне и при отвязке элемента.</summary>
@@ -102,7 +102,7 @@ namespace Exerussus.AppCore.Localization
                 return;
             }
 
-            _tracked.Add(subscription);
+            (_tracked ??= new List<IDisposable>(2)).Add(subscription);
         }
 
         /// <summary>
@@ -141,6 +141,22 @@ namespace Exerussus.AppCore.Localization
         internal bool SameTriple<T0, T1, T2>((string name, T0 value) a0, (string name, T1 value) a1, (string name, T2 value) a2) =>
             _decorate == null && _args == null && !_plural && _named != null && _named.Length == 3 &&
             Same(_named[0], a0) && Same(_named[1], a1) && Same(_named[2], a2);
+
+        /// <summary>Позиционные аргументы того же значения — без упаковки и без массива.</summary>
+        internal bool SamePositional<T0>(T0 a0, bool plural, double count) =>
+            _decorate == null && _named == null && _plural == plural && (!plural || _count.Equals(count)) &&
+            _args != null && _args.Length == 1 && SameValue(_args[0], a0);
+
+        internal bool SamePositional<T0, T1>(T0 a0, T1 a1) =>
+            _decorate == null && _named == null && !_plural && _args != null && _args.Length == 2 &&
+            SameValue(_args[0], a0) && SameValue(_args[1], a1);
+
+        internal bool SamePositional<T0, T1, T2>(T0 a0, T1 a1, T2 a2) =>
+            _decorate == null && _named == null && !_plural && _args != null && _args.Length == 3 &&
+            SameValue(_args[0], a0) && SameValue(_args[1], a1) && SameValue(_args[2], a2);
+
+        private static bool SameValue<T>(object stored, T given) =>
+            stored is T previous ? EqualityComparer<T>.Default.Equals(previous, given) : stored == null && given == null;
 
         private static bool Same<T>((string name, object value) stored, (string name, T value) given) =>
             string.Equals(stored.name, given.name, StringComparison.Ordinal) &&
@@ -304,6 +320,8 @@ namespace Exerussus.AppCore.Localization
 
         private void DisposeTracked()
         {
+            if (_tracked == null || _tracked.Count == 0) return;
+
             for (var i = 0; i < _tracked.Count; i++)
             {
                 try { _tracked[i].Dispose(); }
@@ -342,11 +360,19 @@ namespace Exerussus.AppCore.Localization
         private const int SleepPruneFrames = 300;
 
         private readonly Dictionary<TextElement, LocBinding> _bindings = new();
-        private readonly List<LocBinding> _buffer = new();
-        private readonly List<LocBinding> _dirty = new();
-        private readonly List<LocBinding> _flushing = new();
-        private readonly HashSet<ILocalizedElement> _composites = new();
-        private readonly List<ILocalizedElement> _compositeBuffer = new();
+        // Служебные коллекции — лениво: у большинства вью нет ни составных элементов, ни отложенных пересборок.
+        private List<LocBinding> _bufferList;
+        private List<LocBinding> _dirtyList;
+        private List<LocBinding> _flushingList;
+        private HashSet<ILocalizedElement> _compositeSet;
+        private List<ILocalizedElement> _compositeBufferList;
+        private bool _bindEnabled;
+
+        private List<LocBinding> _buffer => _bufferList ??= new List<LocBinding>();
+        private List<LocBinding> _dirty => _dirtyList ??= new List<LocBinding>();
+        private List<LocBinding> _flushing => _flushingList ??= new List<LocBinding>();
+        private HashSet<ILocalizedElement> _composites => _compositeSet ??= new HashSet<ILocalizedElement>();
+        private List<ILocalizedElement> _compositeBuffer => _compositeBufferList ??= new List<ILocalizedElement>();
         private readonly bool _hasContext;
 
         private IVisualElementScheduledItem _flush;
@@ -374,7 +400,34 @@ namespace Exerussus.AppCore.Localization
         /// Тексты пересобраны на новом языке. Подписываются те, кто собирает строки в коде
         /// и держит их сам (у контроллеров — <c>OnLanguageChanged</c>).
         /// </summary>
-        public event Action LanguageChanged;
+        public event Action LanguageChanged
+        {
+            add => _languageChanged.Add(value);
+            remove => _languageChanged.Remove(value);
+        }
+
+        private readonly Internal.ListenerList _languageChanged = new();
+
+        // Вью скрыто: смена языка только помечается, пересборка — при показе (SetHidden(false)).
+        private bool _hidden;
+        private bool _staleLanguage;
+
+        /// <summary>Скрыто ли вью этого биндера (ставит раннер). Скрытые тексты пересобираются при показе.</summary>
+        public bool Hidden => _hidden;
+
+        /// <summary>
+        /// Вью скрыто или показано. Пока скрыто, смена языка и пересборка таблицы только помечаются; при показе
+        /// тексты пересобираются один раз.
+        /// </summary>
+        public void SetHidden(bool hidden)
+        {
+            if (_hidden == hidden) return;
+            _hidden = hidden;
+            if (hidden || !_staleLanguage) return;
+
+            _staleLanguage = false;
+            OnChanged();
+        }
 
         public LocBinder(Object context = null, ILocTextProcessor processor = null) : this(context, processor, true) { }
 
@@ -412,6 +465,45 @@ namespace Exerussus.AppCore.Localization
             EnsureSubscribed();
             PruneSleeping();
             Walk(root, enabled);
+        }
+
+        /// <summary>
+        /// Подготовка к обходу, который ведёт вызывающий (монтирование вью одним проходом).
+        /// <c>false</c> — привязывать нечего: локализация выключена и процессора нет.
+        /// </summary>
+        internal bool BeginBind()
+        {
+            if (_disposed) return false;
+
+            _bindEnabled = Loc.Enabled;
+            if (!_bindEnabled && Processor == null) return false;
+
+            EnsureSubscribed();
+            PruneSleeping();
+            return true;
+        }
+
+        /// <summary>
+        /// Один элемент обхода без спуска к детям. <c>false</c> — детей элемента не привязывать (поле ввода:
+        /// переводится только подпись, она обработана здесь же).
+        /// </summary>
+        internal bool VisitForBind(VisualElement element)
+        {
+            if (element is ILocalizedElement composite) _composites.Add(composite);
+
+            if (element is TextField field)
+            {
+                if (field.labelElement != null) Walk(field.labelElement, _bindEnabled);
+                return false;
+            }
+
+            if (element is TextElement text)
+            {
+                if (_bindings.TryGetValue(text, out var bound)) bound.Refresh();
+                else if (NeedsBinding(text.text, _bindEnabled)) Bind(text, text.text, null, null, null, false, 0);
+            }
+
+            return true;
         }
 
         // Обход — по hierarchy, а не по contentContainer: надписи внутри компонентов
@@ -458,6 +550,30 @@ namespace Exerussus.AppCore.Localization
             SetCore(element, template, null, args, null, false, 0);
 
         /// <summary>
+        /// Один позиционный аргумент (<c>{0}</c>). Тот же шаблон и то же значение — ничего не стоит (без массива
+        /// и упаковки), можно звать каждый кадр из <c>Tick</c>.
+        /// </summary>
+        public void Set<T0>(TextElement element, string template, T0 a0)
+        {
+            if (Unchanged(element, template, out var existing) && existing.SamePositional(a0, false, 0)) return;
+            SetCore(element, template, null, new object[] { a0 }, null, false, 0);
+        }
+
+        /// <summary>Два позиционных аргумента — без аллокаций при тех же значениях.</summary>
+        public void Set<T0, T1>(TextElement element, string template, T0 a0, T1 a1)
+        {
+            if (Unchanged(element, template, out var existing) && existing.SamePositional(a0, a1)) return;
+            SetCore(element, template, null, new object[] { a0, a1 }, null, false, 0);
+        }
+
+        /// <summary>Три позиционных аргумента — без аллокаций при тех же значениях.</summary>
+        public void Set<T0, T1, T2>(TextElement element, string template, T0 a0, T1 a1, T2 a2)
+        {
+            if (Unchanged(element, template, out var existing) && existing.SamePositional(a0, a1, a2)) return;
+            SetCore(element, template, null, new object[] { a0, a1, a2 }, null, false, 0);
+        }
+
+        /// <summary>
         /// Ставит текст с именованным аргументом: <c>Set(label, "^POINTS_LEFT", ("count", left))</c>.
         /// Тот же шаблон и то же значение — ничего не стоит (без упаковки), можно звать каждый кадр.
         /// </summary>
@@ -491,6 +607,13 @@ namespace Exerussus.AppCore.Localization
         /// <summary>Ставит текст с окончанием по числу (см. <see cref="Loc.Plural(string,double,object[])"/>).</summary>
         public void SetPlural(TextElement element, string template, double count, params object[] args) =>
             SetCore(element, template, null, args, null, true, count);
+
+        /// <summary>Окончание по числу и один позиционный аргумент — без аллокаций при тех же значениях.</summary>
+        public void SetPlural<T0>(TextElement element, string template, double count, T0 a0)
+        {
+            if (Unchanged(element, template, out var existing) && existing.SamePositional(a0, true, count)) return;
+            SetCore(element, template, null, new object[] { a0 }, null, true, count);
+        }
 
         /// <summary>Окончание по числу (<c>{0}</c>) и именованные аргументы.</summary>
         public void SetPlural(TextElement element, string template, double count, params (string name, object value)[] named) =>
@@ -563,7 +686,7 @@ namespace Exerussus.AppCore.Localization
             if (element == null || _disposed) return;
 
             if (element is TextElement text) ReleaseElement(text);
-            if (element is ILocalizedElement composite) _composites.Remove(composite);
+            if (element is ILocalizedElement composite) _compositeSet?.Remove(composite);
 
             var children = element.hierarchy;
             for (var i = 0; i < children.childCount; i++) Release(children[i]);
@@ -574,8 +697,8 @@ namespace Exerussus.AppCore.Localization
         {
             foreach (var binding in _bindings.Values) binding.Release();
             _bindings.Clear();
-            _composites.Clear();
-            _dirty.Clear();
+            _compositeSet?.Clear();
+            _dirtyList?.Clear();
         }
 
         /// <summary>
@@ -588,7 +711,7 @@ namespace Exerussus.AppCore.Localization
         {
             if (!_suspended) return;
             _suspended = false;
-            if (_dirty.Count > 0) ScheduleFlush(null);
+            if (_dirtyList != null && _dirtyList.Count > 0) ScheduleFlush(null);
         }
 
         public void Dispose()
@@ -609,7 +732,7 @@ namespace Exerussus.AppCore.Localization
             _flushHost = null;
 
             Clear();
-            LanguageChanged = null;
+            _languageChanged.Clear();
         }
 
         // ---------- внутреннее ----------
@@ -743,6 +866,12 @@ namespace Exerussus.AppCore.Localization
                 return;
             }
 
+            if (_hidden)
+            {
+                _staleLanguage = true;
+                return;
+            }
+
             PruneSleeping();
 
             // Снимок: пересборка может отвязать элементы (компонент перестроил надписи).
@@ -757,31 +886,27 @@ namespace Exerussus.AppCore.Localization
 
             _buffer.Clear();
 
-            _compositeBuffer.Clear();
-            _compositeBuffer.AddRange(_composites);
-            for (var i = 0; i < _compositeBuffer.Count; i++)
+            if (_compositeSet != null && _compositeSet.Count > 0)
             {
-                var composite = _compositeBuffer[i];
-                if (composite is VisualElement ve && ve.panel == null)
+                _compositeBuffer.Clear();
+                _compositeBuffer.AddRange(_compositeSet);
+                for (var i = 0; i < _compositeBuffer.Count; i++)
                 {
-                    _composites.Remove(composite);
-                    continue;
+                    var composite = _compositeBuffer[i];
+                    if (composite is VisualElement ve && ve.panel == null)
+                    {
+                        _compositeSet.Remove(composite);
+                        continue;
+                    }
+
+                    try { composite.Relocalize(); }
+                    catch (Exception e) { Debug.LogException(e, Context); }
                 }
 
-                try { composite.Relocalize(); }
-                catch (Exception e) { Debug.LogException(e, Context); }
+                _compositeBuffer.Clear();
             }
 
-            _compositeBuffer.Clear();
-
-            var handler = LanguageChanged;
-            if (handler == null) return;
-
-            foreach (var listener in handler.GetInvocationList())
-            {
-                try { ((Action)listener)(); }
-                catch (Exception e) { Debug.LogException(e, Context); }
-            }
+            _languageChanged.Invoke();
         }
     }
 }

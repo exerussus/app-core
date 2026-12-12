@@ -3,7 +3,7 @@ using UnityEngine.UIElements;
 namespace Exerussus.AppCore.Views
 {
     /// <summary>
-    /// Точка в вёрстке, куда разворачивается <see cref="AppFragment"/>. Одна страница может
+    /// Точка в вёрстке, куда разворачивается фрагмент. Одна страница может
     /// нести несколько хостов — например, HUD и поле мини-игры отдельно.
     /// </summary>
     /// <remarks>

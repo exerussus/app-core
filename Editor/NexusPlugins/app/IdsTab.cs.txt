@@ -217,7 +217,7 @@ namespace Exerussus.Nexus.Pages.App
                     : AppCorePaths.ViewUxmlPath(reg.Kind, id);
 
             if (row.HashLabel != null)
-                row.HashLabel.text = id.Length == 0 ? "" : $"0x{AppNav.HashOf(reg.Kind, id):X16}";
+                row.HashLabel.text = id.Length == 0 ? "" : $"#{AppNav.IndexOf(AppCoreAssets.FindNavigationSettings(), reg.Kind, id)}";
 
             Validate();
         }
@@ -349,21 +349,18 @@ namespace Exerussus.Nexus.Pages.App
             }
 
             // ---- 2. NavigationSettings ----
+            // Переименованная строка переезжает целиком, ссылки на старый id в других строках переписываются.
             Undo.RecordObject(settings, "Edit App Navigation");
             foreach (var reg in _regs)
             {
-                settings.EditorSetIds(reg.Kind, Distinct(reg));
+                settings.EditorSetIds(reg.Kind, Distinct(reg), Renames(reg));
                 if (reg.HasClasses) settings.EditorSetAffixes(reg.Kind, reg.Prefix, reg.Postfix);
             }
             settings.EditorSetEntries(AppNav.BuildEntries(settings));
             EditorUtility.SetDirty(settings);
             AssetDatabase.SaveAssetIfDirty(settings);
 
-            // ---- 3. сгенерированное ----
-            AppNav.WriteNavigationUss(settings);
-            AppNav.WriteNavTargets(settings, out var targetsReport);
-
-            // ---- 4. uxml-миграция одним проходом ----
+            // ---- 3. uxml-миграция одним проходом (по старым путям — до переноса папок) ----
             var filesChanged = 0;
             if (uxml != null)
             {
@@ -385,7 +382,7 @@ namespace Exerussus.Nexus.Pages.App
                 }
             }
 
-            // ---- 5. переименование папок/uxml вью вслед за id ----
+            // ---- 4. переименование папок, uxml и контроллеров вслед за id ----
             var renamed = 0;
             var notes = new List<string>();
             foreach (var reg in _regs)
@@ -396,6 +393,10 @@ namespace Exerussus.Nexus.Pages.App
                     if (RenameViewAssets(reg.Kind, row.OriginalId, id, notes)) renamed++;
                 }
 
+            // ---- 5. сгенерированное — после переноса: реестр находит канонические uxml новых id ----
+            var generated = AppViewTools.GenerateAll();
+            var targetsReport = string.Join("; ", generated.Lines);
+
             AssetDatabase.SaveAssets();
             Load();
 
@@ -403,6 +404,20 @@ namespace Exerussus.Nexus.Pages.App
                 $"Применено. {targetsReport}. Изменено uxml: {filesChanged}, переименовано вью: {renamed}." +
                 (notes.Count > 0 ? " (" + string.Join("; ", notes) + ")" : ""),
                 notes.Count > 0 ? StatusKind.Warning : StatusKind.Ok);
+        }
+
+        /// <summary>«Новый id → старый» для строк, которым на вкладке сменили id.</summary>
+        private static Dictionary<string, string> Renames(Registry reg)
+        {
+            Dictionary<string, string> map = null;
+            foreach (var row in reg.Rows)
+            {
+                var id = (row.Id ?? "").Trim();
+                if (string.IsNullOrEmpty(row.OriginalId) || id.Length == 0 || row.OriginalId == id) continue;
+                (map ??= new Dictionary<string, string>(StringComparer.Ordinal))[id] = row.OriginalId;
+            }
+
+            return map;
         }
 
         private static List<string> Distinct(Registry reg)
@@ -494,9 +509,31 @@ namespace Exerussus.Nexus.Pages.App
                 }
             }
 
-            // Класс контроллера по канону тоже меняет имя — это правка кода, её делает человек.
-            if (moved && File.Exists($"{newDir}/{AppNaming.ControllerName(oldId, kind)}.cs"))
-                notes.Add($"переименуйте {AppNaming.ControllerName(oldId, kind)} → {AppNaming.ControllerName(newId, kind)}");
+            // Контроллер по канону носит имя id: переименовываем файл (GUID сохраняется) и класс. Вторую половину
+            // .Elements.cs удаляем — GenerateAll напишет её заново под новым именем.
+            var dir = AssetDatabase.IsValidFolder(newDir) ? newDir : oldDir;
+            var oldName = AppNaming.ControllerName(oldId, kind);
+            var newName = AppNaming.ControllerName(newId, kind);
+            var oldController = $"{dir}/{oldName}.cs";
+            if (oldName != newName && File.Exists(oldController))
+            {
+                var target = $"{dir}/{newName}.cs";
+                if (File.Exists(target)) notes.Add($"{oldId}→{newId}: контроллер {target} уже есть — класс {oldName} оставлен");
+                else
+                {
+                    var text = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(oldController), $@"\b{oldName}\b", newName);
+                    var err = AssetDatabase.MoveAsset(oldController, target);
+                    if (string.IsNullOrEmpty(err))
+                    {
+                        File.WriteAllText(target, text);
+                        AssetDatabase.DeleteAsset($"{dir}/{oldName}.Elements.cs");
+                        AssetDatabase.ImportAsset(target);
+                        moved = true;
+                        notes.Add($"контроллер {oldName} → {newName}; ссылки на класс в остальном коде — проверьте компиляцию");
+                    }
+                    else notes.Add($"{oldId}→{newId}: {err}");
+                }
+            }
 
             return moved;
         }

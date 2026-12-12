@@ -188,7 +188,7 @@ namespace Exerussus.AppCore.Editor.Localization
             sb.Append("// файл перезаписывается при каждом изменении таблицы.\n");
             sb.Append("// </auto-generated>\n\n");
             sb.Append("namespace ").Append(settings.KeysNamespace).Append("\n{\n");
-            sb.Append("    /// <summary>Ключи локализации. Значение — строка с '^', её понимают Loc и LocBinder.</summary>\n");
+            sb.Append("    /// <summary>Ключи локализации: LocKey (индекс ключа), неявно приводится к строке с '^'.</summary>\n");
             sb.Append("    public static class L\n    {\n");
 
             var used = new HashSet<string>(System.StringComparer.Ordinal);
@@ -201,7 +201,8 @@ namespace Exerussus.AppCore.Editor.Localization
                     continue;
                 }
 
-                sb.Append("        public const string ").Append(name).Append(" = \"^").Append(key).Append("\";\n");
+                sb.Append("        public static readonly global::Exerussus.AppCore.Localization.LocKey ").Append(name)
+                  .Append(" = new(\"").Append(key).Append("\");\n");
             }
 
             sb.Append("    }\n}\n");

@@ -1,0 +1,38 @@
+/* Тост. Корень экземпляра — .ui-toast (+ --info/--success/--warning/--error), стек — .ui-toasts (+ якорь). */
+/* Якорь стека задаёт этот файл: позиция, направление колонки (у нижних — снизу вверх) и прижим. */
+.ui-toasts {
+    position: absolute;
+    padding: 16px;
+}
+
+.ui-toasts--top { top: 0; left: 0; right: 0; flex-direction: column; align-items: center; }
+.ui-toasts--bottom { bottom: 0; left: 0; right: 0; flex-direction: column-reverse; align-items: center; }
+.ui-toasts--top-left { top: 0; left: 0; flex-direction: column; align-items: flex-start; }
+.ui-toasts--top-right { top: 0; right: 0; flex-direction: column; align-items: flex-end; }
+.ui-toasts--bottom-left { bottom: 0; left: 0; flex-direction: column-reverse; align-items: flex-start; }
+.ui-toasts--bottom-right { bottom: 0; right: 0; flex-direction: column-reverse; align-items: flex-end; }
+
+.ui-toast {
+    margin: 4px 0;
+}
+
+.ui-toast__body {
+    min-width: 220px;
+    max-width: 520px;
+    padding: 10px 16px;
+    border-radius: 6px;
+    border-left-width: 3px;
+    border-color: rgb(110, 160, 255);
+    background-color: rgba(18, 20, 26, 0.92);
+}
+
+.ui-toast__text {
+    color: rgb(236, 239, 245);
+    font-size: 16px;
+    white-space: normal;
+    -unity-text-align: middle-left;
+}
+
+.ui-toast--success .ui-toast__body { border-color: rgb(90, 200, 120); }
+.ui-toast--warning .ui-toast__body { border-color: rgb(240, 190, 70); }
+.ui-toast--error .ui-toast__body { border-color: rgb(240, 90, 90); }

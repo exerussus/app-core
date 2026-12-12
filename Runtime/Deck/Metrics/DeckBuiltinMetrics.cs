@@ -94,8 +94,8 @@ namespace Exerussus.AppCore.Deck
 
             if (_runner == null) return "нет AppRunner";
 
-            AppPage page = _runner.CurrentPage;
-            return page != null ? page.PageId : "—";
+            var page = _runner.CurrentPage;
+            return page.IsEmpty() ? "—" : _runner.GetViewId(page) ?? "—";
         }
 
         private string ReadScene()

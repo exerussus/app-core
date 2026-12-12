@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using UnityEngine;
@@ -21,17 +21,44 @@ namespace Exerussus.AppCore.Signals
     }
 
     /// <summary>
+    /// Интернированный id сигнала: индекс в таблице шины. Получается один раз через <see cref="AppSignals.Id"/> и
+    /// хранится в <c>static readonly</c> поле — <see cref="AppSignals.Raise(SignalId,string)"/> обходится без словаря.
+    /// </summary>
+    public readonly struct SignalId : IEquatable<SignalId>
+    {
+        /// <summary>Индекс + 1; 0 — пустой id.</summary>
+        internal readonly int Index;
+
+        internal SignalId(int index) => Index = index;
+
+        public bool IsEmpty => Index == 0;
+
+        /// <summary>Строковый id сигнала.</summary>
+        public string Name => AppSignals.NameOf(this);
+
+        public bool Equals(SignalId other) => Index == other.Index;
+        public override bool Equals(object obj) => obj is SignalId other && Index == other.Index;
+        public override int GetHashCode() => Index;
+        public static bool operator ==(SignalId a, SignalId b) => a.Index == b.Index;
+        public static bool operator !=(SignalId a, SignalId b) => a.Index != b.Index;
+        public override string ToString() => Name ?? "SignalId.None";
+    }
+
+    /// <summary>
     /// Шина сигналов верхнего слоя приложения: обвязка, модульные события, кнопки UI.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Сознательно простая: id — строка, аргумент — строка. Для обвязки и событий модулей
-    /// этого хватает, а небольшие аллокации на строках здесь допустимы. Шина НЕ рассчитана
-    /// на геймплейный поток событий — там свои, типизированные механизмы.
+    /// Id — строка, аргумент — строка. Для частых вызовов id интернируется в <see cref="SignalId"/>: дальше рассылка
+    /// идёт по индексу массива. Шина НЕ рассчитана на геймплейный поток событий — там свои, типизированные механизмы.
     /// </para>
     /// <para>
-    /// Только главный поток. Подписка и отписка из обработчика во время рассылки безопасны:
-    /// отписанный обработчик в текущей рассылке больше не вызывается, новый — начинает со следующей.
+    /// Только главный поток. Подписка и отписка из обработчика во время рассылки безопасны: отписанный обработчик в
+    /// текущей рассылке больше не вызывается, новый — начинает со следующей.
+    /// </para>
+    /// <para>
+    /// Таблица id только растёт и переживает перезапуск Play Mode без перезагрузки домена: <see cref="SignalId"/> в
+    /// статических полях остаются верными. Между запусками сбрасываются только подписки.
     /// </para>
     /// </remarks>
     public static class AppSignals
@@ -39,11 +66,16 @@ namespace Exerussus.AppCore.Signals
         private sealed class Bucket
         {
             public readonly string Id;
+            public readonly int Index;
             public readonly List<Action<string>> Handlers = new();
             public int Dispatching;
             public bool HasHoles;
 
-            public Bucket(string id) => Id = id;
+            public Bucket(string id, int index)
+            {
+                Id = id;
+                Index = index;
+            }
 
             public int ActiveCount
             {
@@ -144,22 +176,44 @@ namespace Exerussus.AppCore.Signals
         }
 
         private static readonly Dictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
+        private static readonly List<Bucket> _byIndex = new();
         private static readonly List<Action<AppSignal>> _any = new();
         private static int _anyDispatching;
         private static bool _anyHasHoles;
 
         /// <summary>
-        /// Сброс между запусками Play Mode без перезагрузки домена: иначе подписки прошлой
-        /// сессии пережили бы её и получали сигналы новой.
+        /// Сброс подписок между запусками Play Mode без перезагрузки домена: иначе подписки прошлой сессии получали бы
+        /// сигналы новой. Таблица id остаётся.
         /// </summary>
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetStatics()
         {
-            _buckets.Clear();
+            for (var i = 0; i < _byIndex.Count; i++)
+            {
+                var bucket = _byIndex[i];
+                bucket.Handlers.Clear();
+                bucket.Dispatching = 0;
+                bucket.HasHoles = false;
+            }
+
             _any.Clear();
             _anyDispatching = 0;
             _anyHasHoles = false;
         }
+
+        /// <summary>Интернирует id сигнала. Зовите один раз и храните результат.</summary>
+        public static SignalId Id(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return default;
+            return new SignalId(GetOrCreate(id
+#if UNITY_EDITOR
+                , null, 0, null
+#endif
+            ).Index + 1);
+        }
+
+        internal static string NameOf(SignalId id) =>
+            id.Index > 0 && id.Index <= _byIndex.Count ? _byIndex[id.Index - 1].Id : null;
 
         /// <summary>Подписка на сигнал с аргументом.</summary>
         public static IDisposable Subscribe(string id, Action<string> handler
@@ -178,14 +232,11 @@ namespace Exerussus.AppCore.Signals
                 , callerFile, callerLine, callerMember
 #endif
             );
-            bucket.Handlers.Add(handler);
-
+            return SubscribeCore(bucket, handler
 #if UNITY_EDITOR
-            EditorHook.Subscribed?.Invoke(id, bucket.ActiveCount, callerFile, callerLine, callerMember);
-            return new Subscription(bucket, handler, callerFile, callerLine, callerMember);
-#else
-            return new Subscription(bucket, handler, null, 0, null);
+                , callerFile, callerLine, callerMember
 #endif
+            );
         }
 
         /// <summary>Подписка на сигнал без аргумента.</summary>
@@ -203,6 +254,58 @@ namespace Exerussus.AppCore.Signals
                 , callerFile, callerLine, callerMember
 #endif
             );
+        }
+
+        /// <summary>Подписка на интернированный сигнал с аргументом.</summary>
+        public static IDisposable Subscribe(SignalId id, Action<string> handler
+#if UNITY_EDITOR
+            , [CallerFilePath] string callerFile = ""
+            , [CallerLineNumber] int callerLine = 0
+            , [CallerMemberName] string callerMember = ""
+#endif
+        )
+        {
+            if (id.IsEmpty || id.Index > _byIndex.Count) throw new ArgumentException("Пустой id сигнала.", nameof(id));
+            if (handler == null) throw new ArgumentNullException(nameof(handler));
+
+            return SubscribeCore(_byIndex[id.Index - 1], handler
+#if UNITY_EDITOR
+                , callerFile, callerLine, callerMember
+#endif
+            );
+        }
+
+        /// <summary>Подписка на интернированный сигнал без аргумента.</summary>
+        public static IDisposable Subscribe(SignalId id, Action handler
+#if UNITY_EDITOR
+            , [CallerFilePath] string callerFile = ""
+            , [CallerLineNumber] int callerLine = 0
+            , [CallerMemberName] string callerMember = ""
+#endif
+        )
+        {
+            if (handler == null) throw new ArgumentNullException(nameof(handler));
+            return Subscribe(id, _ => handler()
+#if UNITY_EDITOR
+                , callerFile, callerLine, callerMember
+#endif
+            );
+        }
+
+        private static IDisposable SubscribeCore(Bucket bucket, Action<string> handler
+#if UNITY_EDITOR
+            , string callerFile, int callerLine, string callerMember
+#endif
+        )
+        {
+            bucket.Handlers.Add(handler);
+
+#if UNITY_EDITOR
+            EditorHook.Subscribed?.Invoke(bucket.Id, bucket.ActiveCount, callerFile, callerLine, callerMember);
+            return new Subscription(bucket, handler, callerFile, callerLine, callerMember);
+#else
+            return new Subscription(bucket, handler, null, 0, null);
+#endif
         }
 
         /// <summary>Подписка на все сигналы подряд — для логов, аналитики, отладки.</summary>
@@ -225,12 +328,43 @@ namespace Exerussus.AppCore.Signals
             if (string.IsNullOrEmpty(id)) return;
 
 #if UNITY_EDITOR
-            List<string> errors = null;
             var bucket = GetOrCreate(id, callerFile, callerLine, callerMember);
-            var countBefore = bucket.ActiveCount;
-            EditorHook.InvokeBegin?.Invoke(id);
+            RaiseCore(bucket, id, arg, callerFile, callerLine, callerMember);
 #else
             _buckets.TryGetValue(id, out var bucket);
+            RaiseCore(bucket, id, arg);
+#endif
+        }
+
+        /// <summary>Поднимает интернированный сигнал: без словаря и без аллокаций, если нет подписчиков на все сигналы.</summary>
+        public static void Raise(SignalId id, string arg = null
+#if UNITY_EDITOR
+            , [CallerFilePath] string callerFile = ""
+            , [CallerLineNumber] int callerLine = 0
+            , [CallerMemberName] string callerMember = ""
+#endif
+        )
+        {
+            if (id.IsEmpty || id.Index > _byIndex.Count) return;
+            var bucket = _byIndex[id.Index - 1];
+
+#if UNITY_EDITOR
+            RaiseCore(bucket, bucket.Id, arg, callerFile, callerLine, callerMember);
+#else
+            RaiseCore(bucket, bucket.Id, arg);
+#endif
+        }
+
+        private static void RaiseCore(Bucket bucket, string id, string arg
+#if UNITY_EDITOR
+            , string callerFile, int callerLine, string callerMember
+#endif
+        )
+        {
+#if UNITY_EDITOR
+            List<string> errors = null;
+            var countBefore = bucket?.ActiveCount ?? 0;
+            EditorHook.InvokeBegin?.Invoke(id);
 #endif
 
             try
@@ -300,6 +434,17 @@ namespace Exerussus.AppCore.Signals
             }
         }
 
+        /// <summary>Подписчиков на все сигналы — проверка утечек при перезапуске.</summary>
+        internal static int TotalSubscribers
+        {
+            get
+            {
+                var total = 0;
+                for (var i = 0; i < _byIndex.Count; i++) total += _byIndex[i].ActiveCount;
+                return total;
+            }
+        }
+
         /// <summary>Сколько обработчиков подписано на сигнал.</summary>
         public static int SubscriberCount(string id)
             => !string.IsNullOrEmpty(id) && _buckets.TryGetValue(id, out var bucket) ? bucket.ActiveCount : 0;
@@ -312,19 +457,19 @@ namespace Exerussus.AppCore.Signals
         {
             if (_buckets.TryGetValue(id, out var bucket)) return bucket;
 
-            bucket = new Bucket(id);
+            bucket = new Bucket(id, _byIndex.Count);
             _buckets.Add(id, bucket);
+            _byIndex.Add(bucket);
 
 #if UNITY_EDITOR
-            EditorHook.Created?.Invoke(id, file, line, member);
+            if (file != null) EditorHook.Created?.Invoke(id, file, line, member);
 #endif
             return bucket;
         }
 
 #if UNITY_EDITOR
         /// <summary>
-        /// Редакторные точки наблюдения — их слушает страница Signal Timeline в Nexus.
-        /// В билде отсутствуют целиком.
+        /// Редакторные точки наблюдения — их слушает страница Signal Timeline в Nexus. В билде отсутствуют целиком.
         /// </summary>
         public static class EditorHook
         {

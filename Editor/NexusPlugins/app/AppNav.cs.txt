@@ -36,7 +36,8 @@ namespace Exerussus.Nexus.Pages.App
         /// <summary>Аффиксы вида из NavigationSettings; пусто — дефолт.</summary>
         public static (string prefix, string postfix) Affixes(NavigationSettings s, ViewKind kind) => AppNavigation.Affixes(s, kind);
 
-        public static long HashOf(ViewKind kind, string id) => AppNavigation.HashOf(kind, id);
+        /// <summary>Индекс id в реестре (как в NavTargets); 0 — нет.</summary>
+        public static int IndexOf(NavigationSettings s, ViewKind kind, string id) => AppNavigation.IndexOf(s, kind, id);
 
         /// <summary>Полностью перезаписывает Navigation.uss (только при изменении): класс на каждую страницу и попап + стандартные.</summary>
         public static void WriteNavigationUss(NavigationSettings s) => AppNavigation.WriteNavigationUss(s);

@@ -2,7 +2,6 @@
 using UnityEngine;
 using UnityEngine.UIElements;
 using Exerussus.AppCore.Layout;
-using Exerussus.AppCore.Screens;
 using Exerussus.AppCore.Views;
 
 namespace Exerussus.AppCore
@@ -60,9 +59,6 @@ namespace Exerussus.AppCore
         /// </summary>
         private readonly List<ViewRoot> _safeAreaViews = new();
 
-        /// <summary>Скрины идут отдельным списком: у них своя обёртка, не <see cref="ViewRoot"/>.</summary>
-        private readonly List<AppScreen> _safeAreaScreens = new();
-
         /// <summary>
         /// Ставит вью на раздачу отступов безопасной зоны. Вызывается при монтировании,
         /// ровно один раз на вью. Текущие отступы применяются сразу — иначе вью, смонтированное
@@ -77,18 +73,6 @@ namespace Exerussus.AppCore
             if (!ScreenMetrics.HasValue) return;
             var i = ScreenMetrics.Insets;
             view.ApplySafeInsets(i.Left, i.Right, i.Top, i.Bottom);
-        }
-
-        /// <inheritdoc cref="RegisterSafeArea(ViewRoot)"/>
-        internal void RegisterSafeArea(AppScreen screen)
-        {
-            if (screen == null) return;
-
-            _safeAreaScreens.Add(screen);
-
-            if (!ScreenMetrics.HasValue) return;
-            var i = ScreenMetrics.Insets;
-            screen.ApplySafeInsets(i.Left, i.Right, i.Top, i.Bottom);
         }
 
         /// <summary>
@@ -194,10 +178,7 @@ namespace Exerussus.AppCore
             for (var i = 0; i < _safeAreaViews.Count; i++)
                 _safeAreaViews[i].ApplySafeInsets(insets.Left, insets.Right, insets.Top, insets.Bottom);
 
-            for (var i = 0; i < _safeAreaScreens.Count; i++)
-                _safeAreaScreens[i].ApplySafeInsets(insets.Left, insets.Right, insets.Top, insets.Bottom);
-
-            ApplyVersionOverlayInsets(insets);
+            ApplyLayerInsets(insets);
 
             if (_frameMaskLeft == null || _frameMaskRight == null) return;
 

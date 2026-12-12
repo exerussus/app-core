@@ -54,6 +54,7 @@ namespace Exerussus.AppCore.Deck
             var go = new GameObject("[AppDeck]");
             go.SetActive(false);
             DontDestroyOnLoad(go);
+            AppRunner.IgnoreOnRestart(go);   // консоль живёт через перезапуск приложения
 
             var host = go.AddComponent<DeckHost>();
             host._settings = settings;

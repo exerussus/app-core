@@ -1,104 +1,174 @@
-﻿using Cysharp.Threading.Tasks;
+using System;
+using Cysharp.Threading.Tasks;
 using UnityEngine;
+using Exerussus.AppCore.Internal;
 using Exerussus.AppCore.Screens;
 
 namespace Exerussus.AppCore
 {
     /// <summary>
-    /// Скрины: экран загрузки и самодостаточные оверлеи ошибок.
+    /// Скрины: экран загрузки, ошибка, крит. Строки реестра; управление — только через раннер.
     /// </summary>
     public partial class AppRunner
     {
-        /// <summary>
-        /// Флаг принудительного удержания экрана загрузки.
-        /// Пока <c>true</c> — экран не скрывается по завершении навигации.
-        /// Управляется через <see cref="SetForceScreen"/>.
-        /// </summary>
+        private ScreenHost _loading;
+        private ScreenHost _error;
+        private ScreenHost _critical;
+
         private bool _isForceScreen;
 
-        
-        /// <summary>
-        /// Есть ли у раннера экран загрузки. Вычисляется один раз в <see cref="Awake"/>
-        /// как <c>loadingScreen != null</c>. Если экран не назначен в инспекторе — весь код
-        /// показа/скрытия экрана становится no-op, а приложение продолжает работать без него.
-        /// </summary>
-        private bool _hasScreen;
+        private readonly ListenerList _errorDismissed = new();
+
+        /// <summary>Закрыта ошибка, показанная <see cref="ShowError"/>.</summary>
+        public event Action OnErrorDismissed
+        {
+            add => _errorDismissed.Add(value);
+            remove => _errorDismissed.Remove(value);
+        }
 
         /// <summary>
-        /// Виден ли сейчас экран загрузки. Всегда <c>false</c>, если экран не назначен
-        /// (см. <see cref="_hasScreen"/>).
+        /// Что делать по кнопке выхода критического скрина и аварийного оверлея. Пусто — выход из приложения
+        /// (в редакторе — остановка Play).
         /// </summary>
-        private bool IsScreenVisible => _hasScreen && loadingScreen.IsVisible;
+        public Action CriticalQuit { get; set; }
+
+        /// <summary>Виден ли экран загрузки (логическое состояние: куда экран идёт, а не что видно во время затухания).</summary>
+        public bool IsLoadingScreenVisible => IsScreenVisible;
+
+        private bool IsScreenVisible => _loading != null && _loading.IsVisible;
+
+        private void CreateScreens()
+        {
+            _loading = CreateScreen(ScreenKind.Loading);
+            _error = CreateScreen(ScreenKind.Error);
+            _critical = CreateScreen(ScreenKind.Critical);
+
+            if (_error != null) _error.Dismissed = RaiseErrorDismissed;
+        }
+
+        // Выключенный скрин не создаётся. Пустая строка (реестр не синхронизирован) — код-фолбэк по тем же именам.
+        private ScreenHost CreateScreen(ScreenKind kind)
+        {
+            var row = navigationSettings.GetScreen(kind);
+            return row.Off ? null : new ScreenHost(this, kind, row);
+        }
+
+        /// <summary>Монтирует скрины до старта бут-машины, а не при первом показе. Порядок — порядок в слое.</summary>
+        private void MountScreens()
+        {
+            MountScreen(_loading);
+            MountScreen(_error);
+            MountScreen(_critical);
+        }
+
+        private void MountScreen(ScreenHost screen)
+        {
+            if (screen == null) return;
+            screen.Mount(_screensLayer);
+            RegisterSafeArea(screen.View);
+        }
 
         /// <summary>
-        /// Показывает экран загрузки, если он назначен; иначе — no-op
-        /// (возвращает <see cref="UniTask.CompletedTask"/>).
+        /// Прогресс на экране загрузки: 0..1, меньше нуля — неизвестен (кольцо крутится). Статус — строка или ключ «^»,
+        /// пусто — подпись скрыта. Каждый новый показ экрана сбрасывает прогресс в «неизвестен»; на буте его ведёт раннер.
         /// </summary>
-        /// <param name="instant">Если <c>true</c> — без анимации появления.</param>
-        private UniTask ShowScreen(bool instant = false)
-            => _hasScreen ? loadingScreen.Show(_screensLayer, instant) : UniTask.CompletedTask;
+        public void SetLoadingProgress(float progress, string status = null) => _loading?.SetProgress(progress, status);
 
-        /// <summary>
-        /// Скрывает экран загрузки, если он назначен; иначе — no-op
-        /// (возвращает <see cref="UniTask.CompletedTask"/>).
-        /// </summary>
-        private UniTask HideScreen()
-            => _hasScreen ? loadingScreen.Hide() : UniTask.CompletedTask;
+        private void ReleaseScreens()
+        {
+            _loading?.Release();
+            _error?.Release();
+            _critical?.Release();
+        }
 
-        /// <summary>Показывает закрываемый скрин ошибки (если назначен). Доступно на любом этапе.</summary>
+        private UniTask ShowScreen(bool instant = false) => _loading != null ? _loading.ShowLoading(instant) : UniTask.CompletedTask;
+
+        private UniTask HideScreen() => _loading != null ? _loading.HideLoading() : UniTask.CompletedTask;
+
+        /// <summary>Показывает закрываемую ошибку. Без скрина ошибки — только лог.</summary>
         public void ShowError(string message)
         {
-            if (_hasErrorScreen) errorScreen.Show(message);
-            else Debug.LogError($"[APP] ShowError без ErrorScreen: {message}");
+            if (_error != null) _error.ShowError(message);
+            else Debug.LogError($"[APP] ShowError без скрина ошибки: {message}");
         }
 
-        /// <summary>
-        /// Что делать по «Выйти»/«Закрыть» на критическом скрине и на аварийном оверлее.
-        /// null — <see cref="Application.Quit()"/> у скрина и оверлей без кнопки. Задавать там, где Application.Quit
-        /// ничего не делает (WebGL внутри чужого приложения): например, закрыть ридер-хост.
-        /// </summary>
-        public System.Action CriticalQuit { get; set; }
+        private void RaiseErrorDismissed() => _errorDismissed.Invoke();
 
-        /// <summary>Показывает терминальный критический скрин (reboot/quit). Доступно на любом этапе.</summary>
-        public void ShowCritical(string message, bool canReboot = true)
+        /// <summary>
+        /// Показывает критический скрин (перезапуск или выход). Без скрина — аварийный оверлей ядра.
+        /// </summary>
+        /// <param name="message">Сообщение или ключ «^».</param>
+        /// <param name="canReboot">Показывать ли перезапуск.</param>
+        /// <param name="onReboot">Свой перезапуск. Пусто — <see cref="Restart"/> с причиной <see cref="RestartReason.Critical"/>.</param>
+        public void ShowCritical(string message, bool canReboot = true, Action onReboot = null) =>
+            ShowCritical(message, (string)null, canReboot, onReboot);
+
+        /// <summary>
+        /// Критический скрин с подробностями: текст исключения виден в элементе <c>details</c> только в редакторе и
+        /// dev-сборке.
+        /// </summary>
+        public void ShowCritical(string message, Exception exception, bool canReboot = true, Action onReboot = null) =>
+            ShowCritical(message, exception?.ToString(), canReboot, onReboot);
+
+        private void ShowCritical(string message, string details, bool canReboot, Action onReboot)
         {
-            if (_hasCriticalScreen) criticalScreen.Show(message, canReboot, RestartBoot, CriticalQuit);
-            else ShowBootErrorOverlay(message);
+            if (_critical == null)
+            {
+                ShowBootErrorOverlay(message);
+                return;
+            }
+
+            _critical.ShowCritical(message, details, canReboot, onReboot ?? RestartFromCritical, CriticalQuit ?? DefaultQuit);
         }
 
-        
+        /// <summary>Критическая ошибка бута: скрин, а при его отсутствии или сбое — аварийный оверлей.</summary>
+        private void ShowBootError(string reason)
+        {
+            if (_critical != null)
+            {
+                try
+                {
+                    _critical.ShowCritical(reason, _bootFailDetails, allowRebootOnFail, RestartFromCritical, CriticalQuit ?? DefaultQuit);
+                    return;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                }
+            }
+
+            ShowBootErrorOverlay(reason);
+        }
+
+        private void RestartFromCritical() => Restart(RestartReason.Critical);
+
+        private static void DefaultQuit()
+        {
+#if UNITY_EDITOR
+            UnityEditor.EditorApplication.isPlaying = false;
+#else
+            Application.Quit();
+#endif
+        }
+
         /// <summary>
-        /// Принудительно удерживает экран загрузки поднятым независимо от навигации.
+        /// Держать экран загрузки поднятым независимо от навигации (длинная загрузка проекта). Выключение прячет экран,
+        /// если не идёт переход.
         /// </summary>
-        /// <remarks>
-        /// Пока включено — экран не скрывается по завершении переходов между страницами.
-        /// Если экран загрузки не назначен (см. <see cref="_hasScreen"/>) — метод лишь
-        /// запоминает флаг и ничего не показывает. Решение принимается по логическому состоянию
-        /// экрана (<see cref="LoadingScreen.IsVisible"/> — куда он идёт), а не по activeSelf:
-        /// во время затухания объект ещё активен, хотя экран уже скрывается.
-        /// </remarks>
-        /// <param name="isEnabled"><c>true</c> — удерживать экран; <c>false</c> — разрешить его скрытие.</param>
         public void SetForceScreen(bool isEnabled)
         {
             _isForceScreen = isEnabled;
+            if (_loading == null) return;
 
-            // Экран опционален: держать/скрывать нечего.
-            if (!_hasScreen) return;
-
+            // Долгая загрузка проекта может оказаться быстрой — экран появляется только после порога из реестра.
             if (isEnabled)
             {
-                if (!loadingScreen.IsVisible)
-                    loadingScreen.Show(_screensLayer).Forget(LogFault);
+                if (!_loading.IsVisible) _loading.ShowLoading(false, true).Forget(LogFault);
             }
-            else
+            else if (_loading.IsVisible && !_isChangingPage)
             {
-                if (loadingScreen.IsVisible && !_isChangingPage)
-                    loadingScreen.Hide().SuppressCancellationThrow().Forget();
+                _loading.HideLoading().Forget(LogFault);
             }
         }
-
-        private bool _hasErrorScreen;
-
-        private bool _hasCriticalScreen;
     }
 }

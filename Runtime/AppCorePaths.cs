@@ -23,6 +23,8 @@ namespace Exerussus.AppCore
         public const string LocalizationDir = Root + "/Localization";
 
         public const string NavigationSettingsPath = SettingsDir + "/NavigationSettings.asset";
+        public const string UiSettingsPath = SettingsDir + "/UiSettings.asset";
+        public const string UiDir = Root + "/UI";
         public const string BuildInfoPath = SettingsDir + "/BuildInfo.asset";
         public const string TextSettingsPath = SettingsDir + "/TextSettings.asset";
         public const string BuildConfigPath = SettingsDir + "/build-config.json";
@@ -42,6 +44,35 @@ namespace Exerussus.AppCore
 
         public const string NavTargetsPath = GeneratedDir + "/NavTargets.cs";
         public const string LocKeysPath = GeneratedDir + "/LocKeys.cs";
+
+        /// <summary>Сгенерированная фабрика контроллеров вью и скринов.</summary>
+        public const string ControllersFactoryPath = GeneratedDir + "/AppControllers.cs";
+
+        /// <summary>Своя вёрстка скринов: <c>Assets/App/Screens/Loading/loading.uxml</c> и т. д.</summary>
+        public const string ScreensDir = Root + "/Screens";
+
+        /// <summary>Namespace контроллеров скринов по канону.</summary>
+        public const string ScreensNamespace = "App.Screens";
+
+        /// <summary>Стандартная вёрстка скринов в пакете — её реестр получает, когда своей нет.</summary>
+        public const string DefaultScreensDir = "Packages/com.exerussus.app-core/Runtime/Screens/Defaults";
+
+        /// <summary>Имя файла скрина без расширения: <c>loading</c>, <c>error</c>, <c>critical</c>.</summary>
+        public static string ScreenFileName(Screens.ScreenKind kind) => kind.ToString().ToLowerInvariant();
+
+        /// <summary>Папка своей вёрстки скрина: <c>Assets/App/Screens/Loading</c>.</summary>
+        public static string ScreenDir(Screens.ScreenKind kind) => $"{ScreensDir}/{kind}";
+
+        public static string ScreenUxmlPath(Screens.ScreenKind kind) => $"{ScreenDir(kind)}/{ScreenFileName(kind)}.uxml";
+        public static string ScreenUssPath(Screens.ScreenKind kind) => $"{ScreenDir(kind)}/{ScreenFileName(kind)}.uss";
+
+        /// <summary>Контроллер скрина по канону: <c>AppLoadingScreenController</c>.</summary>
+        public static string ScreenControllerName(Screens.ScreenKind kind) => $"App{kind}ScreenController";
+        public static string ScreenControllerFullName(Screens.ScreenKind kind) => $"{ScreensNamespace}.{ScreenControllerName(kind)}";
+        public static string ScreenControllerPath(Screens.ScreenKind kind) => $"{ScreenDir(kind)}/{ScreenControllerName(kind)}.cs";
+
+        public static string DefaultScreenUxmlPath(Screens.ScreenKind kind) => $"{DefaultScreensDir}/{ScreenFileName(kind)}.uxml";
+        public static string DefaultScreenUssPath(Screens.ScreenKind kind) => $"{DefaultScreensDir}/{ScreenFileName(kind)}.uss";
 
         /// <summary>Namespace сгенерированных id (<c>NavTargets</c>).</summary>
         public const string GeneratedNamespace = "App.Navigation";

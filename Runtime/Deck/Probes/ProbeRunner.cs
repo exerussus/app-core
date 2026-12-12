@@ -13,6 +13,7 @@ namespace Exerussus.AppCore.Deck
         {
             var go = new GameObject("[AppCore.Probes]");
             DontDestroyOnLoad(go);
+            AppRunner.IgnoreOnRestart(go);   // пробы живут через перезапуск приложения
             return go.AddComponent<ProbeRunner>();
         }
 

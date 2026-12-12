@@ -1,0 +1,13 @@
+/* Тултип. Корень экземпляра — .ui-tooltip (+ --above, когда встал над элементом). */
+.ui-tooltip__body {
+    max-width: 320px;
+    padding: 6px 10px;
+    border-radius: 4px;
+    background-color: rgba(12, 13, 17, 0.95);
+}
+
+.ui-tooltip__text {
+    font-size: 14px;
+    color: rgb(230, 233, 240);
+    white-space: normal;
+}
