@@ -5,7 +5,55 @@
 
 ## [Unreleased]
 
+7.0 — ломающий выпуск. Перевод проекта — `Documentation~/migration-7.0.ru.md`.
+
+### Изменено (ломающее)
+
+- Вью и скрины — строки реестра `NavigationSettings.asset`, а не объекты сцены: компоненты `AppPage`, `AppPopup`,
+  `AppFragment`, `AppScreen`, `LoadingScreen`, `ErrorScreen`, `CriticalScreen` удалены. В сцене один `AppRunner`;
+  стартовая страница — первая в реестре.
+- Контроллеры — обычные `sealed partial`-классы, не MonoBehaviour; создаются сгенерированной фабрикой
+  `Assets/App/Generated/AppControllers.cs`. Члены `Page`, `Popup`, `Fragment` заменены на `Id` и `Runner`.
+- `PageId`, `PopupId`, `FragmentId` — плотный индекс (`Index`), а не хэш: `Id`, `FromRaw` и конструктор из строки
+  удалены; поиск по строке — `TryFindPage`, `TryFindPopup`, `TryFindFragment`. `CurrentPage` — `PageId`.
+- `AppBootstrapper`, `InputAdapter`, `AppServiceRegistry` — обычные абстрактные классы в полях раннера
+  `[SerializeReference]`. `IAppView` заменён на `in AppViewInfo` в `IAppManipulatorBuilder`.
+- Скрины: `ShowError`, `ShowCritical(message, canReboot, onReboot)` и `ShowCritical(message, exception)`,
+  `SetLoadingProgress`, `IsLoadingScreenVisible` — у раннера; `ErrorScreen` и `CriticalScreen` из DI убраны.
+- `L.X` — `LocKey` с неявным приведением к строке: константные контексты (`case`, атрибуты, `const`) — литерал `"^X"`.
+- `LocBinding` — `readonly struct`-хэндл (те же члены и `IsValid`).
+- `RestartBoot()` — краткая форма `Restart(RestartReason.User)`, а не перезагрузка сцены. Пауза 1 с при переходе со
+  скрином убрана — экран держится минимум показа из реестра.
+
 ### Добавлено
+
+- Стандартные скрины загрузки, ошибки и крита в пакете (`Runtime/Screens/Defaults`), договор по именам
+  (`ScreenNames`), замена своей вёрсткой по пути `Assets/App/Screens/<Вид>/`, порог и минимум показа, кольцо прогресса.
+  `nexus app.screen.set`, `app.screen.scaffold`, `app.views screen`.
+- Перезапуск приложения: `Runner.Restart(reason, message, carry)`, `RestartReason`, `RestartInfo`, `LastRestart`,
+  `AppCarryOver` (в DI), `OnRestarting`, `IAppGlobalReset`, `IgnoreOnRestart`; проверка утечек в редакторе и
+  dev-сборке. `nexus app.restart`, команда AppDeck `restart`.
+- Действие по классу на любом элементе, не только на кнопке; элемент управления без действия забирает клик себе.
+- Стек слоёв (`AppLayerOrder`, `AppLayer`, `EnsureLayer`), `Bleed`, `nexus ui.layers`.
+- UI-набор `Exerussus.AppCore.UI`: тосты, подтверждение, тултипы, всплывающий текст, удержания, перетаскивание,
+  вкладки, `UiFx`; `UiRing` и `UiShapes` — в ядре. `nexus ui.scaffold`.
+- `IAppServiceTick` — тик с регистрации сервисов в любом состоянии бута. `IViewTick` — тик видимых вью.
+- `AppSignals.Id(string)` и перегрузки с `SignalId`.
+- Валидатор: сгенерированные файлы против реестра, зоны вёрстки, договор имён скринов, `IAppValidatorCheck`.
+
+### Улучшено
+
+- Шаги бута проходят цепочкой за кадр (152 → 4 мс на стенде), монтирование — один обход дерева и делегирование
+  действий на корень вью (обвязка −60…87%), события раннера и сигналы без аллокаций.
+- Локализация: ключи интернированы, смена языка после первого круга без аллокаций, скрытые вью пересобираются при
+  показе; плоские привязки `LocBinder` (мусор монтирования в 1,7–5 раз меньше); `Loc.Get` по строке через кэш по ссылке.
+
+### Удалено
+
+- Инспекторы вью, `ViewBinding`, `SceneReload`, `NavigationLink`, `ViewText`, `Exerussus/App/Migrate to 4.0`,
+  `--no-scene` в CLI.
+
+### Добавлено: страница App и сборка
 
 - Страница App для Nexus теперь в пакете: `Editor/NexusPlugins/app` (плагин app 4.0.0) и маркер корня
   `Editor/NexusPlugins/nexus-plugins.json`. Страница и runtime всегда одной версии; правило «сначала Nexus, потом

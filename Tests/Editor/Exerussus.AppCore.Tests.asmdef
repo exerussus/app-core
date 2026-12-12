@@ -8,6 +8,7 @@
         "Exerussus.AppCore.Analytics",
         "Exerussus.AppCore.Audio",
         "Exerussus.AppCore.Audio.Editor",
+        "UniTask",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

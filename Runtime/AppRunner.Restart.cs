@@ -300,6 +300,8 @@ namespace Exerussus.AppCore
             _locAfterTeardown = -1;
         }
 
+        internal static void ResetForTests() => ResetStatics();
+
         public static void RememberBootScene(Scene scene)
         {
             if (_bootSceneIndex >= 0 || !string.IsNullOrEmpty(_bootScenePath)) return;

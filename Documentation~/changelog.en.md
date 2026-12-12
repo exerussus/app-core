@@ -1,12 +1,45 @@
 # AppCore changelog
 
-[English README](../README.md) · [Русская версия](../CHANGELOG.md)
+[English README](../README.md) | [Русская версия](../CHANGELOG.md)
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
 ## [Unreleased]
 
+7.0 is a breaking release. See [Migrating from 6.x](./migration-7.0.en.md).
+
+### Changed (breaking)
+
+- Views and screens are rows of the `NavigationSettings.asset` registry, not scene objects: the `AppPage`, `AppPopup`, `AppFragment`, `AppScreen`, `LoadingScreen`, `ErrorScreen`, and `CriticalScreen` components are gone. The scene holds one `AppRunner`; the start page is the first one in the registry.
+- Controllers are plain `sealed partial` classes, not MonoBehaviours, created by the generated factory `Assets/App/Generated/AppControllers.cs`. The `Page`, `Popup`, and `Fragment` members are replaced by `Id` and `Runner`.
+- `PageId`, `PopupId`, and `FragmentId` hold a dense index (`Index`) instead of a hash: `Id`, `FromRaw`, and the string constructor are gone; look up strings with `TryFindPage`, `TryFindPopup`, `TryFindFragment`. `CurrentPage` is a `PageId`.
+- `AppBootstrapper`, `InputAdapter`, and `AppServiceRegistry` are plain abstract classes in `[SerializeReference]` runner fields. `IAppView` is replaced by `in AppViewInfo` in `IAppManipulatorBuilder`.
+- Screens are controlled through the runner: `ShowError`, `ShowCritical(message, canReboot, onReboot)` and `ShowCritical(message, exception)`, `SetLoadingProgress`, `IsLoadingScreenVisible`. `ErrorScreen` and `CriticalScreen` are no longer in DI.
+- `L.X` constants are `LocKey` with an implicit conversion to string; constant contexts (`case`, attributes, `const`) need the literal `"^X"`.
+- `LocBinding` is a `readonly struct` handle (same members plus `IsValid`).
+- `RestartBoot()` is a short form of `Restart(RestartReason.User)` instead of a scene reload. The 1 s pause on transitions with a screen is gone; the screen stays for the registry's minimum visible time.
+
 ### Added
+
+- Standard loading, error, and critical screens in the package (`Runtime/Screens/Defaults`), a name contract (`ScreenNames`), replacement by path under `Assets/App/Screens/<Kind>/`, show delay and minimum visible time, a progress ring. `nexus app.screen.set`, `app.screen.scaffold`, `app.views screen`.
+- Application restart: `Runner.Restart(reason, message, carry)`, `RestartReason`, `RestartInfo`, `LastRestart`, `AppCarryOver` (in DI), `OnRestarting`, `IAppGlobalReset`, `IgnoreOnRestart`, and a leak check in the editor and development builds. `nexus app.restart` and the AppDeck `restart` command.
+- Class-based actions on any element, not only buttons; a control without an action keeps the click.
+- A layer stack (`AppLayerOrder`, `AppLayer`, `EnsureLayer`), `Bleed`, `nexus ui.layers`.
+- The `Exerussus.AppCore.UI` kit: toasts, confirm, tooltips, floating text, holds, drag, tabs, `UiFx`; `UiRing` and `UiShapes` live in the core. `nexus ui.scaffold`.
+- `IAppServiceTick` ticks from service registration in any boot state. `IViewTick` ticks visible views.
+- `AppSignals.Id(string)` and `SignalId` overloads.
+- Validator: generated files against the registry, layout zones, the screen name contract, `IAppValidatorCheck`.
+
+### Improved
+
+- Boot steps run back to back in one frame (152 → 4 ms on the test project), mounting walks the tree once and delegates actions to the view root (binding overhead −60…87%), runner events and signals do not allocate.
+- Localization: interned keys, allocation-free language changes after the first round, hidden views rebuild when shown, flat `LocBinder` bindings (1.7 to 5 times less mount garbage), `Loc.Get` by string through a reference cache.
+
+### Removed
+
+- View inspectors, `ViewBinding`, `SceneReload`, `NavigationLink`, `ViewText`, `Exerussus/App/Migrate to 4.0`, and `--no-scene` in the CLI.
+
+### Added: App page and build
 
 - The Nexus App page now ships in the package: `Editor/NexusPlugins/app` (app plugin 4.0.0) with the root marker `Editor/NexusPlugins/nexus-plugins.json`. The page and the runtime always share one version, and the "update Nexus first, then AppCore" rule no longer applies. Nexus 2.0.0-pre.19 and later finds the root when packages change; on older versions use Manage → «Найти корни плагинов», then Restore + Apply for App.
 - Build pre-step **Android: build number and signing** (`android-signing`): versionCode +1 in every carrier, plus the keystore, alias, and passwords from the personal `UserSettings/…/android-signing.json`. Its settings pick, create (a popup: PKCS12, RSA 2048, `keytool` from Unity's JDK), and check the key. Other platforms skip it.
