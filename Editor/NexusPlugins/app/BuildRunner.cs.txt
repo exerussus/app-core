@@ -161,6 +161,9 @@ namespace Exerussus.Nexus.Pages.App
         private const string PendingKey  = "Exerussus.Nexus.Pages.Build.Pending";
         private const double SettleDelay = 1.0;   // сек. тишины перед продолжением
 
+        /// <summary>Символ инструментов разработчика AppCore: пробы, отчёт об утечках, контроль потока.</summary>
+        internal const string DevToolsSymbol = Exerussus.AppCore.AppCoreDev.Symbol;
+
         /// <summary>Сборка завершена (успех или ошибка).</summary>
         public static event Action<BuildHistoryEntry> Finished;
 
@@ -339,15 +342,21 @@ namespace Exerussus.Nexus.Pages.App
                 if (req.development) options |= BuildOptions.Development;
                 if (req.cleanBuild)  options |= BuildOptions.CleanBuildCache;
 
+                // Инструменты разработчика AppCore — своим символом, только в эту сборку (настройки проекта не меняются).
+                var devTools = pipeline.devTools == DevTools.Always || (pipeline.devTools == DevTools.WithDevelopment && req.development);
+                var defines  = devTools ? new[] { DevToolsSymbol } : null;
+
                 ctx.Log($"Сборка «{ctx.ProfileName}» {ctx.Version} → {ctx.OutputPath}");
+                ctx.Log(devTools ? $"Инструменты разработчика AppCore: да ({DevToolsSymbol})" : "Инструменты разработчика AppCore: нет");
                 BuildReport report;
                 if (profile != null)
                 {
                     report = BuildPipeline.BuildPlayer(new BuildPlayerWithProfileOptions
                     {
-                        buildProfile     = profile,
-                        locationPathName = ctx.OutputPath,
-                        options          = options,
+                        buildProfile          = profile,
+                        locationPathName      = ctx.OutputPath,
+                        options               = options,
+                        extraScriptingDefines = defines,
                     });
                 }
                 else
@@ -359,6 +368,7 @@ namespace Exerussus.Nexus.Pages.App
                         target           = target,
                         targetGroup      = BuildPipeline.GetBuildTargetGroup(target),
                         options          = options,
+                        extraScriptingDefines = defines,
                     });
                 }
 

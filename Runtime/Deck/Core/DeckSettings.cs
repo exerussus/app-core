@@ -138,7 +138,7 @@ namespace Exerussus.AppCore.Deck
 
         /// <summary>Поднимать ли AppDeck в этой сборке.</summary>
         public bool ShouldRun => activation == DeckActivation.Always ||
-                                 (activation == DeckActivation.DevelopmentBuilds && Debug.isDebugBuild);
+                                 (activation == DeckActivation.DevelopmentBuilds && AppCoreDev.IsDevBuild);
 
         private static DeckSettings _current;
 

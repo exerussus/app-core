@@ -76,6 +76,20 @@ namespace Exerussus.Nexus.Pages.App
     {
         public string          profileKey = "";
         public List<StepEntry> steps      = new List<StepEntry>();
+
+        /// <summary>Инструменты разработчика AppCore (символ APPCORE_DEV) в этой сборке.</summary>
+        public DevTools        devTools   = DevTools.WithDevelopment;
+    }
+
+    /// <summary>
+    /// Когда в сборку входят инструменты разработчика AppCore: пробы, отчёт об утечках, контроль потока. Свой символ
+    /// APPCORE_DEV, а не символы Unity: галочка Development и варианты кода у Unity меняются от версии к версии.
+    /// </summary>
+    internal enum DevTools
+    {
+        WithDevelopment = 0,   // вместе с галочкой Development
+        Always = 1,            // и в релизной сборке (закрытый тест)
+        Never = 2,
     }
 
     [Serializable]

@@ -27,7 +27,7 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Есть ли слушатель. Для дорогих значений: проверить и только тогда строить.</summary>
         public static bool HasListeners => _listeners != null;
 
-        [Conditional("UNITY_EDITOR"), Conditional("DEVELOPMENT_BUILD"), Conditional("APPCORE_PROBES")]
+        [Conditional("UNITY_EDITOR"), Conditional("APPCORE_DEV"), Conditional("APPCORE_PROBES")]
         public static void Emit(in T value)
         {
             ProbeListener<T> listeners = _listeners;

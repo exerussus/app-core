@@ -4,6 +4,18 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.0.1]
+
+### Changed
+
+- AppCore developer tools (probes, the post-restart leak report, thread checks, warnings) compile under AppCore's own `APPCORE_DEV` symbol instead of `DEVELOPMENT_BUILD`, which Unity 7000 removed, so that code no longer compiled into development builds. The tools are always present in the editor; the App page Build tab adds the symbol to a build (profile setting «Инструменты AppCore»: with Development, always, never), and builds made outside it use the Unity build profile's Scripting Defines. Project probe assemblies use `UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`.
+- The "development builds" modes (AppDeck, the version overlay, localization tracing, critical screen details, analytics file export) follow `AppCoreDev.IsDevBuild`: the `APPCORE_DEV` symbol or a player built with the Development checkbox.
+- App page 5.0.2.
+
+### Fixed
+
+- Build warnings: probe discovery uses `CurrentAssemblies.GetLoadedAssemblies` instead of `AppDomain.GetAssemblies` (UAC0005); unused fields `AppAnalytics._defaultAdapter` and `AppSound._warned` outside developer code (CS0414).
+
 ## [7.0.0]
 
 7.0 is a breaking release. See [Migrating from 6.x](./migration-7.0.en.md).

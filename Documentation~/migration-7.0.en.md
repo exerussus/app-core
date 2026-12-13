@@ -116,7 +116,7 @@ Unchanged: runner navigation and popups (`SwitchToPage`, `SwitchToPrevPage`, `Op
 3. Play Mode: open every page (`app.open page`) and popup (`app.open popup`), take a screenshot of each, and check console errors since the start of the run.
 4. Restart: `app.restart` from the menu and from inside the game, then `logs --grep Перезапуск`; expect a clean report or deliberately marked objects.
 5. By hand: start page, hardware and layout Back, cursor modes, fragments, the loading screen on `withScreen` transitions, error and critical screens (including keyboard dismissal), the B1.8 action elements, live processor values, a language change on a visible and a hidden page.
-6. Development build: launch, `restart` from the AppDeck console, the leak report in the player log.
+6. Development build (Build tab, Development checkbox, so the build gets `APPCORE_DEV`): launch, `restart` from the AppDeck console, the leak report in the player log. The project's probe assembly uses `defineConstraints: UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`, without `DEVELOPMENT_BUILD`.
 7. Delete `migration-7.0.json` and commit to the migration branch.
 
 ## B8. Checklist

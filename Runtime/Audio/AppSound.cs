@@ -74,7 +74,9 @@ namespace Exerussus.AppCore.Audio
 #if UNITY_EDITOR
         private static bool _playModeHooked;
 #endif
+#if UNITY_EDITOR || APPCORE_DEV
         private static HashSet<string> _warned;
+#endif
         private static SoundEntry[] _catalog;   // каталог запущенного звука (тесты могут подменить настройки)
 
         // ---------------------------------------------------------------- публичное API
@@ -232,7 +234,9 @@ namespace Exerussus.AppCore.Audio
             _muted = false;
             _master = 1f;
             _masterSet = false;
+#if UNITY_EDITOR || APPCORE_DEV
             _warned = null;
+#endif
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
@@ -597,7 +601,7 @@ namespace Exerussus.AppCore.Audio
 
         private static void WarnMissing(string key)
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || APPCORE_DEV
             _warned ??= new HashSet<string>(StringComparer.Ordinal);
             if (_warned.Add(key ?? string.Empty))
                 Debug.LogWarning($"[AppSound] Ключа «{key}» нет в каталоге — ручка молчит.");

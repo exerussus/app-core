@@ -39,7 +39,6 @@ namespace Exerussus.AppCore.Analytics
             Shutdown(seal: false, fromFault: false);
             _faulted = false;
             _adapter = null;
-            _defaultAdapter = false;
             _store = null;
             _gameClock = null;
             _collecting = false;

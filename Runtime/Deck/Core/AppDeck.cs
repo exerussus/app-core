@@ -92,7 +92,7 @@ namespace Exerussus.AppCore.Deck
         private static void Boot()
         {
             DeckSettings settings = DeckSettings.Current;
-            bool run = settings != null ? settings.ShouldRun : Debug.isDebugBuild;
+            bool run = settings != null ? settings.ShouldRun : AppCoreDev.IsDevBuild;
 
             if (!run)
             {
@@ -582,7 +582,7 @@ namespace Exerussus.AppCore.Deck
         private static bool CheckMainThread(string method)
         {
             if (_mainThreadId == 0 || IsMainThread) return true;
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || APPCORE_DEV
             Debug.LogError($"[AppDeck] {method} вызван не с главного потока — команда не выполнена. Перенесите вызов на главный поток.");
 #endif
             return false;

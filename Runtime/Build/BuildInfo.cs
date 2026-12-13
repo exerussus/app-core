@@ -168,7 +168,7 @@ namespace Exerussus.AppCore.Build
         public bool ShouldShowOverlay => overlayMode switch
         {
             VersionOverlayMode.Always => true,
-            VersionOverlayMode.DevelopmentBuilds => Debug.isDebugBuild,
+            VersionOverlayMode.DevelopmentBuilds => AppCoreDev.IsDevBuild,
             _ => false,
         };
 

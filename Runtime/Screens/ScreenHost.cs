@@ -496,7 +496,7 @@ namespace Exerussus.AppCore.Screens
 
             if (_details != null)
             {
-                var show = Debug.isDebugBuild && !string.IsNullOrEmpty(details);
+                var show = AppCoreDev.IsDevBuild && !string.IsNullOrEmpty(details);
                 _details.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
                 if (show) Text.SetRaw(_details, details);
             }

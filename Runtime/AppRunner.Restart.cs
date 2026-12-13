@@ -293,16 +293,16 @@ namespace Exerussus.AppCore
 
         // ------------------------------------------------------------------ утечки (редактор и dev-сборка)
 
-        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("APPCORE_DEV")]
         private void CaptureLeakSnapshot() => AppRestartState.CaptureRoots();
 
-        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("APPCORE_DEV")]
         private void CaptureSubscriptions(bool baseline) =>
             AppRestartState.CaptureSubscriptions(baseline, AppSignals.TotalSubscribers, Loc.ChangedListenerCount,
                                                  Loc.KeysRefreshedListenerCount);
 
         /// <summary>После бута, начатого перезапуском: что пережило разборку. Только редактор и dev-сборка.</summary>
-        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("APPCORE_DEV")]
         private void ReportRestartLeaks()
         {
             if (LastRestart == null) return;

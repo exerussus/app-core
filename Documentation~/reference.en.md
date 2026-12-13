@@ -144,6 +144,12 @@ Leak checks run in the editor and development builds and print one line after bo
 
 Everything long-lived belongs to a service and is released in its `Destroy`. Every registered service receives `Destroy`, including one whose boot never reached `Initialize` (a restart from the critical screen after a failed boot), so `Destroy` checks what actually started and saves nothing from an unloaded state.
 
+## Developer tools
+
+Probes, the post-restart leak report, thread checks, and AppCore warnings compile under AppCore's own `APPCORE_DEV` symbol rather than Unity symbols (`DEVELOPMENT_BUILD` is gone in Unity 7000). They are always present in the editor. The Build tab of the App page adds the symbol to a build, for that build only and without changing project settings. The profile setting «Инструменты AppCore» offers «С Development» (follows the Development checkbox, the default), «Всегда» (a release build for a closed test), and «Нет». For builds made outside the App page, add `APPCORE_DEV` to the Unity build profile's Scripting Defines. `APPCORE_PROBES` still enables probes only.
+
+The "development builds" modes (AppDeck, the version overlay, localization tracing, critical screen details, analytics file export) check `AppCoreDev.IsDevBuild`: the `APPCORE_DEV` symbol or a player built with the Development checkbox.
+
 ## UI kit
 
 The `Exerussus.AppCore.UI` assembly compiles when LitMotion is present: toasts, a confirm dialog, tooltips, floating text, holds, drag, tabs, an input gate, and `UiFx` on LitMotion. Add `new AppUiService()` to the service registry and `UiSettings` to the runner's Shared Objects; scaffold templates with `nexus ui.scaffold`. After warm-up, toasts, the confirm dialog, and animations do not allocate.
@@ -295,7 +301,7 @@ AppDeck.UnregisterAll(owner);
 A probe is a switchable debug mode: verbose logs, drawing, a mock behind an interface, a bot driving the local hero, world metrics. Probes are toggled only with the `probe` console command. A disabled probe costs nothing: no tick, subscriptions, swaps, or buffers.
 
 - **Contract.** `IProbe`: `Id` (`combat.hits`), `Purpose` (one line), `Signature` (command syntax), `Enable(CommandContext args)` and `Disable()`. Per-frame work goes through `IProbeTick.Tick()` (LateUpdate) only while enabled. `ProbeBase` covers probes without arguments.
-- **Assembly.** Keep probes in `<Game>.Probes` with `defineConstraints: UNITY_EDITOR || DEVELOPMENT_BUILD || APPCORE_PROBES`. Types marked `[Probe]` or `[Probe("battle")]` are discovered once at startup and created with a parameterless constructor.
+- **Assembly.** Keep probes in `<Game>.Probes` with `defineConstraints: UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`. Types marked `[Probe]` or `[Probe("battle")]` are discovered once at startup and created with a parameterless constructor.
 - **Scopes.** The game marks where it is with `Probes.Enter("battle", owner)` and `Probes.Exit(owner)`. A scoped probe exists only while its scope is open; closing the scope disables it. `Probes.Register(probe, owner, scope)` and `Probes.Unregister(owner)` handle one-off probes. These calls and `ProbePoint<T>.Emit` are `[Conditional]` on the same symbols, so release builds drop them.
 - **Memory.** Enabled probes and their arguments are remembered and re-enabled when the scope opens again, within a run and, in the editor and development builds, across runs.
 - **Probe points.** `ProbePoint<T>.Emit(in value)` publishes data the game does not otherwise expose. Without listeners it is a null check. Probes call `Listen` in `Enable` and `Unlisten` in `Disable`.

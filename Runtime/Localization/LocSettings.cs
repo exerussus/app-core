@@ -257,7 +257,7 @@ namespace Exerussus.AppCore.Localization
         public bool TraceActive => trace switch
         {
             LocTraceMode.Always => true,
-            LocTraceMode.DevelopmentBuilds => Debug.isDebugBuild,
+            LocTraceMode.DevelopmentBuilds => AppCoreDev.IsDevBuild,
             LocTraceMode.Editor => Application.isEditor,
             _ => false,
         };

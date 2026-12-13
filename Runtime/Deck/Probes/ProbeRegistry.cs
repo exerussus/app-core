@@ -83,7 +83,7 @@ namespace Exerussus.AppCore.Deck
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void Discover()
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD || APPCORE_PROBES
+#if UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES
             LoadMemory();
 
             foreach (Type type in FindProbeTypes())
@@ -114,7 +114,7 @@ namespace Exerussus.AppCore.Deck
             Assembly deck = typeof(IProbe).Assembly;
             string deckName = deck.GetName().Name;
 
-            foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+            foreach (Assembly assembly in UnityEngine.Assemblies.CurrentAssemblies.GetLoadedAssemblies())
             {
                 if (assembly != deck && !References(assembly, deckName)) continue;
 
@@ -505,7 +505,7 @@ namespace Exerussus.AppCore.Deck
             if (_memoryLoaded) return;
             _memoryLoaded = true;
 
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || APPCORE_DEV
             string text = PlayerPrefs.GetString(MemoryKey, string.Empty);
             if (text.Length == 0) return;
 
@@ -522,7 +522,7 @@ namespace Exerussus.AppCore.Deck
 
         private static void SaveMemory()
         {
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || APPCORE_DEV
             var sb = new StringBuilder();
             foreach (KeyValuePair<string, string> pair in _memory) sb.Append(pair.Key).Append('\t').Append(pair.Value).Append('\n');
 

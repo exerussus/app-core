@@ -955,7 +955,7 @@ namespace Exerussus.AppCore.Localization
             ref var entry = ref _entries[i];
             var element = entry.Element;
 
-            if (Debug.isDebugBuild && entry.Written != null && (entry.Flags & FlagForeign) == 0 && element.text != entry.Written)
+            if (AppCoreDev.IsDevBuild && entry.Written != null && (entry.Flags & FlagForeign) == 0 && element.text != entry.Written)
             {
                 // Кто-то пишет в элемент мимо биндера: следующая сборка его перетрёт.
                 entry.Flags |= FlagForeign;
