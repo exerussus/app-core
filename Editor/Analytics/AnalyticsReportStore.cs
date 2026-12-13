@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Exerussus.AppCore.Analytics.Reports;
 using UnityEditor;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Editor
 {
@@ -13,6 +14,7 @@ namespace Exerussus.AppCore.Analytics.Editor
     /// классификация событий, профили экспорта. Лежит в git (общий для команды), в сборку не попадает (папка Editor,
     /// ни на что не ссылается): рантайм и память WebGL о нём не знают.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public static class AnalyticsReportStore
     {
         public const string Path = AppCorePaths.SettingsDir + "/Editor/AnalyticsReport.json";

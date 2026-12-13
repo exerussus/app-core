@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 using Object = UnityEngine.Object;
 
 namespace Exerussus.AppCore.Localization
@@ -135,6 +136,7 @@ namespace Exerussus.AppCore.Localization
     /// </para>
     /// <para>Только главный поток.</para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public sealed class LocBinder : IDisposable
     {
         // Снятые с панели и не возвращённые дольше этого — мусор: элемент выбросили, не отвязав.

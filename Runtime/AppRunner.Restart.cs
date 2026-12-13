@@ -11,6 +11,7 @@ using Exerussus.AppCore.Navigation;
 using Exerussus.AppCore.Services;
 using Exerussus.AppCore.Signals;
 using Exerussus.AppCore.Views;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore
 {
@@ -314,6 +315,7 @@ namespace Exerussus.AppCore
     /// Что переживает перезапуск: стартовая сцена, багаж, сведения о причине и снимок для проверки утечек.
     /// Закрытая статика — раннер уничтожается вместе со сценой; багаж забирается ровно один раз.
     /// </summary>
+    [NoAutoStaticsCleanup]
     internal static class AppRestartState
     {
         private static string _bootScenePath;

@@ -37,6 +37,7 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.Nexus.Pages.App
 {
@@ -458,6 +459,7 @@ namespace Exerussus.Nexus.Pages.App
 
     // ================================================================ HTTP
 
+    [NoAutoStaticsCleanup]
     internal sealed class PlayFlowApi
     {
         // Один клиент на домен: заливка zip — минуты, отдельный таймаут на каждый запрос — через токен.

@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Localization
 {
     // Пакеты: таблицы модулей поверх базовой. Порядок слоёв: appcore → base → пакеты (группы владельцев
     // в порядке первой выдачи, внутри — порядок списка) → слои AddLayer.
+    [NoAutoStaticsCleanup]
     public static partial class Loc
     {
         /// <summary>Владелец пакетов, которые AppCore кладёт сам (<see cref="LocPackageLoading.Auto"/>).</summary>

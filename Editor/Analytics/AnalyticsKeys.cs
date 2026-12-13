@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Editor
 {
@@ -9,6 +10,7 @@ namespace Exerussus.AppCore.Analytics.Editor
     /// Каждый уровень ключа — вложенный класс; у события — <c>Id</c>, <c>Key</c> и типизированный <c>Raise</c>:
     /// <c>Level.Enemy.Killed</c> с полем <c>enemy:string</c> → <c>AppEvents.Level.Enemy.Killed.Raise(string enemy)</c>.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public static class AnalyticsKeys
     {
         public const string RootClass = "AppEvents";

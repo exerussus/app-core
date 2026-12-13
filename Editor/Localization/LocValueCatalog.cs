@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Editor.Localization
 {
@@ -56,6 +57,7 @@ namespace Exerussus.AppCore.Editor.Localization
     }
 
     /// <summary>Сбор каталогов проекта.</summary>
+    [NoAutoStaticsCleanup]
     public static class LocValueCatalog
     {
         private static List<ILocValueCatalog> _catalogs;

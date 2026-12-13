@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Text;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Build
 {
@@ -37,6 +38,7 @@ namespace Exerussus.AppCore.Build
     /// Настройки оверлея — обычные поля, штамп их не трогает.
     /// </para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public sealed class BuildInfo : ScriptableObject
     {
         /// <summary>Режим закоммиченного ассета: значения пустые.</summary>

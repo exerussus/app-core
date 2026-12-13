@@ -1,6 +1,7 @@
 using System;
 using UnityEngine;
 using UnityEngine.Audio;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Audio
 {
@@ -106,6 +107,7 @@ namespace Exerussus.AppCore.Audio
     /// <see cref="AppSound.Play"/> выходит на первой проверке. Записи хранятся отсортированными по ключу
     /// (ordinal) — этот порядок и есть номера констант <c>AppSounds</c>; его держит редактор.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public sealed class SoundSettings : ScriptableObject
     {
         public const string AssetPath = AppCorePaths.SettingsDir + "/SoundSettings.asset";

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -26,6 +27,7 @@ namespace Exerussus.AppCore.Deck
     /// Всё, кроме <see cref="Print"/>, — только с главного потока.
     /// </para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class AppDeck
     {
         /// <summary>Владелец встроенных команд.</summary>

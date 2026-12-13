@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -15,6 +16,7 @@ namespace Exerussus.AppCore.Deck
     /// проба снимает слушателя в <see cref="IProbe.Disable"/>, а запуск игры очищает слоты.
     /// Только главный поток. Значение собирайте дёшево: строится оно до проверки слушателя.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class ProbePoint<T>
     {
         private static ProbeListener<T> _listeners;

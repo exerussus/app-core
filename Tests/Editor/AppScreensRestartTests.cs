@@ -9,6 +9,7 @@ using Exerussus.AppCore.UI;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Tests
 {
@@ -16,6 +17,7 @@ namespace Exerussus.AppCore.Tests
     /// То, что раньше проверял только стенд JOPA и что живёт без сцены: договор скринов, багаж и склейка
     /// перезапуска, разбор вёрстки генератором реестра.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public sealed class AppScreensRestartTests
     {
         private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;

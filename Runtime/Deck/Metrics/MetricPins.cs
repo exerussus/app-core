@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -8,6 +9,7 @@ namespace Exerussus.AppCore.Deck
     /// Какие метрики закреплены в мини-HUD — по имени, чтобы закрепление переживало перезапуск
     /// и перерегистрацию метрики. Хранится в PlayerPrefs.
     /// </summary>
+    [NoAutoStaticsCleanup]
     internal static class MetricPins
     {
         private const string PrefsKey = "appdeck.metrics.pins";

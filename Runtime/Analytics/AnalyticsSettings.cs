@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics
 {
@@ -9,6 +10,7 @@ namespace Exerussus.AppCore.Analytics
     /// В сборку попадает через Preloaded Assets, в редакторе читается по фиксированному пути.
     /// </summary>
     [CreateAssetMenu(menuName = "Exerussus/App/Analytics Settings", fileName = "AnalyticsSettings")]
+    [NoAutoStaticsCleanup]
     public sealed class AnalyticsSettings : ScriptableObject
     {
         public const string AssetPath = AppCorePaths.SettingsDir + "/AnalyticsSettings.asset";

@@ -22,10 +22,12 @@ using Exerussus.Nexus.Abstractions;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.Nexus.Pages.App
 {
     [InitializeOnLoad]
+    [NoAutoStaticsCleanup]
     internal static class BuildCommands
     {
         private const string UserDir     = "UserSettings/Exerussus.Nexus/app";

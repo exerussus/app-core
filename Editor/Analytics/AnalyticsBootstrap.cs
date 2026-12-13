@@ -4,6 +4,7 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Editor
 {
@@ -128,6 +129,7 @@ namespace Exerussus.AppCore.Analytics.Editor
     }
 
     /// <summary>Импорт ассета настроек (правка в инспекторе, git pull) → порядок и AppEvents догоняют каталог.</summary>
+    [NoAutoStaticsCleanup]
     internal sealed class AnalyticsAssetsPostprocessor : AssetPostprocessor
     {
         private static bool _queued;

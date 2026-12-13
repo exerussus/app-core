@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Text;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -11,6 +12,7 @@ namespace Exerussus.AppCore.Deck
     /// Состояние — в приватной статике, наружу через <see cref="Probes"/> и команду <c>probe</c>.
     /// Сбрасывается вместе с AppDeck на SubsystemRegistration. Только главный поток.
     /// </summary>
+    [NoAutoStaticsCleanup]
     internal static class ProbeRegistry
     {
         internal sealed class Entry

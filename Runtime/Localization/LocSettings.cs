@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Localization
 {
@@ -126,6 +127,7 @@ namespace Exerussus.AppCore.Localization
     /// Пока галочка <see cref="Enabled"/> снята, локализации нет вовсе: таблица не грузится,
     /// вёрстка не обходится, патчи не принимаются, <see cref="Loc.Get"/> возвращает строку как есть.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public sealed class LocSettings : ScriptableObject
     {
         public const string AssetPath = AppCorePaths.LocalizationSettingsPath;

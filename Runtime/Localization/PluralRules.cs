@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Localization
 {
@@ -13,6 +14,7 @@ namespace Exerussus.AppCore.Localization
     /// словацкий), <c>en</c> (большинство европейских), <c>fr</c> (0 и 1 — единственное),
     /// <c>none</c> (без форм: японский, китайский, корейский). Своё — <see cref="Register"/>.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class PluralRules
     {
         private static readonly Dictionary<string, Func<double, PluralCategory>> Rules = new(StringComparer.OrdinalIgnoreCase)

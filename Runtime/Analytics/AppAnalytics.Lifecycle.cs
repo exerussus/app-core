@@ -4,9 +4,11 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics
 {
+    [NoAutoStaticsCleanup]
     public static partial class AppAnalytics
     {
         private static bool _quitHooked;

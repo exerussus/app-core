@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Layout
 {
@@ -24,6 +25,7 @@ namespace Exerussus.AppCore.Layout
     /// разруливает само, а при <c>share == 1</c> формула вырождается в обычную.
     /// </para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class ScreenMetrics
     {
         private static Rect _lastSafeArea;

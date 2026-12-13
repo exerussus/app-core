@@ -2,10 +2,12 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using Exerussus.AppCore.Localization;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Editor.Localization
 {
     /// <summary>Сводка таблиц для полей выбора ключа — читается лениво, сбрасывается при открытии поиска и записи .loc.</summary>
+    [NoAutoStaticsCleanup]
     internal static class LocKeyCache
     {
         private static LocTable _merged;

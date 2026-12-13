@@ -6,6 +6,7 @@ using UnityEngine;
 using UnityEngine.Audio;
 using UnityEngine.LowLevel;
 using UnityEngine.PlayerLoop;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Audio
 {
@@ -26,6 +27,7 @@ namespace Exerussus.AppCore.Audio
     /// </remarks>
     [Il2CppSetOption(Option.NullChecks, false)]
     [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
+    [NoAutoStaticsCleanup]
     public static class AppSound
     {
         // ---------------------------------------------------------------- запечённые данные

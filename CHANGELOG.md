@@ -20,6 +20,9 @@
 
 - Предупреждения сборки: `AppDomain.GetAssemblies` в поиске проб заменён на `CurrentAssemblies.GetLoadedAssemblies`
   (UAC0005); неиспользуемые поля `AppAnalytics._defaultAdapter` и `AppSound._warned` вне отладочного кода (CS0414).
+- Предупреждения анализатора статиков Unity (UAL0010, UAL0013) при входе в Play без перезагрузки домена: типы
+  со статическими членами помечены `[NoAutoStaticsCleanup]` — AppCore сбрасывает своё состояние сам, на
+  `SubsystemRegistration`. Страница App разворачивается в проект, поэтому её предупреждения были видны везде.
 
 ## [7.0.0]
 

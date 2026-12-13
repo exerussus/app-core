@@ -6,6 +6,7 @@ using Exerussus.AppCore.Screens;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Editor
 {
@@ -314,6 +315,7 @@ namespace {AppCorePaths.ScreensNamespace}
     }
 
     /// <summary>Постпроцессор: своя вёрстка и контроллер скрина по канону, стандартная вёрстка пакета.</summary>
+    [NoAutoStaticsCleanup]
     internal sealed class ScreenAssetPostprocessor : AssetPostprocessor
     {
         private static bool _queued;

@@ -1,4 +1,5 @@
 using Exerussus.AppCore.Views;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Navigation
 {
@@ -9,6 +10,7 @@ namespace Exerussus.AppCore.Navigation
     /// Не хранит своего состояния: только ссылка на таблицу живого раннера, снимается при его уничтожении.
     /// Без раннера (редактор, тесты) id печатается номером.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     internal static class ViewNames
     {
         private static ViewTable _table;

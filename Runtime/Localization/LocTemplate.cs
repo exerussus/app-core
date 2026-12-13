@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Localization
 {
@@ -54,6 +55,7 @@ namespace Exerussus.AppCore.Localization
     /// <c>#,##0</c>). Иначе токен целиком незнакомый: <c>{max:damage}</c> принадлежит проекту.
     /// </para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     internal sealed class LocTemplate
     {
         private static readonly LocSegment[] NoSegments = new LocSegment[0];
@@ -591,6 +593,7 @@ namespace Exerussus.AppCore.Localization
     /// Запись значения без упаковки: для чисел — <c>TryFormat</c> в стековый буфер. Делегат выбирается
     /// раз на тип; прочие типы — через <see cref="LocWrite.Object"/> (с упаковкой).
     /// </summary>
+    [NoAutoStaticsCleanup]
     internal static class LocWrite<T>
     {
         public static readonly Action<StringBuilder, T, string, CultureInfo> Write = Create();

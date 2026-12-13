@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Audio.Editor
 {
@@ -9,6 +10,7 @@ namespace Exerussus.AppCore.Audio.Editor
     /// Ключ — путь по точкам, 1–5 уровней; уровень — идентификатор C#. Константа события —
     /// <c>&lt;последний уровень&gt;_S</c> в классе родителя: <c>UI.Effects.Click</c> → <c>AppSounds.UI.Effects.Click_S</c>.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public static class SoundKeys
     {
         public const string RootClass = "AppSounds";

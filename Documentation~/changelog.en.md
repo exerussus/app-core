@@ -15,6 +15,7 @@ AppCore release notes, from the latest version to the earliest. See the [English
 ### Fixed
 
 - Build warnings: probe discovery uses `CurrentAssemblies.GetLoadedAssemblies` instead of `AppDomain.GetAssemblies` (UAC0005); unused fields `AppAnalytics._defaultAdapter` and `AppSound._warned` outside developer code (CS0414).
+- Unity statics analyzer warnings (UAL0010, UAL0013) when entering Play mode without domain reload: types with static members are marked `[NoAutoStaticsCleanup]`, since AppCore resets its own state on `SubsystemRegistration`. The App page is deployed into the project, so its warnings showed up everywhere.
 
 ## [7.0.0]
 

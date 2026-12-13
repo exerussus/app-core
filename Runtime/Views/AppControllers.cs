@@ -1,4 +1,5 @@
 using Exerussus.AppCore.Screens;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Views
 {
@@ -19,6 +20,7 @@ namespace Exerussus.AppCore.Views
     /// Точка регистрации фабрики. Сгенерированный код регистрирует её при <c>SubsystemRegistration</c>.
     /// Держит только ссылку на фабрику без своего состояния: таблица функций, а не менеджер.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public static class AppControllers
     {
         private static IAppControllerFactory _factory;

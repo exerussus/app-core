@@ -4,6 +4,7 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Audio.Editor
 {
@@ -94,6 +95,7 @@ namespace Exerussus.AppCore.Audio.Editor
     /// Импорт ассета настроек (правка в инспекторе, git pull) → порядок и ключи догоняют каталог;
     /// новые клипы в <see cref="SoundSettings.ClipsRoot"/> получают настройки импорта под UI-звук.
     /// </summary>
+    [NoAutoStaticsCleanup]
     internal sealed class SoundAssetsPostprocessor : AssetPostprocessor
     {
         private static bool _queued;
