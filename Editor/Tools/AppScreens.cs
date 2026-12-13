@@ -81,7 +81,20 @@ namespace Exerussus.AppCore.Editor
                 // Скрипт, а не файл: контроллер попадает в фабрику, только когда Unity его уже импортировал, — иначе
                 // фабрика скомпилировалась бы раньше него и сослалась на несуществующий тип.
                 var hasFile = AssetDatabase.LoadAssetAtPath<MonoScript>(AppCorePaths.ScreenControllerPath(kind)) != null;
-                if (hasFile && string.IsNullOrEmpty(row.ControllerType))
+
+                // Файл по канону ещё не значит тип по канону: другой namespace или базовый класс сломали бы фабрику.
+                var problem = hasFile ? CanonicalProblem(kind) : null;
+                if (problem != null)
+                {
+                    if (row.ControllerType == canonical)
+                    {
+                        row.ControllerType = string.Empty;
+                        controllersChanged = true;
+                    }
+
+                    lines.Add($"! скрин {Name(kind)}: {AppCorePaths.ScreenControllerPath(kind)} — {problem}; контроллер не подключён");
+                }
+                else if (hasFile && string.IsNullOrEmpty(row.ControllerType))
                 {
                     row.ControllerType = canonical;
                     controllersChanged = true;
@@ -258,6 +271,38 @@ namespace {AppCorePaths.ScreensNamespace}
             _ => Array.Empty<(string, Type)>(),
         };
 
+        /// <summary>
+        /// Что не так с файлом контроллера по канону: класс, namespace и базовый тип читаются из текста — скрипт
+        /// подключается в одной компиляции с фабрикой, до неё типа ещё нет. <c>null</c> — подходит.
+        /// </summary>
+        public static string CanonicalProblem(ScreenKind kind)
+        {
+            string text;
+            try { text = File.ReadAllText(AppCorePaths.ScreenControllerPath(kind)); }
+            catch (Exception) { return null; }
+
+            var name = AppCorePaths.ScreenControllerName(kind);
+            var ns = System.Text.RegularExpressions.Regex.Escape(AppCorePaths.ScreensNamespace);
+            if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"\bnamespace\s+" + ns + @"\s*[{;]"))
+                return $"класс не в namespace {AppCorePaths.ScreensNamespace}";
+
+            var baseName = kind switch
+            {
+                ScreenKind.Loading => nameof(LoadingScreenController),
+                ScreenKind.Error => nameof(ErrorScreenController),
+                _ => nameof(CriticalScreenController),
+            };
+
+            var declaration = System.Text.RegularExpressions.Regex.Match(text, @"\bclass\s+" + name + @"\b[^{]*");
+            if (!declaration.Success) return $"нет класса {name}";
+            if (!System.Text.RegularExpressions.Regex.IsMatch(declaration.Value, @":\s*([\w.]+\.)?" + baseName + @"\b"))
+                return $"{name} должен наследовать {baseName}";
+            if (System.Text.RegularExpressions.Regex.IsMatch(declaration.Value, @"\babstract\b") ||
+                System.Text.RegularExpressions.Regex.IsMatch(text, @"\babstract\s+(sealed\s+|partial\s+)*class\s+" + name + @"\b"))
+                return $"{name} абстрактный";
+            return null;
+        }
+
         // Файл контроллера по канону удалён: тип ещё жив в загруженном домене, поэтому смотрим скрипты на диске —
         // класс могли перенести в другую папку под тем же именем файла.
         private static bool ScriptExists(string className)
@@ -291,10 +336,28 @@ namespace {AppCorePaths.ScreensNamespace}
             EditorApplication.delayCall += Run;
         }
 
+        private static bool _afterPlay;
+
         private static void Run()
         {
             _queued = false;
-            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                // В Play реестр не трогаем, но сверку не теряем: она пройдёт при выходе из Play.
+                if (_afterPlay) return;
+                _afterPlay = true;
+                EditorApplication.playModeStateChanged += OnPlayModeChanged;
+                return;
+            }
+
+            Sync();
+        }
+
+        private static void OnPlayModeChanged(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.EnteredEditMode) return;
+            EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+            _afterPlay = false;
             Sync();
         }
 

@@ -15,7 +15,8 @@
 - Проект на AppCore **6.x с вёрсткой 4.x** (один uxml со слоями). Если остались вью на двух файлах (3.x) — сначала
   `Exerussus/App/Migrate to 4.0` на 6.4.
 - Рабочее дерево git чистое; миграция — отдельная ветка проекта.
-- Nexus обновляется раньше AppCore.
+- Nexus 2.0.0-pre.19 или новее: страница App лежит в пакете AppCore, и Nexus находит её корень сам. На более старом
+  Nexus — Manage → «Найти корни плагинов».
 
 ## B1. Опись до обновления пакета (на 6.x)
 
@@ -41,13 +42,14 @@
      `ILocTextProcessor` и `LocBinding` (особенно сравнение с `null`);
    - долгоживущее: `DontDestroyOnLoad`, `RestartBoot`.
 8. **Вёрстка:** элементы, которые не `Button`, но несут класс навигации, «назад» или `signal-button`. В 6.x они не
-   срабатывали, в 7.0 сработают.
+   срабатывали, в 7.0 сработают. «Назад» на таком элементе — затемнение: срабатывает только клик по нему самому.
 
 ## B2. Обновление пакетов
 
-1. Nexus — до версии, совместимой с AppCore 7.0; Restore + Apply страницы App.
+1. Nexus — 2.0.0-pre.19 или новее (порядок обновления пакетов не важен: страница App — часть AppCore).
 2. AppCore — `#v7.0.0` в `Packages/manifest.json`.
-3. Ждать компиляции. Ошибки компиляции и пропавшие скрипты в сцене на этом шаге ожидаемы — их закрывают B4 и B5.
+3. Ждать компиляции, затем Restore + Apply страницы App. Ошибки компиляции и пропавшие скрипты в сцене на этом шаге
+   ожидаемы — их закрывают B4 и B5.
 
 ## B3. Реестр вместо сцены
 
@@ -101,7 +103,11 @@
 | `L.X` — `const string` | `LocKey`: в `case`, атрибутах, `const` — `"^X"`; `L.X.Length` → `L.X.Template.Length`; в `?:` и `new[]` — `(string)L.X` |
 | `AppViewTools.CreateView(..., scene)`, `SetRunnerObject` | `CreateView` без сцены, `SetRunnerField` |
 
-Без изменений: навигация и попапы раннера (`SwitchToPage`, `OpenPopup`, `Back` и т.д.), события раннера,
+Новое у раннера: публичный `Back()` (в 6.x «назад» было только кнопкой в вёрстке и аппаратной кнопкой), `TopPopup`,
+`IsShown`, `GetViewId`, `GetRoot`, `TryGetController`, `LayerCount` / `LayerAt` / `GetLayer`, `EnsureLayer`,
+`IsRestarting`, `HideCritical`.
+
+Без изменений: навигация и попапы раннера (`SwitchToPage`, `SwitchToPrevPage`, `OpenPopup` и т.д.), события раннера,
 `NavTargets.*`, `IAppService*`, `AppSignals`, `SignalButton`, `Loc.*`, `Text.Set(...)`, `LocBinder`,
 `ILocTextProcessor`, `Track`, `MountToken`, `OnUnmount`, `OnLanguageChanged`, хуки активации и фокуса.
 
@@ -156,7 +162,7 @@
 ## B8. Чек-лист
 
 - [ ] Опись B1 собрана до обновления пакета.
-- [ ] Nexus обновлён раньше AppCore.
+- [ ] Nexus 2.0.0-pre.19 или новее; страница App — Restore + Apply.
 - [ ] Реестр: порядок страниц, «Назад», «Курсор», фрагменты, скрины — по описи.
 - [ ] Под `AppRunner` нет объектов вью и пропавших скриптов; поля раннера заполнены.
 - [ ] Контроллеры — `sealed partial`, без MonoBehaviour, `gameObject`, `transform`, корутин.

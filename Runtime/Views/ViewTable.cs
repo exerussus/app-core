@@ -186,7 +186,7 @@ namespace Exerussus.AppCore.Views
             return t;
         }
 
-        private bool Register(ViewKind kind, int position, int slot, string id, VisualTreeAsset tree, string actions, int actionElements,
+        private bool Register(ViewKind kind, int position, int slot, string id, VisualTreeAsset tree, string actions, int? actionElements,
                               out string error)
         {
             error = null;
@@ -207,7 +207,7 @@ namespace Exerussus.AppCore.Views
             Ids[slot] = id;
             Kinds[slot] = kind;
             Trees[slot] = tree;
-            ActionElements[slot] = actionElements;
+            ActionElements[slot] = actionElements ?? -1;
             ActionClasses[slot] = string.IsNullOrWhiteSpace(actions)
                 ? null
                 : actions.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);

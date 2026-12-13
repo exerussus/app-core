@@ -11,7 +11,7 @@ Follow the steps below; there is no separate migration tool. The steps are writt
 - Unity 6000.7 or later: 7.0 does not support older versions.
 - The project runs AppCore **6.x with 4.x layouts** (one UXML with layers). If some views still use two files (3.x), run `Exerussus/App/Migrate to 4.0` on 6.4 first.
 - The git working tree is clean; the migration happens on a separate branch.
-- Update Nexus before AppCore.
+- Nexus 2.0.0-pre.19 or later: the App page ships inside AppCore, and Nexus finds its root by itself. On older Nexus, use Manage → «Найти корни плагинов».
 
 ## B1. Inventory before updating the package (on 6.x)
 
@@ -29,13 +29,13 @@ After the update, the `AppPage`, `AppPopup`, and `AppFragment` components, MonoB
    - Unity inside controllers: `GetComponent`, `gameObject`, `transform`, `StartCoroutine`, `Awake`, `Start`, `OnEnable`, `OnDisable`, `OnDestroy`, `Update`, `LateUpdate`, `FixedUpdate`;
    - localization: `case L.`, `L.` in attributes and `const`, string members of `L.X`, `L.X` in `?:` and `new[]`, `ILocTextProcessor` and `LocBinding` (especially comparisons with `null`);
    - long-lived objects: `DontDestroyOnLoad`, `RestartBoot`.
-8. **Layouts:** non-`Button` elements that carry a navigation, Back, or `signal-button` class. They did nothing in 6.x and act in 7.0.
+8. **Layouts:** non-`Button` elements that carry a navigation, Back, or `signal-button` class. They did nothing in 6.x and act in 7.0. Back on such an element is a dimmer: it fires only on a click on the element itself.
 
 ## B2. Update the packages
 
-1. Nexus: a version compatible with AppCore 7.0; Restore + Apply the App page.
+1. Nexus: 2.0.0-pre.19 or later (the update order does not matter, because the App page is part of AppCore).
 2. AppCore: `#v7.0.0` in `Packages/manifest.json`.
-3. Wait for compilation. Compile errors and missing scripts in the scene are expected at this step; B4 and B5 resolve them.
+3. Wait for compilation, then Restore + Apply the App page. Compile errors and missing scripts in the scene are expected at this step; B4 and B5 resolve them.
 
 ## B3. The registry instead of the scene
 
@@ -83,7 +83,9 @@ After the update, the `AppPage`, `AppPopup`, and `AppFragment` components, MonoB
 | `L.X` was `const string` | `LocKey`: use `"^X"` in `case`, attributes, `const`; `L.X.Length` → `L.X.Template.Length`; `(string)L.X` in `?:` and `new[]` |
 | `AppViewTools.CreateView(..., scene)`, `SetRunnerObject` | `CreateView` without a scene, `SetRunnerField` |
 
-Unchanged: runner navigation and popups (`SwitchToPage`, `OpenPopup`, `Back`, and so on), runner events, `NavTargets.*`, `IAppService*`, `AppSignals`, `SignalButton`, `Loc.*`, `Text.Set(...)`, `LocBinder`, `ILocTextProcessor`, `Track`, `MountToken`, `OnUnmount`, `OnLanguageChanged`, activation and focus hooks.
+New on the runner: a public `Back()` (in 6.x Back was only a layout button and the hardware button), `TopPopup`, `IsShown`, `GetViewId`, `GetRoot`, `TryGetController`, `LayerCount`/`LayerAt`/`GetLayer`, `EnsureLayer`, `IsRestarting`, and `HideCritical`.
+
+Unchanged: runner navigation and popups (`SwitchToPage`, `SwitchToPrevPage`, `OpenPopup`, and so on), runner events, `NavTargets.*`, `IAppService*`, `AppSignals`, `SignalButton`, `Loc.*`, `Text.Set(...)`, `LocBinder`, `ILocTextProcessor`, `Track`, `MountToken`, `OnUnmount`, `OnLanguageChanged`, activation and focus hooks.
 
 ## B5. Controllers
 
@@ -120,7 +122,7 @@ Unchanged: runner navigation and popups (`SwitchToPage`, `OpenPopup`, `Back`, an
 ## B8. Checklist
 
 - [ ] The B1 inventory was collected before the package update.
-- [ ] Nexus was updated before AppCore.
+- [ ] Nexus is 2.0.0-pre.19 or later; the App page was restored and applied.
 - [ ] Registry: page order, Back, cursor, fragments, and screens match the inventory.
 - [ ] No view objects or missing scripts under `AppRunner`; runner fields are filled.
 - [ ] Controllers are `sealed partial`, without MonoBehaviour, `gameObject`, `transform`, or coroutines.

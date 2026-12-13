@@ -145,7 +145,7 @@ namespace Exerussus.AppCore.Editor
 
             if (changed == 0) return 0;
 
-            Undo.RecordObject(s, "Sync App Registry");
+            // Колонки производные (пересчитываются из файлов), поэтому без Undo: Ctrl+Z не должен расходить их с вёрсткой.
             s.EditorSetPages(pages);
             s.EditorSetPopups(popups);
             s.EditorSetFragments(fragments);
@@ -163,7 +163,6 @@ namespace Exerussus.AppCore.Editor
             var at = s.IndexOf(kind, id);
             var changed = false;
 
-            Undo.RecordObject(s, "Sync App View");
             switch (kind)
             {
                 case ViewKind.Page:
@@ -194,7 +193,7 @@ namespace Exerussus.AppCore.Editor
         }
 
         private static bool SyncView(ViewKind kind, string id, HashSet<string> actionClasses, ref VisualTreeAsset tree, ref string actions,
-                                     ref int actionElements)
+                                     ref int? actionElements)
         {
             var path = AppCorePaths.ViewUxmlPath(kind, id);
             var changed = false;
@@ -206,8 +205,14 @@ namespace Exerussus.AppCore.Editor
                 changed = true;
             }
 
-            var elements = 0;
-            var found = File.Exists(path) ? ReadActionClasses(File.ReadAllText(path), actionClasses, out elements) : string.Empty;
+            // Нет файла — счёт неизвестен: раннер проверит все элементы.
+            int? elements = null;
+            var found = string.Empty;
+            if (File.Exists(path))
+            {
+                found = ReadActionClasses(File.ReadAllText(path), actionClasses, out var count);
+                elements = count >= 0 ? count : null;
+            }
             if (!string.Equals(found, actions ?? string.Empty, StringComparison.Ordinal))
             {
                 actions = found;
@@ -259,6 +264,9 @@ namespace Exerussus.AppCore.Editor
                 var value = (string)el.Attribute("class");
                 if (string.IsNullOrWhiteSpace(value)) continue;
 
+                // Как раннер: вложенный шаблон и всё внутри хоста фрагмента он проверяет отдельно и в счёт не берёт.
+                var counted = !IsTag(el.Name.LocalName, "Instance") && !InsideFragmentHost(el);
+
                 var any = false;
                 foreach (var cls in value.Split(new[] { ' ', '\t', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
                 {
@@ -268,10 +276,20 @@ namespace Exerussus.AppCore.Editor
                 }
 
                 // Наследник кнопки под своим тегом посчитается лишним: раннер тогда просто проверит больше элементов.
-                if (any && !IsButtonTag(el.Name.LocalName)) elements++;
+                if (any && counted && !IsButtonTag(el.Name.LocalName)) elements++;
             }
 
             return string.Join(" ", found);
+        }
+
+        private static bool IsTag(string tag, string name) =>
+            tag == name || tag.EndsWith("." + name, StringComparison.Ordinal);
+
+        private static bool InsideFragmentHost(XElement el)
+        {
+            for (var p = el.Parent; p != null; p = p.Parent)
+                if (IsTag(p.Name.LocalName, "FragmentHost")) return true;
+            return false;
         }
 
         private static bool IsButtonTag(string tag) =>

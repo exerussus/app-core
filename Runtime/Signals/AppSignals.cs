@@ -441,6 +441,10 @@ namespace Exerussus.AppCore.Signals
             {
                 var total = 0;
                 for (var i = 0; i < _byIndex.Count; i++) total += _byIndex[i].ActiveCount;
+
+                // Подписчики на все сигналы (SubscribeAll); отписанные убираются лениво — пустые места не считаем.
+                for (var i = 0; i < _any.Count; i++)
+                    if (_any[i] != null) total++;
                 return total;
             }
         }

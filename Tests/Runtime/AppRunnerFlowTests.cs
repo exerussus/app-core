@@ -19,8 +19,9 @@ namespace Exerussus.AppCore.Tests
 {
     /// <summary>
     /// Обвязка раннера на настоящем AppRunner без проекта: свой реестр, своя вёрстка, своя фабрика контроллеров.
-    /// Фрагменты, стек попапов, навигация «назад» — то, чего нет в стендовом проекте. Перезапуск сюда не входит:
-    /// он перезагружает сцену, а у сцены теста нет файла.
+    /// Фрагменты, стек попапов, навигация «назад», действия из вёрстки (клик, подтверждение с клавиатуры и геймпада),
+    /// кнопки скринов — настоящими событиями UI Toolkit. Перезапуск сюда не входит: он перезагружает сцену, а у сцены
+    /// теста нет файла.
     /// </summary>
     public sealed class AppRunnerFlowTests
     {
@@ -35,8 +36,8 @@ namespace Exerussus.AppCore.Tests
         private IAppControllerFactory _previousFactory;
         private TestInput _input;
 
-        private PageId _home, _shop, _info, _deep, _hub;
-        private PopupId _p1, _p2;
+        private PageId _home, _shop, _info, _deep, _hub, _actions;
+        private PopupId _p1, _p2, _dim;
         private FragmentId _fragA, _fragB, _fragC, _fragInit;
 
         // ------------------------------------------------------------------ контроллеры
@@ -44,6 +45,27 @@ namespace Exerussus.AppCore.Tests
         private sealed class HubController : AppPageController
         {
             public override void Initialize() => ShowFragment("frag_init", "slot_init").Forget();
+        }
+
+        /// <summary>Страница действий: кнопка, созданная кодом, и свой обработчик кнопки из вёрстки.</summary>
+        private sealed class ActionsController : AppPageController
+        {
+            public static PageId PageAtClick;
+            public static int Clicks;
+
+            public override void Initialize()
+            {
+                var button = new Button { name = "code-button", text = "code" };
+                button.AddToClassList("to-p1__navigation");
+                Root.Q("code-slot").Add(button);
+
+                // Обработчик контроллера видит страницу до перехода: навигация кнопки — после него, как в 6.x.
+                Root.Q<Button>("go-shop").clicked += () =>
+                {
+                    Clicks++;
+                    PageAtClick = Runner.CurrentPage;
+                };
+            }
         }
 
         private sealed class CountingFragment : AppFragmentController
@@ -62,6 +84,7 @@ namespace Exerussus.AppCore.Tests
             public AppViewController CreateView(ViewKind kind, string id) => kind switch
             {
                 ViewKind.Page when id == "hub" => new HubController(),
+                ViewKind.Page when id == "actions" => new ActionsController(),
                 ViewKind.Fragment => new CountingFragment(),
                 _ => null,
             };
@@ -82,6 +105,8 @@ namespace Exerussus.AppCore.Tests
         {
             CountingFragment.Mounts.Clear();
             CountingFragment.Unmounts.Clear();
+            ActionsController.Clicks = 0;
+            ActionsController.PageAtClick = PageId.None;
 
             _previousFactory = AppControllers.Factory;
             AppControllers.Register(new Factory());
@@ -90,6 +115,8 @@ namespace Exerussus.AppCore.Tests
             var hub = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(UxmlDir + "test-hub.uxml");
             var popup = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(UxmlDir + "test-popup.uxml");
             var fragment = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(UxmlDir + "test-fragment.uxml");
+            var actions = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(UxmlDir + "test-actions.uxml");
+            var dimmer = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(UxmlDir + "test-dimmer.uxml");
             Assert.IsNotNull(page, "вёрстка тестов не найдена: " + UxmlDir);
 
             _settings = ScriptableObject.CreateInstance<NavigationSettings>();
@@ -100,11 +127,24 @@ namespace Exerussus.AppCore.Tests
                 new NavigationSettings.PageRow { Id = "info", Tree = page, Back = PageBackAction.None },
                 new NavigationSettings.PageRow { Id = "deep", Tree = page, Back = PageBackAction.ToPage, BackTarget = "home" },
                 new NavigationSettings.PageRow { Id = "hub", Tree = hub, Back = PageBackAction.Previous },
+                // Колонки действий — как их пишет генератор: классы вёрстки и одна карточка, которая не кнопка.
+                new NavigationSettings.PageRow
+                {
+                    Id = "actions", Tree = actions, Back = PageBackAction.Previous,
+                    Actions = "to-info__navigation to-shop__navigation", ActionElements = 1,
+                },
             });
             _settings.EditorSetPopups(new[]
             {
                 new NavigationSettings.PopupRow { Id = "p1", Tree = popup },
                 new NavigationSettings.PopupRow { Id = "p2", Tree = popup },
+                new NavigationSettings.PopupRow { Id = "dim", Tree = dimmer, Actions = "to-back-page__navigation", ActionElements = 1 },
+            });
+            _settings.EditorSetEntries(new[]
+            {
+                Entry("to-shop__navigation", "shop", NavigationSettings.EntryKind.Page),
+                Entry("to-info__navigation", "info", NavigationSettings.EntryKind.Page),
+                Entry("to-p1__navigation", "p1", NavigationSettings.EntryKind.Popup),
             });
             _settings.EditorSetFragments(new[]
             {
@@ -138,6 +178,8 @@ namespace Exerussus.AppCore.Tests
             Assert.IsTrue(_runner.TryFindPage("info", out _info));
             Assert.IsTrue(_runner.TryFindPage("deep", out _deep));
             Assert.IsTrue(_runner.TryFindPage("hub", out _hub));
+            Assert.IsTrue(_runner.TryFindPage("actions", out _actions));
+            Assert.IsTrue(_runner.TryFindPopup("dim", out _dim));
             Assert.IsTrue(_runner.TryFindPopup("p1", out _p1));
             Assert.IsTrue(_runner.TryFindPopup("p2", out _p2));
             Assert.IsTrue(_runner.TryFindFragment("frag_a", out _fragA));
@@ -163,6 +205,27 @@ namespace Exerussus.AppCore.Tests
         }
 
         private void Set(string field, object value) => typeof(AppRunner).GetField(field, Private).SetValue(_runner, value);
+
+        private static NavigationSettings.NavigationEntry Entry(string cls, string target, NavigationSettings.EntryKind kind) =>
+            new() { ClassName = cls, Bound = true, Page = target, Kind = kind };
+
+        // Клик, как его рассылает UI Toolkit: цель — элемент под указателем, событие всплывает.
+        private static void Click(VisualElement target)
+        {
+            using var evt = ClickEvent.GetPooled();
+            evt.target = target;
+            target.SendEvent(evt);
+        }
+
+        // Подтверждение с клавиатуры и геймпада по сфокусированному элементу.
+        private static void Submit(VisualElement target)
+        {
+            using var evt = NavigationSubmitEvent.GetPooled();
+            evt.target = target;
+            target.SendEvent(evt);
+        }
+
+        private VisualElement PanelRoot() => _runner.GetRoot(_home).panel.visualTree;
 
         private static IEnumerator Until(Func<bool> done, string failure)
         {
@@ -244,12 +307,10 @@ namespace Exerussus.AppCore.Tests
             _runner.OpenPopup(_p2);
             yield return Until(() => _runner.TopPopup == _p2, "p2 не встал наверх");
 
-            // Тот, что ниже по стеку, повторно не открывается; верхний — ничего не происходит.
-            LogAssert.ignoreFailingMessages = true;
+            // Тот, что ниже по стеку, повторно не открывается (предупреждение в лог); верхний — ничего не происходит.
             _runner.OpenPopup(_p1);
             yield return null;
             yield return null;
-            LogAssert.ignoreFailingMessages = false;
             Assert.AreEqual(_p2, _runner.TopPopup, "p1 ниже по стеку — отказ");
             _runner.OpenPopup(_p2);
             yield return null;
@@ -351,6 +412,103 @@ namespace Exerussus.AppCore.Tests
 
             Assert.AreEqual(1, CountingFragment.Mounts["frag_a"], "без unmountOnHide вёрстка переиспользуется");
             Assert.IsFalse(CountingFragment.Unmounts.ContainsKey("frag_a"));
+        }
+
+        // ------------------------------------------------------------------ действия из вёрстки
+
+        [UnityTest]
+        public IEnumerator Button_submit_runs_controller_then_navigation()
+        {
+            yield return Go(_actions);
+            var root = _runner.GetRoot(_actions);
+
+            Submit(root.Q<Button>("go-shop"));
+            yield return Until(() => _runner.IsActive(_shop), "подтверждение на кнопке не перевело на shop");
+            Assert.AreEqual(1, ActionsController.Clicks, "обработчик контроллера вызван один раз");
+            Assert.AreEqual(_actions, ActionsController.PageAtClick, "обработчик контроллера — до навигации, как при клике мышью");
+        }
+
+        [UnityTest]
+        public IEnumerator Button_created_by_controller_gets_navigation()
+        {
+            yield return Go(_actions);
+
+            // Класса кнопки из кода нет в вёрстке страницы (колонка реестра непустая) — кнопка проверяется по всем.
+            Submit(_runner.GetRoot(_actions).Q<Button>("code-button"));
+            yield return Until(() => _runner.IsActive(_p1), "кнопка из Initialize не открыла p1");
+        }
+
+        [UnityTest]
+        public IEnumerator Card_reacts_to_click_on_its_content()
+        {
+            yield return Go(_actions);
+
+            Click(_runner.GetRoot(_actions).Q<Label>("card-label"));
+            yield return Until(() => _runner.IsActive(_info), "клик по тексту карточки не сработал");
+        }
+
+        [UnityTest]
+        public IEnumerator Control_inside_card_takes_the_click()
+        {
+            yield return Go(_actions);
+
+            Click(_runner.GetRoot(_actions).Q<Button>("inner"));
+            yield return Settle();
+            Assert.IsTrue(_runner.IsActive(_actions), "кнопка без действия внутри карточки — клик её, не карточки");
+        }
+
+        [UnityTest]
+        public IEnumerator Dimmer_closes_only_on_its_own_click()
+        {
+            _runner.OpenPopup(_dim);
+            yield return Until(() => _runner.IsActive(_dim), "попап с затемнением не открылся");
+            var root = _runner.GetRoot(_dim);
+
+            Click(root.Q<Label>("panel-text"));
+            Click(root.Q("panel"));
+            yield return null;
+            yield return null;
+            Assert.IsTrue(_runner.IsActive(_dim), "клик по панели внутри затемнения попап не закрывает");
+
+            Click(root.Q("dimmer"));
+            yield return Until(() => !_runner.IsActiveAnyPopup(), "клик по затемнению не закрыл попап");
+        }
+
+        // ------------------------------------------------------------------ кнопки скринов
+
+        [UnityTest]
+        public IEnumerator Error_close_button_dismisses_once()
+        {
+            var dismissed = 0;
+            _runner.OnErrorDismissed += () => dismissed++;
+
+            _runner.ShowError("ошибка теста");
+            var screen = PanelRoot().Q("ErrorScreen");
+            Assert.IsNotNull(screen, "скрин ошибки не смонтирован");
+            Assert.AreEqual(DisplayStyle.Flex, screen.style.display.value);
+
+            var close = screen.Q<Button>(ScreenNames.Close);
+            Submit(close);
+            Submit(close);
+            yield return null;
+            Assert.AreEqual(1, dismissed, "кнопка «Закрыть» закрывает ошибку один раз");
+            Assert.AreEqual(DisplayStyle.None, screen.style.display.value);
+        }
+
+        [UnityTest]
+        public IEnumerator Critical_own_reboot_hides_screen_and_fires_once()
+        {
+            var reboots = 0;
+            _runner.ShowCritical("крит теста", true, () => reboots++);
+            var screen = PanelRoot().Q("CriticalScreen");
+            Assert.IsNotNull(screen, "критический скрин не смонтирован");
+
+            var reboot = screen.Q<Button>(ScreenNames.Reboot);
+            Submit(reboot);
+            Submit(reboot);
+            yield return null;
+            Assert.AreEqual(1, reboots, "свой перезапуск — один раз");
+            Assert.AreEqual(DisplayStyle.None, screen.style.display.value, "перед своим перезапуском крит прячется");
         }
 
         private static FragmentHost HostOf(VisualElement root, string id)

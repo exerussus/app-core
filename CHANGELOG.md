@@ -34,13 +34,21 @@
 - Перезапуск приложения: `Runner.Restart(reason, message, carry)`, `RestartReason`, `RestartInfo`, `LastRestart`,
   `AppCarryOver` (в DI), `OnRestarting`, `IAppGlobalReset`, `IgnoreOnRestart`; проверка утечек в редакторе и
   dev-сборке. `nexus app.restart`, команда AppDeck `restart`.
-- Действие по классу на любом элементе, не только на кнопке; элемент управления без действия забирает клик себе.
+- Действие по классу на любом элементе вёрстки, не только на кнопке: затемнение («назад» — только клик по нему самому),
+  карточка; элемент управления забирает клик себе. Кнопка выполняет действие из своего `clicked`, как в 6.x, и
+  проверяется по всем классам проекта.
+- Раннер: `Back()`, `TopPopup`, `IsShown`, `GetBackAction`, `GetCursorMode`, `GetViewId`, `GetRoot`,
+  `TryGetController`, `LayerCount` / `LayerAt` / `GetLayer`, `IsRestarting`, `HideCritical()`.
+- `LoadingScreenController.OnInterrupted` — показ или скрытие перебиты новым переходом.
+- `LocBinding` реализует `IEquatable<LocBinding>`.
 - Стек слоёв (`AppLayerOrder`, `AppLayer`, `EnsureLayer`), `Bleed`, `nexus ui.layers`.
 - UI-набор `Exerussus.AppCore.UI`: тосты, подтверждение, тултипы, всплывающий текст, удержания, перетаскивание,
   вкладки, `UiFx`; `UiRing` и `UiShapes` — в ядре. `nexus ui.scaffold`.
 - `IAppServiceTick` — тик с регистрации сервисов в любом состоянии бута. `IViewTick` — тик видимых вью.
 - `AppSignals.Id(string)` и перегрузки с `SignalId`.
-- Валидатор: сгенерированные файлы против реестра, зоны вёрстки, договор имён скринов, `IAppValidatorCheck`.
+- Валидатор: сгенерированные файлы против реестра, зоны вёрстки, договор имён скринов, колонки действий против
+  вёрстки, `IAppValidatorCheck`.
+- `AppRunner` просыпается раньше объектов сцены (`DefaultExecutionOrder(-10000)`).
 
 ### Улучшено
 

@@ -137,8 +137,14 @@ namespace Exerussus.AppCore.Editor
 
             WriteNavigationUss(s);
             var synced = AppRegistry.SyncAll(s);
+
+            // Скрины — тоже: новый реестр сразу получает стандартную вёрстку пакета, а не код-фолбэк.
+            var screens = AppScreens.Sync(s, out var screenControllers);
+            if (screenControllers) ViewCodeGenerator.WriteControllerFactory(s, out _);
+
             WriteNavTargets(s, out var report);
-            return report + (synced > 0 ? $"; реестр: обновлено строк {synced}" : string.Empty);
+            return report + (synced > 0 ? $"; реестр: обновлено строк {synced}" : string.Empty) +
+                   (screens.Count > 0 ? "; " + string.Join("; ", screens) : string.Empty);
         }
 
         // ============================================================ Navigation.uss

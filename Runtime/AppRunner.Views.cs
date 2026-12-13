@@ -22,6 +22,29 @@ namespace Exerussus.AppCore
             public ViewAction Navigation;
             public bool HasSignal;
             public SignalId Signal;
+
+            /// <summary>У кнопки — подписка на её <c>clicked</c>; у остальных элементов <c>null</c> (действие с корня вью).</summary>
+            public Action Handler;
+        }
+
+        /// <summary>
+        /// Подписка кнопки с действием. Действие висит на <c>clicked</c> самой кнопки, как в 6.x: после обработчиков
+        /// контроллера, одинаково для мыши, касания, клавиатуры и геймпада, и не зависит от всплытия клика.
+        /// </summary>
+        private sealed class ButtonHook
+        {
+            private readonly AppRunner _runner;
+            private readonly int _slot;
+            private readonly VisualElement _button;
+
+            public ButtonHook(AppRunner runner, int slot, VisualElement button)
+            {
+                _runner = runner;
+                _slot = slot;
+                _button = button;
+            }
+
+            public void Invoke() => _runner.OnButtonAction(_slot, _button);
         }
 
         private ViewTable _views;
@@ -210,7 +233,14 @@ namespace Exerussus.AppCore
             if (count > 0) Array.Clear(_elements, offset, count);
 
             _hostBuffer.Clear();
-            Walk(root, _names[slot], offset, locActive ? text : null, true);
+            _actionBuffer.Clear();
+            var known = _views.ActionElements[slot];
+            _actionElementsLeft = known >= 0 ? known : int.MaxValue;
+            _walkRoot = root;
+            _walkClasses = _views.ActionClasses[slot] ?? _views.AllActionClasses;
+            Walk(root, _names[slot], offset, locActive ? text : null, true, false, false);
+            _walkRoot = null;
+            _walkClasses = null;
 
             if (kind != ViewKind.Fragment)
             {
@@ -219,6 +249,12 @@ namespace Exerussus.AppCore
                 for (var i = 0; i < shown.Length; i++) shown[i] = -1;
                 _shownInHost[slot] = shown;
             }
+
+            // Элементы с действием, которые не кнопки, — только из вёрстки, до контроллера: счёт реестра описывает
+            // файл, и элементы, созданные кодом, его не расходуют. Буфер общий (вложенное монтирование из Initialize
+            // его перезапишет), поэтому найденное уходит в свой массив.
+            var elementActions = _actionBuffer.Count > 0 ? _actionBuffer.ToArray() : null;
+            _actionBuffer.Clear();
 
             _texts[slot] = text;
             text?.SetHidden(!_visible[slot]);
@@ -235,25 +271,38 @@ namespace Exerussus.AppCore
                 }
 
                 controller.AttachMount(kind == ViewKind.Fragment ? FragmentRoot(root) : _layers[slot], text);
-                controller.Setup(new ViewElements(_elements, offset, count));
+
+                // Упавший Initialize не оставляет вью без действий и манипуляторов: повторного монтирования не будет.
+                try { controller.Setup(new ViewElements(_elements, offset, count)); }
+                catch (Exception e) { Debug.LogException(e, this); }
             }
 
-            // Второй обход — после Initialize, как RegisterAppView в 6.4: кнопки, созданные контроллером,
-            // тоже получают навигацию, сигналы и манипуляторы. Буферы общие, поэтому заполняются только здесь:
-            // вложенное монтирование из Initialize (фрагмент, попап) к этому моменту уже закончилось.
+            // Второй обход — после Initialize, как RegisterAppView в 6.4: кнопки, созданные контроллером, тоже
+            // получают навигацию, сигналы и манипуляторы. Вложенное монтирование из Initialize уже закончилось.
             _actionBuffer.Clear();
             _buttonBuffer.Clear();
-            var classes = _views.ActionClasses[slot] ?? _views.AllActionClasses;
-            var known = _views.ActionElements[slot];
-            _actionElementsLeft = known >= 0 ? known : int.MaxValue;
-            CollectActions(root, root, classes, _appManipulatorBuilders.Length > 0, false);
+            if (elementActions != null) _actionBuffer.AddRange(elementActions);
+            var firstButton = _actionBuffer.Count;
+            CollectButtons(root, _appManipulatorBuilders.Length > 0);
 
             _actions[slot] = _actionBuffer.Count > 0 ? _actionBuffer.ToArray() : null;
-            if (_actions[slot] != null)
+            _actionBuffer.Clear();
+
+            var actions = _actions[slot];
+            if (actions != null)
+            {
+                for (var i = firstButton; i < actions.Length; i++)
+                {
+                    var handler = (Action)new ButtonHook(this, slot, actions[i].Element).Invoke;
+                    actions[i].Handler = handler;
+                    ((Button)actions[i].Element).clicked += handler;
+                }
+            }
+
+            if (elementActions != null)
             {
                 root.RegisterCallback<ClickEvent, int>(OnViewClick, slot);
-                // Подтверждение с клавиатуры и геймпада — на спуске: Button обрабатывает его сам и может не дать всплыть.
-                root.RegisterCallback<NavigationSubmitEvent, int>(OnViewSubmit, slot, TrickleDown.TrickleDown);
+                root.RegisterCallback<NavigationSubmitEvent, int>(OnViewSubmit, slot);
             }
 
             if (_appManipulatorBuilders.Length > 0) RunManipulators(slot, root);
@@ -263,10 +312,23 @@ namespace Exerussus.AppCore
         /// <summary>Обёртка корня фрагмента для контроллера: слоёв нет, Full и Safe пусты.</summary>
         private static ViewRoot FragmentRoot(VisualElement root) => ViewRoot.Wrap(root);
 
+        // Состояние первого прохода: корень вью и классы действий его вёрстки (колонка реестра).
+        private VisualElement _walkRoot;
+        private string[] _walkClasses;
+
+        // Сколько элементов с действием, которые не кнопки, ещё не найдено в вёрстке вью (из реестра). Ноль — дальше
+        // такие элементы не проверяются: у большинства вью их нет, и проход стоит как по одним именам и текстам.
+        private int _actionElementsLeft;
+
         /// <summary>
-        /// Первый проход по дереву вью: имена → слоты элементов, хосты фрагментов, тексты с ключами.
+        /// Первый проход по дереву вью: имена → слоты элементов, хосты фрагментов, тексты с ключами и элементы с
+        /// действием, которые не кнопки (затемнение вокруг попапа, карточка). Действия ищутся по классам из вёрстки
+        /// вью, а во вложенном шаблоне (<c>ui:Instance</c>) — по всем классам проекта: его вёрстка в другом файле, и
+        /// счёт реестра на него не действует. Внутри хоста фрагмента действия не ищутся — у фрагмента своя таблица.
+        /// Сам корень вью действием не бывает.
         /// </summary>
-        private void Walk(VisualElement element, Dictionary<string, int> names, int offset, LocBinder text, bool locHere)
+        private void Walk(VisualElement element, Dictionary<string, int> names, int offset, LocBinder text, bool locHere,
+                          bool inTemplate, bool inHost)
         {
             var locChildren = locHere;
             if (text != null && locHere) locChildren = text.VisitForBind(element);
@@ -278,34 +340,36 @@ namespace Exerussus.AppCore
                     _elements[offset + index] = element;
             }
 
-            if (element is FragmentHost host) _hostBuffer.Add(host);
+            if (element is FragmentHost host)
+            {
+                _hostBuffer.Add(host);
+                inHost = true;
+            }
+            else if (!inHost && element is not Button && (inTemplate || _actionElementsLeft > 0) && !ReferenceEquals(element, _walkRoot))
+            {
+                if (CollectAction(element, inTemplate ? _views.AllActionClasses : _walkClasses) && !inTemplate) _actionElementsLeft--;
+            }
 
             var children = element.hierarchy;
             for (var i = 0; i < children.childCount; i++)
-                Walk(children[i], names, offset, text, locChildren);
+            {
+                var child = children[i];
+                var template = inTemplate || child is TemplateContainer;
+                Walk(child, names, offset, text, locChildren, template, inHost);
+            }
         }
 
         /// <summary>
-        /// Второй проход: элементы с действиями — кнопки и любые элементы с классом действия (затемнение
-        /// вокруг попапа, карточка). В хосты фрагментов не заходим — у фрагмента своя таблица, иначе его кнопка
-        /// сработала бы дважды. Во вложенный шаблон uxml (<c>ui:Instance</c>) — со всеми классами проекта:
-        /// колонка Actions реестра собрана только по файлу самого вью. Сам корень вью действием не бывает.
+        /// Второй проход, после Initialize: кнопки, включая созданные контроллером. Кнопка проверяется по всем классам
+        /// действий проекта, как в 6.x: её классы могут не встречаться в вёрстке вью. В хосты фрагментов не заходим —
+        /// у фрагмента своя таблица.
         /// </summary>
-        // Сколько элементов с действием, которые не кнопки, ещё не найдено в вёрстке вью (из реестра). Ноль — дальше
-        // такие элементы не проверяются: у большинства вью их нет, и проход стоит как по одним кнопкам.
-        private int _actionElementsLeft;
-
-        private void CollectActions(VisualElement element, VisualElement root, string[] classes, bool collectButtons, bool inTemplate)
+        private void CollectButtons(VisualElement element, bool collectManipulators)
         {
             if (element is Button button)
             {
-                if (collectButtons) _buttonBuffer.Add(button);
-                CollectAction(element, classes);
-            }
-            else if (!ReferenceEquals(element, root) && (inTemplate || _actionElementsLeft > 0))
-            {
-                // Во вложенном шаблоне счёт реестра не действует: его вёрстка — в другом файле.
-                if (CollectAction(element, classes) && !inTemplate) _actionElementsLeft--;
+                if (collectManipulators) _buttonBuffer.Add(button);
+                CollectAction(element, _views.AllActionClasses);
             }
 
             var children = element.hierarchy;
@@ -313,8 +377,7 @@ namespace Exerussus.AppCore
             {
                 var child = children[i];
                 if (child is FragmentHost) continue;
-                var template = inTemplate || (child is TemplateContainer && !ReferenceEquals(child, root));
-                CollectActions(child, root, template ? _views.AllActionClasses : classes, collectButtons, template);
+                CollectButtons(child, collectManipulators);
             }
         }
 
@@ -323,42 +386,18 @@ namespace Exerussus.AppCore
         {
             var action = default(ButtonAction);
             action.Element = element;
-            bool back, signal;
+            var back = false;
+            var signal = false;
 
-            if (element is Button)
+            for (var i = 0; i < classes.Length; i++)
             {
-                // Кнопка — как в 6.x: «назад» и сигнал проверяются всегда, даже если кнопку создал контроллер, а
-                // класса нет в вёрстке вью.
-                back = element.ClassListContains(ViewTable.BackClass);
-                signal = element.ClassListContains(ViewTable.SignalClass);
-                if (!back)
-                    for (var i = 0; i < classes.Length; i++)
-                    {
-                        var cls = classes[i];
-                        if (cls == ViewTable.BackClass || cls == ViewTable.SignalClass) continue;
-                        if (!element.ClassListContains(cls)) continue;
-                        if (!_views.ActionByClass.TryGetValue(cls, out var nav)) continue;
+                var cls = classes[i];
+                if (!element.ClassListContains(cls)) continue;
 
-                        action.Navigation = nav;
-                        break;
-                    }
-            }
-            else
-            {
-                // Остальные элементы — один проход только по классам из вёрстки вью (колонка реестра): такие
-                // элементы массовые, лишняя проверка на каждом заметна при монтировании.
-                back = false;
-                signal = false;
-                for (var i = 0; i < classes.Length; i++)
-                {
-                    var cls = classes[i];
-                    if (!element.ClassListContains(cls)) continue;
-
-                    if (cls == ViewTable.BackClass) back = true;
-                    else if (cls == ViewTable.SignalClass) signal = true;
-                    else if (action.Navigation.Kind == ViewActionKind.None && _views.ActionByClass.TryGetValue(cls, out var nav))
-                        action.Navigation = nav;
-                }
+                if (cls == ViewTable.BackClass) back = true;
+                else if (cls == ViewTable.SignalClass) signal = true;
+                else if (action.Navigation.Kind == ViewActionKind.None && _views.ActionByClass.TryGetValue(cls, out var nav))
+                    action.Navigation = nav;
             }
 
             // «Назад» главнее остальной навигации — как в 6.x.
@@ -415,15 +454,13 @@ namespace Exerussus.AppCore
             _texts[slot]?.Dispose();
             _texts[slot] = null;
 
+            UnhookButtons(slot);
+
             var root = _roots[slot];
             if (root != null)
             {
-                if (_actions[slot] != null)
-                {
-                    root.UnregisterCallback<ClickEvent, int>(OnViewClick);
-                    root.UnregisterCallback<NavigationSubmitEvent, int>(OnViewSubmit, TrickleDown.TrickleDown);
-                }
-
+                root.UnregisterCallback<ClickEvent, int>(OnViewClick);
+                root.UnregisterCallback<NavigationSubmitEvent, int>(OnViewSubmit);
                 if (_views.Kinds[slot] == ViewKind.Fragment) root.RemoveFromHierarchy();
             }
 
@@ -453,45 +490,67 @@ namespace Exerussus.AppCore
             {
                 var slot = _mountOrder[i];
                 _controllers[slot]?.ReleaseMount();
+                UnhookButtons(slot);
                 _texts[slot]?.Dispose();
                 _texts[slot] = null;
+                _mounted[slot] = false;
+                _visible[slot] = false;
             }
 
             _mountOrderCount = 0;
+            _tickCount = 0;
+            _popupCount = 0;
+            _currentPage = -1;
+            IsAppReady = false;
         }
 
         // ------------------------------------------------------------------ клики
 
-        // Submit по кнопке Unity может продублировать кликом в том же кадре — действие выполняем один раз.
-        private VisualElement _submitTarget;
-        private int _submitFrame = -1;
+        /// <summary>Снимает подписки кнопок вью.</summary>
+        private void UnhookButtons(int slot)
+        {
+            var actions = _actions[slot];
+            if (actions == null) return;
 
+            for (var i = 0; i < actions.Length; i++)
+            {
+                if (actions[i].Handler == null) continue;
+                ((Button)actions[i].Element).clicked -= actions[i].Handler;
+                actions[i].Handler = null;
+            }
+        }
+
+        private void OnButtonAction(int slot, VisualElement button)
+        {
+            if (_isRestarting || !_mounted[slot]) return;
+            var actions = _actions[slot];
+            if (actions == null) return;
+
+            for (var i = 0; i < actions.Length; i++)
+            {
+                if (!ReferenceEquals(actions[i].Element, button)) continue;
+                Execute(in actions[i]);
+                return;
+            }
+        }
+
+        // Элементы, которые не кнопки: клик и подтверждение всплывают до корня вью. Выполненное действие событие
+        // останавливает — иначе сработал бы ещё и элемент с действием у вью-владельца фрагмента.
         private void OnViewClick(ClickEvent evt, int slot)
         {
-            var target = evt.target as VisualElement;
-            if (_submitFrame == Time.frameCount && IsWithin(target, _submitTarget)) return;
-            HandleAction(target, slot);
+            if (HandleAction(evt.target as VisualElement, slot)) evt.StopPropagation();
         }
 
         private void OnViewSubmit(NavigationSubmitEvent evt, int slot)
         {
-            var target = evt.target as VisualElement;
-            if (!HandleAction(target, slot)) return;
-            _submitTarget = target;
-            _submitFrame = Time.frameCount;
-        }
-
-        private static bool IsWithin(VisualElement element, VisualElement ancestor)
-        {
-            for (var e = element; e != null; e = e.hierarchy.parent)
-                if (ReferenceEquals(e, ancestor)) return true;
-            return false;
+            if (HandleAction(evt.target as VisualElement, slot)) evt.StopPropagation();
         }
 
         /// <summary>
-        /// От цели события вверх до корня вью ищем элемент с действием. Элемент управления без действия на пути
-        /// (кнопка, переключатель, поле — всё, что берёт фокус) клик забирает себе: переключатель внутри
-        /// затемнения-родителя не закрывает попап. <c>true</c> — действие выполнено.
+        /// От цели события вверх до корня вью ищем элемент с действием (не кнопку — у кнопок своя подписка). Элемент
+        /// управления на пути (кнопка, переключатель, поле, ползунок) клик забирает себе. «Назад» на элементе, который
+        /// не кнопка, — это затемнение: срабатывает только клик по нему самому, а не по панели внутри него.
+        /// <c>true</c> — действие выполнено.
         /// </summary>
         private bool HandleAction(VisualElement target, int slot)
         {
@@ -504,17 +563,25 @@ namespace Exerussus.AppCore
             {
                 for (var i = 0; i < actions.Length; i++)
                 {
-                    if (!ReferenceEquals(actions[i].Element, element)) continue;
+                    if (actions[i].Handler != null || !ReferenceEquals(actions[i].Element, element)) continue;
                     if (!element.enabledInHierarchy) return false;
+                    if (actions[i].Navigation.Kind == ViewActionKind.Back && !ReferenceEquals(element, target)) return false;
                     Execute(in actions[i]);
                     return true;
                 }
 
-                if (ReferenceEquals(element, root) || element.focusable) return false;
+                if (ReferenceEquals(element, root) || IsControl(element)) return false;
             }
 
             return false;
         }
+
+        /// <summary>
+        /// Элемент управления забирает клик: кнопки (даже без фокуса), поля, переключатели, ползунки. Выделяемый текст
+        /// берёт фокус, но клик по нему — клик по карточке, поэтому текст элементом управления не считается.
+        /// </summary>
+        private static bool IsControl(VisualElement element) =>
+            element is Button || element is RepeatButton || (element.focusable && element is not TextElement);
 
         private void Execute(in ButtonAction action)
         {

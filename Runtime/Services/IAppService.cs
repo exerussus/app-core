@@ -29,6 +29,12 @@ namespace Exerussus.AppCore.Services
         /// </summary>
         public UniTask PostInitialize(CancellationToken token) => UniTask.CompletedTask;
 
+        /// <summary>
+        /// Разборка: перезапуск или уничтожение раннера, в обратном порядке регистрации. Получает её каждый
+        /// зарегистрированный сервис — и тот, чей бут не дошёл до <see cref="Initialize"/> (упал раньше, перезапуск
+        /// с критического скрина). Поэтому <c>Destroy</c> проверяет, что успело подняться, и ничего не сохраняет
+        /// из незагруженного состояния.
+        /// </summary>
         public void Destroy() {}
     }
 }

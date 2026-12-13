@@ -28,6 +28,7 @@ namespace Exerussus.AppCore
         /// </summary>
         internal async UniTask ShowFragmentIn(int owner, FragmentId fragment, string hostId)
         {
+            if (IsStopping) return;
             var slot = SlotOf(fragment);
             if (slot < 0)
             {
@@ -88,7 +89,7 @@ namespace Exerussus.AppCore
         /// <summary>Скрывает то, что показано в хосте вью-владельца.</summary>
         internal async UniTask HideFragmentIn(int owner, string hostId)
         {
-            if (!_mounted[owner]) return;
+            if (IsStopping || !_mounted[owner]) return;
 
             var index = ResolveHost(owner, hostId);
             if (index < 0) return;

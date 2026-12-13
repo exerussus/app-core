@@ -48,7 +48,7 @@ namespace Exerussus.AppCore.Localization
     /// <see cref="Track"/>, изменение — <see cref="Invalidate"/>. Хэндл можно хранить: после отвязки элемента он
     /// устаревает и молча ничего не делает.
     /// </summary>
-    public readonly struct LocBinding
+    public readonly struct LocBinding : IEquatable<LocBinding>
     {
         private readonly LocBinder _owner;
         private readonly int _index;
@@ -89,6 +89,21 @@ namespace Exerussus.AppCore.Localization
         /// за кадр, сколько бы значений ни поменялось. Скрытый (приостановленный) биндер копит.
         /// </summary>
         public void Invalidate() => _owner?.InvalidateEntry(_index, _version);
+
+        /// <summary>Та же запись того же биндера: хэндл годится ключом словаря и для <c>List.Remove</c> без упаковки.</summary>
+        public bool Equals(LocBinding other) =>
+            ReferenceEquals(_owner, other._owner) && _index == other._index && _version == other._version;
+
+        public override bool Equals(object obj) => obj is LocBinding other && Equals(other);
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                var hash = _owner != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_owner) : 0;
+                return (hash * 397 ^ _index) * 397 ^ _version;
+            }
+        }
     }
 
     /// <summary>
@@ -156,7 +171,9 @@ namespace Exerussus.AppCore.Localization
             public string Written;
             public Extra Extra;
             public int Version;
-            public int SeenFrame;         // последний кадр, когда элемент видели на панели (или кадр привязки)
+            // Кадр, с которого элемент видели снятым с панели (уход с панели или первая уборка, заставшая его
+            // снятым); −1 — на панели или ещё не видели снятым. У свободной записи — следующая свободная.
+            public int OffFrame;
             public byte Flags;
         }
 
@@ -165,7 +182,7 @@ namespace Exerussus.AppCore.Localization
         private Entry[] _entries = NoEntries;
         private int _top;                       // записи [0, _top) — живые и свободные
         private int _live;
-        private int _freeHead = -1;             // свободные связаны через SeenFrame
+        private int _freeHead = -1;             // свободные связаны через OffFrame
         private int _pruneAt = 64;
         private Dictionary<TextElement, int> _index;
 
@@ -190,9 +207,11 @@ namespace Exerussus.AppCore.Localization
         private bool _disposed;
         private bool _suspended;
 
-        // Общие обработчики на все биндеры: делегат не создаётся на каждый текст, биндер приходит аргументом.
-        private static readonly EventCallback<DetachFromPanelEvent, LocBinder> DetachHandler = (e, b) => b.OnDetach(e.target as TextElement);
-        private static readonly EventCallback<AttachToPanelEvent, LocBinder> AttachHandler = (e, b) => b.OnAttach(e.target as TextElement);
+        // Обработчики на биндер, а не общие: регистрация того же делегата на элементе заменяет прежнюю, и два
+        // биндера на одном элементе перехватывали бы события друг друга. Создаются при первой подписке.
+        private EventCallback<DetachFromPanelEvent> _onDetach;
+        private EventCallback<AttachToPanelEvent> _onAttach;
+        private EventCallback<DetachFromPanelEvent> _onHostDetach;
 
         /// <summary>Пустышка для выключенной локализации и вью без дерева: ставит текст как есть.</summary>
         public static LocBinder Passthrough { get; } = new(null, null, false);
@@ -205,6 +224,9 @@ namespace Exerussus.AppCore.Localization
 
         /// <summary>Сколько элементов на руках — в отладке течь видно отсюда.</summary>
         public int BoundCount => _live;
+
+        // Записей в массиве, живых и свободных: тесты видят, что освобождённое место переиспользуется.
+        internal int SlotCount => _top;
 
         /// <summary>Приостановлен: изменения данных копятся, текст не пересобирается.</summary>
         public bool Suspended => _suspended;
@@ -560,9 +582,7 @@ namespace Exerussus.AppCore.Localization
 
             _subscribed = false;
 
-            _flush?.Pause();
-            _flush = null;
-            _flushHost = null;
+            SetFlushHost(null);
 
             Clear();
             _languageChanged.Clear();
@@ -585,7 +605,7 @@ namespace Exerussus.AppCore.Localization
             if (_freeHead >= 0)
             {
                 i = _freeHead;
-                _freeHead = _entries[i].SeenFrame;
+                _freeHead = _entries[i].OffFrame;
             }
             else
             {
@@ -615,7 +635,7 @@ namespace Exerussus.AppCore.Localization
             e.Element = element;
             e.Template = template;
             e.Key = Loc.IsKey(template) ? Loc.KeyOfTemplate(template) : null;
-            e.SeenFrame = Time.frameCount;
+            e.OffFrame = -1;
 
             if (_index != null) _index.Add(element, i);
             else if (_live > LinearLimit)
@@ -627,9 +647,6 @@ namespace Exerussus.AppCore.Localization
 
             Configure(i, decorate, args, named, plural, count);
             Refresh(i);
-
-            // Подписанный на данные текст, привязанный вне панели: подписки ждут прицепления.
-            if ((_entries[i].Flags & FlagWatching) != 0 && element.panel == null) Sleep(i);
         }
 
         internal void ReleaseElement(TextElement element)
@@ -640,14 +657,17 @@ namespace Exerussus.AppCore.Localization
 
         private void Release(int i)
         {
+            var version = _entries[i].Version;
             Unhook(i);
+
+            // Подписка процессора могла сама освободить запись (Dispose → Release): второй раз не освобождаем.
+            if (_entries[i].Version != version || _entries[i].Element == null) return;
 
             ref var e = ref _entries[i];
             _index?.Remove(e.Element);
-            var version = e.Version + 1;
             e = default;
-            e.Version = version;
-            e.SeenFrame = _freeHead;
+            e.Version = version + 1;
+            e.OffFrame = _freeHead;
             _freeHead = i;
             _live--;
         }
@@ -658,13 +678,27 @@ namespace Exerussus.AppCore.Localization
             ref var e = ref _entries[i];
             if ((e.Flags & FlagWatching) != 0)
             {
-                e.Element.UnregisterCallback(DetachHandler);
-                e.Element.UnregisterCallback(AttachHandler);
+                e.Element.UnregisterCallback(_onDetach);
+                e.Element.UnregisterCallback(_onAttach);
                 e.Flags &= unchecked((byte)~FlagWatching);
             }
 
+            // Снятие подписок — код процессора: массив записей мог вырасти, ссылка на запись берётся заново.
             DisposeTracked(i);
-            if (e.Extra != null) e.Extra.State = null;
+            var x = _entries[i].Extra;
+            if (x != null) x.State = null;
+        }
+
+        // Запись слушает прицепление: подписки процессора снимаются на время, пока элемент снят с панели, а сборка,
+        // пропущенная вне панели, догоняется при возвращении.
+        private void Watch(int i)
+        {
+            ref var e = ref _entries[i];
+            if ((e.Flags & FlagWatching) != 0) return;
+
+            e.Flags |= FlagWatching;
+            e.Element.RegisterCallback(_onDetach ??= evt => OnDetach(evt.target as TextElement));
+            e.Element.RegisterCallback(_onAttach ??= evt => OnAttach(evt.target as TextElement));
         }
 
         internal bool IsLive(int i, int version) =>
@@ -684,17 +718,11 @@ namespace Exerussus.AppCore.Localization
                 return;
             }
 
-            ref var e = ref _entries[i];
-            var x = e.Extra ??= new Extra();
+            var x = _entries[i].Extra ??= new Extra();
             (x.Tracked ??= new List<IDisposable>(2)).Add(subscription);
 
             // Подписки на данные нужно снимать, пока элемент снят с панели: только такие тексты слушают прицепление.
-            if ((e.Flags & FlagWatching) == 0)
-            {
-                e.Flags |= FlagWatching;
-                e.Element.RegisterCallback(DetachHandler, this);
-                e.Element.RegisterCallback(AttachHandler, this);
-            }
+            Watch(i);
         }
 
         internal void InvalidateEntry(int i, int version)
@@ -702,10 +730,23 @@ namespace Exerussus.AppCore.Localization
             if (!IsLive(i, version)) return;
 
             ref var e = ref _entries[i];
-            if ((e.Flags & (FlagSleeping | FlagDirty)) != 0) return;
+            if ((e.Flags & FlagSleeping) != 0) return;
 
-            e.Flags |= FlagDirty;
-            _dirty.Add(Pack(i, version));
+            if (e.Element.panel == null)
+            {
+                // Снятый с панели текст ждёт прицепления (процессор мог и не звать Track): там соберётся полностью.
+                Watch(i);
+                Sleep(i);
+                return;
+            }
+
+            if ((e.Flags & FlagDirty) == 0)
+            {
+                e.Flags |= FlagDirty;
+                _dirty.Add(Pack(i, version));
+            }
+
+            // И у уже грязной записи: задача могла пропасть вместе с хостом — ScheduleFlush поставит новую.
             if (!_suspended) ScheduleFlush(e.Element);
         }
 
@@ -853,6 +894,12 @@ namespace Exerussus.AppCore.Localization
             }
 
             Write(i, source);
+            if (!IsLive(i, version)) return;
+
+            // Подписанный на данные текст вне панели: подписки ждут прицепления (и после Refresh по Set или BindTree).
+            ref var entry = ref _entries[i];
+            if (entry.Element.panel != null) entry.OffFrame = -1;
+            else if ((entry.Flags & FlagWatching) != 0) Sleep(i);
         }
 
         /// <summary>Частичная сборка: только склейка из готового разбора. Перевод не перечитывается.</summary>
@@ -897,6 +944,9 @@ namespace Exerussus.AppCore.Localization
                         Debug.LogException(e, Context);
                         x.DecorateOut = text;
                     }
+
+                    // Оформление — код игры: могло отвязать или перепривязать элемент.
+                    if (!IsLive(i, version)) return;
                 }
 
                 text = x.DecorateOut;
@@ -946,15 +996,19 @@ namespace Exerussus.AppCore.Localization
             if (e.Element == null) return;
 
             e.Flags |= FlagSleeping;
-            e.SeenFrame = Time.frameCount;
+            e.OffFrame = Time.frameCount;
             DisposeTracked(i);
         }
 
         private void DisposeTracked(int i)
         {
-            var tracked = _entries[i].Extra?.Tracked;
+            var x = _entries[i].Extra;
+            var tracked = x?.Tracked;
             if (tracked == null || tracked.Count == 0) return;
 
+            // Список забирается до вызовов: Dispose подписки может снова зайти сюда (освободить запись) — тогда
+            // повторный вход ничего не делает, а каждая подписка снимается один раз.
+            x.Tracked = null;
             for (var k = 0; k < tracked.Count; k++)
             {
                 try { tracked[k].Dispose(); }
@@ -962,6 +1016,7 @@ namespace Exerussus.AppCore.Localization
             }
 
             tracked.Clear();
+            x.Tracked ??= tracked;
         }
 
         // ---------- внутреннее ----------
@@ -986,20 +1041,66 @@ namespace Exerussus.AppCore.Localization
             }
 
             var host = candidate != null && candidate.panel != null ? candidate : FindLiveHost();
-            if (host == null) return;   // всё оторвано — соберутся при пробуждении
+            SetFlushHost(host);         // нет хоста — всё оторвано: соберутся при прицеплении
+        }
 
+        /// <summary>Задача пересборки на новом хосте (или ни на каком). Уход хоста с панели слушаем сами.</summary>
+        private void SetFlushHost(VisualElement host)
+        {
             _flush?.Pause();
+            _flush = null;
+            if (_flushHost != null) _flushHost.UnregisterCallback(_onHostDetach);
             _flushHost = host;
+            if (host == null) return;
+
+            host.RegisterCallback(_onHostDetach ??= OnFlushHostDetach);
             _flush = host.schedule.Execute(Flush);
+        }
+
+        /// <summary>
+        /// Хост задачи уходит с панели — задача пропадёт с ним. Тексты из уходящего поддерева засыпают до
+        /// прицепления, остальным ставится новая задача на живом элементе.
+        /// </summary>
+        private void OnFlushHostDetach(DetachFromPanelEvent evt)
+        {
+            var host = _flushHost;
+            if (host == null || !ReferenceEquals(evt.target, host)) return;
+
+            SetFlushHost(null);
+            if (_disposed || _dirty.Count == 0) return;
+
+            for (var k = 0; k < _dirty.Count; k++)
+            {
+                var packed = _dirty[k];
+                var i = (int)(packed & 0xFFFFFFFF);
+                if (!IsLive(i, (int)(packed >> 32)) || (_entries[i].Flags & FlagSleeping) != 0) continue;
+
+                var element = _entries[i].Element;
+                if (element.panel != null && !IsWithin(element, host)) continue;
+                Watch(i);
+                Sleep(i);
+            }
+
+            if (!_suspended) ScheduleFlush(null);
+        }
+
+        private static bool IsWithin(VisualElement element, VisualElement ancestor)
+        {
+            for (var e = element; e != null; e = e.hierarchy.parent)
+                if (ReferenceEquals(e, ancestor)) return true;
+            return false;
         }
 
         private VisualElement FindLiveHost()
         {
             for (var k = 0; k < _dirty.Count; k++)
             {
-                var i = (int)(_dirty[k] & 0xFFFFFFFF);
-                var element = i < _top ? _entries[i].Element : null;
-                if (element != null && element.panel != null) return element;
+                var packed = _dirty[k];
+                var i = (int)(packed & 0xFFFFFFFF);
+                if (!IsLive(i, (int)(packed >> 32)) || (_entries[i].Flags & FlagSleeping) != 0) continue;
+
+                var element = _entries[i].Element;
+                if (element.panel != null) return element;
             }
 
             return null;
@@ -1022,11 +1123,23 @@ namespace Exerussus.AppCore.Localization
             }
 
             _flushing.Clear();
+
+            // Поставленные в очередь во время сборки: текущая задача ещё активна и после колбэка снимется, поэтому
+            // повторный запуск — новой задачей.
+            if (_dirty.Count > 0 && !_disposed && !_suspended)
+            {
+                var host = _flushHost != null && _flushHost.panel != null ? _flushHost : FindLiveHost();
+                _flush = null;
+                if (_flushHost != null) _flushHost.UnregisterCallback(_onHostDetach);
+                _flushHost = null;
+                SetFlushHost(host);
+            }
         }
 
         /// <summary>
         /// Уборка: записи элементов, снятых с панели и не возвращённых дольше <see cref="SleepPruneFrames"/>
-        /// кадров. Видимые на панели отмечаются как увиденные.
+        /// кадров. Срок идёт с ухода с панели, а у текстов, которые прицепление не слушают, — с первой уборки,
+        /// заставшей их снятыми: элемент, вынутый на миг (пул шаблонов, вкладки), не отпускается.
         /// </summary>
         private void Prune()
         {
@@ -1038,13 +1151,9 @@ namespace Exerussus.AppCore.Localization
                 ref var e = ref _entries[i];
                 if (e.Element == null) continue;
 
-                if (e.Element.panel != null)
-                {
-                    e.SeenFrame = frame;
-                    continue;
-                }
-
-                if (frame - e.SeenFrame > SleepPruneFrames) Release(i);
+                if (e.Element.panel != null) e.OffFrame = -1;
+                else if (e.OffFrame < 0) e.OffFrame = frame;
+                else if (frame - e.OffFrame > SleepPruneFrames) Release(i);
             }
         }
 

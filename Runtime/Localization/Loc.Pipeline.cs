@@ -63,6 +63,9 @@ namespace Exerussus.AppCore.Localization
         /// </summary>
         public static event Action<IReadOnlyCollection<string>> KeysRefreshed;
 
+        /// <summary>Подписчиков <see cref="KeysRefreshed"/> — для проверки утечек после перезапуска.</summary>
+        internal static int KeysRefreshedListenerCount => KeysRefreshed?.GetInvocationList().Length ?? 0;
+
         // Тот же слот по индексу ключа: Get(LocKey) — без словаря и без хэша строки.
         private static Slot[] _slotsById = new Slot[256];
 
@@ -725,7 +728,9 @@ namespace Exerussus.AppCore.Localization
             var reg = FindPass(id);
             if (reg == null || reg.Index.Count == 0) return;
 
-            var keys = new HashSet<string>(StringComparer.Ordinal);
+            // Набор ключей переиспользуется; слушатель, который сам зовёт RefreshPass, получит новый.
+            var keys = _refreshBusy ? new HashSet<string>(StringComparer.Ordinal) : RefreshKeys;
+            keys.Clear();
             if (dependency == null)
             {
                 foreach (var set in reg.Index.Values) keys.UnionWith(set);
@@ -738,32 +743,42 @@ namespace Exerussus.AppCore.Localization
 
             if (keys.Count == 0) return;
 
-            // Pattern — результат лежит в кэше перевода: выбрасываем, пересоберётся при показе.
+            // Pattern — результат лежит в кэше перевода: выбрасываем, пересоберётся при показе. Кэш по ссылке на
+            // строку ключом не найти — он чистится целиком, один раз на проход.
             if (reg.Stage == LocPassStage.Pattern)
+            {
                 foreach (var key in keys) ForgetKey(key);
+                Array.Clear(RefKeys, 0, RefKeys.Length);
+                Array.Clear(RefSlots, 0, RefSlots.Length);
+            }
 
             var handler = KeysRefreshed;
             if (handler == null) return;
 
-            foreach (var listener in handler.GetInvocationList())
+            var owner = !_refreshBusy;
+            _refreshBusy = true;
+            try
             {
-                try { ((Action<IReadOnlyCollection<string>>)listener)(keys); }
-                catch (Exception e) { Debug.LogException(e); }
+                foreach (var listener in handler.GetInvocationList())
+                {
+                    try { ((Action<IReadOnlyCollection<string>>)listener)(keys); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
+            }
+            finally
+            {
+                if (owner) _refreshBusy = false;
             }
         }
+
+        private static readonly HashSet<string> RefreshKeys = new(StringComparer.Ordinal);
+        private static bool _refreshBusy;
 
         private static void ForgetKey(string key)
         {
             if (KeyIds.TryGetValue(key, out var id) && id < _slotsById.Length) _slotsById[id] = null;
             ByKey.Remove(key);
             ByPrefixed.Remove(Prefix + key);
-            for (var i = 0; i < RefSlots.Length; i++)
-            {
-                if (RefSlots[i] == null || !string.Equals(RefSlots[i].Key, key, StringComparison.Ordinal)) continue;
-                RefSlots[i] = null;
-                RefKeys[i] = null;
-            }
-
             PluralByKey.Remove(key);
             PluralByPrefixed.Remove(Prefix + key);
         }

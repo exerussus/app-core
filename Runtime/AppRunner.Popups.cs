@@ -70,6 +70,8 @@ namespace Exerussus.AppCore
         /// <summary>Открывает попап поверх стека; новый попап получает фокус.</summary>
         public void OpenPopup(PopupId popup)
         {
+            // Перезапуск или разборка: вью и стек уже не живут — запрос молча отбрасывается.
+            if (IsStopping) return;
             var slot = SlotOf(popup);
             if (slot < 0)
             {
@@ -83,7 +85,7 @@ namespace Exerussus.AppCore
         /// <summary>Закрывает верхний попап; фокус возвращается предыдущему.</summary>
         public void CloseActivePopup()
         {
-            if (_popupCount == 0) return;
+            if (IsStopping || _popupCount == 0) return;
             CloseActivePopupInternal().Forget(LogFault);
         }
 

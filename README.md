@@ -29,7 +29,7 @@ With the Nexus **App** plugin deployed and **CLI** enabled, you can create the r
 
 ```sh
 nexus app.runner.create --save
-nexus app.create page main_menu --default --save
+nexus app.create page main_menu --default
 nexus app.validate
 ```
 
@@ -45,7 +45,7 @@ After registering a `settings` page, add the button below to another page. AppCo
 
 - **Application lifecycle.** Startup hooks, service initialization, standard loading, error, and critical screens, and `Runner.Restart` that takes the application back to the very beginning.
 - **Views and navigation.** Pages, stack-based popups, and fragments mounted into hosts, described as rows of one registry. Controllers are plain classes created by a generated factory. Any element with a navigation class acts on click. `FullLayer`, `SafeLayer`, and `Bleed` control where content sits relative to the screen safe area.
-- **UI kit.** Toasts, a confirm dialog, tooltips, floating text, holds, drag, and tabs on LitMotion, allocation-free after warm-up.
+- **UI kit.** Toasts, a confirm dialog, tooltips, floating text, holds, drag, and tabs on LitMotion, allocation-free after warm-up. The kit and `nexus ui.scaffold` compile only when the optional [LitMotion](https://github.com/annulusgames/LitMotion) package is installed.
 - **Editor tools.** View scaffolding, generated typed UXML bindings, project validation, the Nexus CLI, and build metadata through `BuildInfo`.
 - **Application modules.** Localization with packages and layers, sound catalogs, the AppDeck console, and analytics with a project-supplied transport adapter.
 
@@ -54,4 +54,4 @@ After registering a `settings` page, add the button below to another page. AppCo
 - [AppCore reference](./Documentation~/reference.en.md) covers the runtime, navigation, screens, restart, localization, AppDeck, and analytics.
 - [Migrating from 6.x](./Documentation~/migration-7.0.en.md) lists the API changes and the migration steps for 7.0.
 - [Changelog](./Documentation~/changelog.en.md) lists package changes by release.
-- [Editor tests](./Documentation~/reference.en.md#editor-tests) explains how to run the package's Edit Mode tests in Unity.
+- [Editor tests](./Documentation~/reference.en.md#editor-tests) explains how to run the package's Edit Mode and Play Mode tests in Unity.

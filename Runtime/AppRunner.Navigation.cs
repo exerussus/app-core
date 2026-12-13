@@ -87,6 +87,8 @@ namespace Exerussus.AppCore
         /// </summary>
         public void Back(bool fallbackToPrevPage = true)
         {
+            // Перезапуск или разборка: вью и стек уже не живут — запрос молча отбрасывается.
+            if (IsStopping) return;
             if (IsActiveAnyPopup())
             {
                 CloseActivePopup();
@@ -117,6 +119,7 @@ namespace Exerussus.AppCore
         /// <param name="ignoreIfBusy"><c>true</c> — при идущей навигации запрос отбрасывается, иначе откладывается.</param>
         public void SwitchToPrevPage(bool withScreen = false, bool ignoreIfBusy = true)
         {
+            if (IsStopping) return;
             if (!IsAppReady)
             {
                 Debug.LogWarning("SwitchToPrevPage до готовности App проигнорирован.");
@@ -153,6 +156,7 @@ namespace Exerussus.AppCore
         /// <param name="ignoreIfBusy"><c>true</c> — при идущей навигации запрос отбрасывается, иначе откладывается и проигрывается каскадом.</param>
         public void SwitchToPage(PageId page, bool withScreen = false, bool ignoreIfBusy = true)
         {
+            if (IsStopping) return;
             // Навигация по страницам — только после Ready: до этого страницами распоряжается бут-машина.
             if (!IsAppReady)
             {
@@ -194,7 +198,7 @@ namespace Exerussus.AppCore
             _hasPendingPage = true;
 
             // Новый запрос со скрином, а экран ещё не поднят — поднимаем немедленно.
-            if (withScreen && !IsScreenVisible)
+            if (withScreen && !IsScreenCovering)
                 ShowScreen().Forget(LogFault);
         }
 
@@ -286,7 +290,7 @@ namespace Exerussus.AppCore
 
                         // Экран поднимаем, только если он ещё не виден. Сколько он держится, решает сам экран
                         // (минимум показа из реестра), а не фиксированная пауза перехода.
-                        if (_loading != null && useScreen && !IsScreenVisible)
+                        if (_loading != null && useScreen && !IsScreenCovering)
                             await ShowScreen();
 
                         if (leavingController != null)

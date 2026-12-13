@@ -29,6 +29,7 @@ namespace Exerussus.AppCore
     /// </para>
     /// </remarks>
     [RequireComponent(typeof(PanelRenderer))]
+    [DefaultExecutionOrder(-10000)]   // просыпается раньше объектов сцены: счёт подписок для проверки утечек — до них
     public partial class AppRunner : MonoBehaviour
     {
         [Tooltip("Реестр вью. Проставляется автоматически из Assets/App/Settings/NavigationSettings.asset — руками не назначается.")]
@@ -209,7 +210,7 @@ namespace Exerussus.AppCore
         /// <summary>Корень панели готов. Строим ровно один раз — повторные вызовы (LiveReload) отсекаются.</summary>
         private void OnUIReload(PanelRenderer renderer, VisualElement root, int version)
         {
-            if (_uiBuilt || _isDestroyed || root == null) return;
+            if (_uiBuilt || IsStopping || _tornDown || root == null) return;
             _uiBuilt = true;
 
             SetupUiLayers(root);
@@ -286,9 +287,18 @@ namespace Exerussus.AppCore
 
             ReleaseFramePanelSettings();
 
+            // Перезапуск, не дошедший до загрузки сцены, не переходит в следующий бут.
+            if (_isRestarting && !_bootSceneRequested) AppRestartState.Abandon();
+
+            // Запрос с другого потока, которому некому достаться: раннер уходит не перезапуском.
+            if (!_isRestarting && _restartQueued)
+                Debug.LogWarning("[AppCore] Раннер уничтожен с неисполненным запросом перезапуска с другого потока.");
+
             // Перезапуск уже разобрал всё заранее — второй раз не разбираем.
             Teardown();
 
+            // Токен сессии отменяется явно: порядок destroyCancellationToken относительно OnDestroy не гарантирован.
+            CancelSafely(_sessionCts);
             _sessionCts?.Dispose();
             _sessionCts = null;
         }

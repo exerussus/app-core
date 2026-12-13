@@ -226,9 +226,14 @@ namespace Exerussus.Nexus.Pages.App
         }
 
         [NexusCommand("app.screen.set", "Скрин в реестре: вёрстка, контроллер, тайминги загрузки, выключение (--clear — по умолчанию)",
-            Usage = "app.screen.set loading|error|critical [--uxml <путь>|\"\"] [--controller <тип>|none] [--fade <с>] [--delay <с>] [--min <с>] [--off|--on] | --clear")]
+            Usage = "app.screen.set loading|error|critical [--uxml <путь>|\"\"] [--controller <тип>|none] [--fade <с>] [--delay <с>] [--min <с>] [--off|--on] | --clear\n" +
+                    "  none не отключает контроллер по канону (App<Вид>ScreenController в папке скрина): он подключается сам, пока файл есть")]
         private static int ScreenSet(NexusCommandContext ctx)
         {
+            // Контроллер — это перегенерация фабрики и компиляция: в Play нельзя.
+            if (EditorApplication.isPlaying && (ctx.Has("controller") || ctx.Flag("clear")))
+                throw new NexusCommandException("Идёт Play — контроллер скрина меняется вне Play: play.stop", NexusCommandContext.Exit.Failed);
+
             var kind = ScreenKindOf(ctx.Arg(0));
             var fade = Seconds(ctx, "fade");
             var delay = Seconds(ctx, "delay");
@@ -647,7 +652,7 @@ namespace Exerussus.Nexus.Pages.App
         {
             foreach (var line in report.Lines) ctx.Print(line);
             foreach (var warning in report.Warnings) ctx.Warn(warning);
-            if (report.SceneDirty) ctx.Print("сцена изменена и не сохранена — nexus save (или --save)");
+            if (report.SceneDirty) ctx.Print("сцена изменена и не сохранена — nexus save");
 
             // код поменялся — клиент дождётся компиляции и перезагрузки и получит их итог
             if (report.NeedsCompile)

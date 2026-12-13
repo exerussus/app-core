@@ -28,6 +28,8 @@ namespace Exerussus.AppCore
         {
             for (var guard = 0; guard < MaxTransitionsPerTick; guard++)
             {
+                // Перезапуск или уничтожение посреди синхронного шага: дальше бут не идёт, даже в этом же тике.
+                if (IsStopping) return;
                 if (_bootState == BootState.NotStarted || _bootState == BootState.Ready
                                                        || _bootState == BootState.Failed || _bootState == BootState.Halted) return;
                 if (!_bootStepCompleted) return;
@@ -157,6 +159,8 @@ namespace Exerussus.AppCore
             {
                 foreach (var service in _services)
                 {
+                    // Перезапуск между сервисами: следующий уже не инициализируется.
+                    token.ThrowIfCancellationRequested();
                     try { await service.Initialize(token); }
                     catch (OperationCanceledException) { throw; }
                     catch (BootHaltException) { throw; }
@@ -165,6 +169,7 @@ namespace Exerussus.AppCore
 
                 foreach (var service in _services)
                 {
+                    token.ThrowIfCancellationRequested();
                     try { await service.PostInitialize(token); }
                     catch (OperationCanceledException) { throw; }
                     catch (BootHaltException) { throw; }
@@ -381,6 +386,9 @@ namespace Exerussus.AppCore
 
             try { OnBootFailed?.Invoke(reason); }
             catch (Exception e) { Debug.LogException(e); }
+
+            // Бут после перезапуска упал — что пережило разборку, всё равно в лог.
+            ReportRestartLeaks();
         }
 
         /// <summary>Терминальное состояние штатной остановки. Аварийный оверлей ядра не показывается.</summary>
@@ -388,6 +396,7 @@ namespace Exerussus.AppCore
         {
             Debug.Log($"[BOOT] Загрузка остановлена штатно: {_bootHaltReason}");
             _readySource.TrySetCanceled();
+            ReportRestartLeaks();
         }
 
         /// <summary>

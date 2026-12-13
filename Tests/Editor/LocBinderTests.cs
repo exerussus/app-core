@@ -110,10 +110,12 @@ TEST_PIECES
             binder.Release(labels[10]);
             Assert.AreEqual(39, binder.BoundCount);
 
-            // Освобождённое место переиспользуется.
+            // Освобождённое место переиспользуется: массив не растёт.
+            var slots = binder.SlotCount;
             var extra = new Label();
             binder.Set(extra, "^TEST_HELLO");
             Assert.AreEqual(40, binder.BoundCount);
+            Assert.AreEqual(slots, binder.SlotCount, "новая запись встала на освобождённое место");
 
             Loc.UseLanguageForTests("en");
             Assert.AreEqual("35 pcs", labels[35].text);
@@ -170,11 +172,54 @@ TEST_PIECES
             binder.Dispose();
         }
 
+        [Test]
+        public void Release_from_subscription_dispose_is_safe()
+        {
+            var processor = new TrackingProcessor();
+            var binder = new LocBinder(null, processor);
+            var label = new Label();
+
+            // Подписка при снятии сама отвязывает элемент: элемент вне панели, запись засыпает прямо в Set, и Dispose
+            // подписки заходит в биндер посреди сборки.
+            processor.OnDispose = () => binder.Release(label);
+            Assert.DoesNotThrow(() => binder.Set(label, "Счёт: $"));
+            Assert.AreEqual(0, binder.BoundCount);
+            binder.Release(label);
+            Assert.AreEqual(0, binder.BoundCount, "повторное освобождение ничего не меняет");
+
+            processor.OnDispose = null;
+            var other = new Label();
+            binder.Set(other, "^TEST_HELLO");
+            Assert.AreEqual(1, binder.BoundCount, "свободный список цел после повторного входа");
+            Assert.AreEqual("Привет", other.text);
+            binder.Dispose();
+        }
+
+        [Test]
+        public void Handles_compare_by_entry()
+        {
+            var processor = new TrackingProcessor();
+            var binder = new LocBinder(null, processor);
+            var label = new Label();
+
+            binder.Set(label, "Счёт: $");
+            var first = processor.Last;
+            var list = new List<LocBinding> { first };
+            Assert.IsTrue(list.Contains(processor.Last));
+            Assert.IsTrue(list.Remove(first));
+
+            binder.Release(label);
+            binder.Set(label, "Счёт: $");
+            Assert.IsFalse(first.Equals(processor.Last), "новая запись на том же месте — другой хэндл");
+            binder.Dispose();
+        }
+
         private sealed class TrackingProcessor : ILocTextProcessor
         {
             public LocBinding Last;
             public int Tracked;
             public int Disposed;
+            public Action OnDispose;
 
             public bool Wants(string template) => template != null && template.Contains("$");
 
@@ -202,6 +247,7 @@ TEST_PIECES
                 if (_disposed) return;
                 _disposed = true;
                 _owner.Disposed++;
+                _owner.OnDispose?.Invoke();
             }
         }
     }

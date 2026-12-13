@@ -538,6 +538,11 @@ namespace Exerussus.AppCore.Editor
                 {
                     row.ControllerType = string.Empty;
                     report.Add("✓ контроллер: нет (поведение по умолчанию)");
+
+                    // Канон главнее пустой строки: файл по канону вернёт контроллер при этой же сверке.
+                    var canonicalPath = AppCorePaths.ScreenControllerPath(kind);
+                    if (File.Exists(canonicalPath))
+                        report.Warn($"{canonicalPath} есть — контроллер по канону подключится снова; чтобы остаться без контроллера, удалите файл");
                 }
                 else
                 {
@@ -576,8 +581,10 @@ namespace Exerussus.AppCore.Editor
             AppRegistry.SetScreen(kind, row);
 
             // Снятая вёрстка или включённый скрин — снова стандартная или своя по канону.
-            foreach (var line in AppScreens.Sync(s, out _)) report.Add(line);
-            if (controllerType != null) report.NeedsCompile = ViewCodeGenerator.WriteControllerFactory(AppRegistry.Require(), out _);
+            var synced = AppScreens.Sync(s, out var controllersChanged);
+            foreach (var line in synced) report.Add(line);
+            if (controllerType != null || controllersChanged)
+                report.NeedsCompile = ViewCodeGenerator.WriteControllerFactory(AppRegistry.Require(), out _);
             return report;
         }
 

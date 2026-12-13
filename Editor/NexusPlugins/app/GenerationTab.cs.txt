@@ -192,7 +192,6 @@ namespace Exerussus.Nexus.Pages.App
             new() { Label = "App Settings (PanelSettings)", Path = AppCorePaths.PanelSettingsPath, Create = CreatePanelSettings },
             new() { Label = "Шаблон страницы/попапа", Path = AppCorePaths.DefaultViewTemplatePath, Create = () => WriteIfMissing(AppCorePaths.DefaultViewTemplatePath, ViewScaffold.DefaultViewUxml()) },
             new() { Label = "Шаблон фрагмента", Path = AppCorePaths.DefaultFragmentTemplatePath, Create = () => WriteIfMissing(AppCorePaths.DefaultFragmentTemplatePath, ViewScaffold.DefaultFragmentUxml()) },
-            new() { Label = "LoadingScreen.uxml", Path = AppCorePaths.LoadingScreenPath, Create = () => WriteIfMissing(AppCorePaths.LoadingScreenPath, ViewScaffold.DefaultViewUxml()) },
             new() { Label = "NavigationSettings", Path = AppCorePaths.NavigationSettingsPath, Create = () => AppCoreAssets.EnsureNavigationSettings() != null },
             new() { Label = "BuildInfo", Path = AppCorePaths.BuildInfoPath, Create = () => AppCoreAssets.EnsureBuildInfo() != null },
             new() { Label = "TextSettings", Path = AppCorePaths.TextSettingsPath, Create = () => AppCoreAssets.EnsureTextSettings() != null },

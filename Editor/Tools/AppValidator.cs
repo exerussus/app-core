@@ -54,9 +54,37 @@ namespace Exerussus.AppCore.Editor
             return issues;
         }
 
+        /// <summary>
+        /// Колонки действий реестра — производные от вёрстки. Устаревший счёт элементов раннер принимает на веру:
+        /// заниженный тихо выключает затемнение, поэтому расхождение — ошибка.
+        /// </summary>
+        private static void CheckActions(NavigationSettings s, ViewKind kind, int index, string id, string uxml,
+                                         HashSet<string> actionClasses, List<Issue> issues)
+        {
+            string actions;
+            int? elements;
+            switch (kind)
+            {
+                case ViewKind.Page: { var r = s.GetPage(index); actions = r.Actions; elements = r.ActionElements; break; }
+                case ViewKind.Popup: { var r = s.GetPopup(index); actions = r.Actions; elements = r.ActionElements; break; }
+                default: { var r = s.GetFragment(index); actions = r.Actions; elements = r.ActionElements; break; }
+            }
+
+            string found;
+            int count;
+            try { found = AppRegistry.ReadActionClasses(File.ReadAllText(uxml), actionClasses, out count); }
+            catch (Exception) { return; }
+            if (count < 0) return;
+
+            if (!string.Equals(found, actions ?? string.Empty, StringComparison.Ordinal) || elements != count)
+                issues.Add(new Issue { Message = $"{kind} «{id}»: классы действий в реестре не совпадают с вёрсткой (app.generate).", Context = s });
+        }
+
         private static void CheckRegistry(NavigationSettings s, List<Issue> issues)
         {
             if (s.Pages.Count == 0) issues.Add(new Issue { Message = "В реестре нет ни одной страницы.", Context = s });
+
+            var actionClasses = AppRegistry.ActionClassSet(s);
 
             foreach (var kind in new[] { ViewKind.Page, ViewKind.Popup, ViewKind.Fragment })
             {
@@ -76,7 +104,11 @@ namespace Exerussus.AppCore.Editor
 
                     var uxml = AppCorePaths.ViewUxmlPath(kind, id);
                     if (!File.Exists(uxml)) issues.Add(new Issue { Message = $"{kind} «{id}»: нет вёрстки {uxml} (app.uxml).", Context = s });
-                    else CheckNames($"{kind} «{id}»", uxml, issues);
+                    else
+                    {
+                        CheckNames($"{kind} «{id}»", uxml, issues);
+                        CheckActions(s, kind, i, id, uxml, actionClasses, issues);
+                    }
 
                     var tree = kind switch
                     {

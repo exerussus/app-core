@@ -65,8 +65,23 @@ namespace Exerussus.AppCore.Screens
         private Action _reboot;
         private Action _quit;
 
+        // Ошибка или крит, запрошенные до монтирования: показываются сразу после него.
+        private Action _pendingShow;
+
+        // Идёт OnShow или OnHide контроллера загрузки: новый переход сообщит ему, что его перебили.
+        private bool _controllerBusy;
+
         /// <summary>Логическое состояние: куда скрин идёт, а не что видно во время затухания.</summary>
         public bool IsVisible { get; private set; }
+
+        /// <summary>Смонтирован ли скрин (вёрстка в слое скринов).</summary>
+        public bool IsMounted => _mounted;
+
+        /// <summary>
+        /// Экран загрузки на деле закрывает экран: запрошен и показан, а не ждёт порога. Переход с экраном поднимает
+        /// его сам, если тот только ждёт.
+        /// </summary>
+        public bool IsCovering => IsVisible && _displayed;
 
         public ViewRoot View => _view;
 
@@ -151,6 +166,10 @@ namespace Exerussus.AppCore.Screens
 
             // После OnMount: тексты, которые контроллер достроил кодом, тоже переводятся.
             _text?.BindTree(root);
+
+            var pending = _pendingShow;
+            _pendingShow = null;
+            pending?.Invoke();
         }
 
         public void Release()
@@ -158,6 +177,7 @@ namespace Exerussus.AppCore.Screens
             if (_released) return;
             _released = true;
             _transition++;
+            _pendingShow = null;
 
             if (_mounted && _controller != null)
             {
@@ -181,20 +201,32 @@ namespace Exerussus.AppCore.Screens
 
         // ------------------------------------------------------------------ договор по именам
 
+        // Имена договора — только своего вида: «close» на крите не прячет его, «title» на ошибке не заполняется.
         private void BindNames(VisualElement root)
         {
-            var progress = root.Q(ScreenNames.Progress);
-            _ring = progress as UiRing;
-            _bar = progress as ProgressBar;
-            if (_ring != null) _ring.usageHints |= UsageHints.DynamicTransform;
-
-            _status = root.Q<Label>(ScreenNames.Status);
-            _title = root.Q<Label>(ScreenNames.Title);
-            _message = root.Q<Label>(ScreenNames.Message);
-            _details = root.Q<Label>(ScreenNames.Details);
-            _closeButton = root.Q<Button>(ScreenNames.Close);
-            _rebootButton = root.Q<Button>(ScreenNames.Reboot);
-            _quitButton = root.Q<Button>(ScreenNames.Quit);
+            switch (Kind)
+            {
+                case ScreenKind.Loading:
+                {
+                    var progress = root.Q(ScreenNames.Progress);
+                    _ring = progress as UiRing;
+                    _bar = progress as ProgressBar;
+                    if (_ring != null) _ring.usageHints |= UsageHints.DynamicTransform;
+                    _status = root.Q<Label>(ScreenNames.Status);
+                    break;
+                }
+                case ScreenKind.Error:
+                    _message = root.Q<Label>(ScreenNames.Message);
+                    _closeButton = root.Q<Button>(ScreenNames.Close);
+                    break;
+                case ScreenKind.Critical:
+                    _title = root.Q<Label>(ScreenNames.Title);
+                    _message = root.Q<Label>(ScreenNames.Message);
+                    _details = root.Q<Label>(ScreenNames.Details);
+                    _rebootButton = root.Q<Button>(ScreenNames.Reboot);
+                    _quitButton = root.Q<Button>(ScreenNames.Quit);
+                    break;
+            }
 
             // Пустые подписи — встроенными строками: стандартная вёрстка их не задаёт, своя может задать.
             Caption(_title, LocBuiltin.CriticalError);
@@ -227,6 +259,7 @@ namespace Exerussus.AppCore.Screens
             if (!_mounted) return;
 
             var transition = ++_transition;   // прерывает идущее затухание или ожидание
+            InterruptController();
 
             // Флаг поднимаем до анимации: параллельный запрос навигации должен увидеть экран видимым.
             var wasVisible = IsVisible;
@@ -256,7 +289,19 @@ namespace Exerussus.AppCore.Screens
 
             if (_controller is LoadingScreenController controller)
             {
-                await controller.OnShow(instant);
+                // Упавший OnShow не оставляет экран прозрачным: прозрачный корень ловил бы клики невидимкой.
+                _controllerBusy = true;
+                try { await controller.OnShow(instant); }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    if (!_released && transition == _transition) root.style.opacity = 1f;
+                }
+                finally
+                {
+                    if (transition == _transition) _controllerBusy = false;
+                }
+
                 return;
             }
 
@@ -264,11 +309,23 @@ namespace Exerussus.AppCore.Screens
             else await FadeTo(1f, transition);
         }
 
+        // Переход перебивает анимацию контроллера: он гасит свою (твин скрытия иначе довёл бы прозрачность до нуля).
+        private void InterruptController()
+        {
+            if (!_controllerBusy) return;
+            _controllerBusy = false;
+            if (_controller is not LoadingScreenController controller) return;
+
+            try { controller.OnInterrupted(); }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+
         public async UniTask HideLoading()
         {
             if (!_mounted) return;
 
             var transition = ++_transition;
+            InterruptController();
 
             // Логическое состояние меняется сразу: запрос показа во время затухания поднимет экран заново.
             IsVisible = false;
@@ -288,7 +345,17 @@ namespace Exerussus.AppCore.Screens
                 if (_released || transition != _transition) return;
             }
 
-            if (_controller is LoadingScreenController controller) await controller.OnHide();
+            if (_controller is LoadingScreenController controller)
+            {
+                // Упавший OnHide всё равно снимает экран: иначе корень остался бы на экране и забирал ввод.
+                _controllerBusy = true;
+                try { await controller.OnHide(); }
+                catch (Exception e) { Debug.LogException(e); }
+                finally
+                {
+                    if (transition == _transition) _controllerBusy = false;
+                }
+            }
             else await FadeTo(0f, transition);
 
             // Пока ждали, экран снова попросили показать — новый показ главнее.
@@ -367,16 +434,26 @@ namespace Exerussus.AppCore.Screens
 
         // ------------------------------------------------------------------ ошибка
 
-        public void ShowError(string message)
+        /// <param name="focus">Фокус на «Закрыть». Нет, если ошибку перекрывает крит: фокус ушёл бы на невидимую кнопку.</param>
+        public void ShowError(string message, bool focus = true)
         {
+            if (!_mounted)
+            {
+                _pendingShow = () => ShowError(message, focus);
+                return;
+            }
+
             Reveal();
             if (_message != null) Text.Set(_message, message);
 
             // Фокус — на «Закрыть», как у крита: клавиатура и геймпад закрывают ошибку сразу.
-            _closeButton?.schedule.Execute(_closeButton.Focus);
+            if (focus) _closeButton?.schedule.Execute(_closeButton.Focus);
 
             if (_controller is ErrorScreenController controller)
-                controller.OnShow(message, Dismiss).Forget(Debug.LogException);
+            {
+                try { controller.OnShow(message, Dismiss).Forget(Debug.LogException); }
+                catch (Exception e) { Debug.LogException(e); }
+            }
             else if (_message == null)
                 Debug.LogError($"[AppCore] Скрин ошибки: в вёрстке нет Label «{ScreenNames.Message}» и нет контроллера — сообщение не показано: {message}");
         }
@@ -385,7 +462,13 @@ namespace Exerussus.AppCore.Screens
         {
             if (!IsVisible) return;
 
-            if (_controller is ErrorScreenController controller) controller.OnHide().Forget(Debug.LogException);
+            // Упавший OnHide ошибку всё равно закрывает.
+            if (_controller is ErrorScreenController controller)
+            {
+                try { controller.OnHide().Forget(Debug.LogException); }
+                catch (Exception e) { Debug.LogException(e); }
+            }
+
             Conceal();
 
             try { Dismissed?.Invoke(); }
@@ -397,6 +480,12 @@ namespace Exerussus.AppCore.Screens
         /// <param name="details">Текст исключения: виден только в редакторе и dev-сборке.</param>
         public void ShowCritical(string message, string details, bool canReboot, Action reboot, Action quit)
         {
+            if (!_mounted)
+            {
+                _pendingShow = () => ShowCritical(message, details, canReboot, reboot, quit);
+                return;
+            }
+
             _reboot = reboot;
             _quit = quit;
 
@@ -417,16 +506,19 @@ namespace Exerussus.AppCore.Screens
             focus?.schedule.Execute(focus.Focus);
 
             if (_controller is CriticalScreenController controller)
-                controller.OnShow(message, canReboot, InvokeReboot, InvokeQuit).Forget(Debug.LogException);
+            {
+                try { controller.OnShow(message, canReboot, InvokeReboot, InvokeQuit).Forget(Debug.LogException); }
+                catch (Exception e) { Debug.LogException(e); }
+            }
             else if (_message == null)
                 Debug.LogError($"[AppCore] Критический скрин: в вёрстке нет Label «{ScreenNames.Message}» и нет контроллера — сообщение не показано: {message}");
         }
 
+        // Перезапуск — один раз (двойное нажатие), но «Выход» остаётся: свой перезапуск проекта мог не удаться.
         private void InvokeReboot()
         {
             var cb = _reboot;
             _reboot = null;
-            _quit = null;
             cb?.Invoke();
         }
 

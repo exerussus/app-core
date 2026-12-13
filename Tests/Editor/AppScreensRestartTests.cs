@@ -30,7 +30,12 @@ namespace Exerussus.AppCore.Tests
             return host;
         }
 
-        private static void Call(ScreenHost host, string method) => typeof(ScreenHost).GetMethod(method, Private).Invoke(host, null);
+        // Нажатие кнопки без панели: обработчики её clicked — то, что подписал хост по договору имён.
+        private static void Press(Button button)
+        {
+            var field = typeof(Clickable).GetField("clicked", Private);
+            (field?.GetValue(button.clickable) as Action)?.Invoke();
+        }
 
         // ------------------------------------------------------------------ скрины
 
@@ -38,86 +43,117 @@ namespace Exerussus.AppCore.Tests
         public void Fallback_loading_follows_name_contract()
         {
             var host = Mounted(ScreenKind.Loading, out var root);
-
-            Assert.AreEqual(DisplayStyle.None, root.style.display.value, "до показа скрыт");
-            Assert.IsInstanceOf<UiRing>(root.Q(ScreenNames.Progress));
-            Assert.AreEqual(DisplayStyle.None, root.Q<Label>(ScreenNames.Status).style.display.value, "статус без текста скрыт");
-            host.Release();
+            try
+            {
+                Assert.AreEqual(DisplayStyle.None, root.style.display.value, "до показа скрыт");
+                Assert.IsInstanceOf<UiRing>(root.Q(ScreenNames.Progress));
+                Assert.AreEqual(DisplayStyle.None, root.Q<Label>(ScreenNames.Status).style.display.value, "статус без текста скрыт");
+            }
+            finally { host.Release(); }
         }
 
         [Test]
         public void Loading_progress_and_spin()
         {
             var host = Mounted(ScreenKind.Loading, out var root);
-            var ring = root.Q<UiRing>(ScreenNames.Progress);
-            var status = root.Q<Label>(ScreenNames.Status);
+            try
+            {
+                var ring = root.Q<UiRing>(ScreenNames.Progress);
+                var status = root.Q<Label>(ScreenNames.Status);
 
-            host.ShowLoading(true).Forget();
-            Assert.IsTrue(host.IsVisible);
-            Assert.AreEqual(DisplayStyle.Flex, root.style.display.value);
-            Assert.AreEqual(0.25f, ring.value, 1e-4f, "новый показ — прогресс неизвестен, четверть дуги");
+                host.ShowLoading(true).Forget();
+                Assert.IsTrue(host.IsVisible);
+                Assert.AreEqual(DisplayStyle.Flex, root.style.display.value);
+                Assert.AreEqual(0.25f, ring.value, 1e-4f, "новый показ — прогресс неизвестен, четверть дуги");
 
-            host.Tick(0.25f);
-            Assert.AreEqual(90f, ring.style.rotate.value.angle.value, 1e-3f, "неизвестный прогресс крутится");
+                host.Tick(0.25f);
+                Assert.AreEqual(90f, ring.style.rotate.value.angle.value, 1e-3f, "неизвестный прогресс крутится");
 
-            host.SetProgress(0.6f, "Загрузка мира");
-            Assert.AreEqual(0.6f, ring.value, 1e-4f);
-            Assert.AreEqual(StyleKeyword.Null, ring.style.rotate.keyword, "известный прогресс не крутится");
-            Assert.AreEqual(DisplayStyle.Flex, status.style.display.value);
-            Assert.AreEqual("Загрузка мира", status.text);
+                host.SetProgress(0.6f, "Загрузка мира");
+                Assert.AreEqual(0.6f, ring.value, 1e-4f);
+                Assert.AreEqual(StyleKeyword.Null, ring.style.rotate.keyword, "известный прогресс не крутится");
+                Assert.AreEqual(DisplayStyle.Flex, status.style.display.value);
+                Assert.AreEqual("Загрузка мира", status.text);
 
-            host.Tick(1f);
-            Assert.AreEqual(StyleKeyword.Null, ring.style.rotate.keyword);
+                host.Tick(1f);
+                Assert.AreEqual(StyleKeyword.Null, ring.style.rotate.keyword);
 
-            host.HideLoading().Forget();
-            Assert.IsFalse(host.IsVisible);
-            Assert.AreEqual(DisplayStyle.None, root.style.display.value);
-            host.Release();
+                host.HideLoading().Forget();
+                Assert.IsFalse(host.IsVisible);
+                Assert.AreEqual(DisplayStyle.None, root.style.display.value);
+            }
+            finally { host.Release(); }
         }
 
         [Test]
         public void Error_shows_message_and_dismisses_once()
         {
             var host = Mounted(ScreenKind.Error, out var root);
-            var dismissed = 0;
-            host.Dismissed = () => dismissed++;
+            try
+            {
+                var dismissed = 0;
+                host.Dismissed = () => dismissed++;
 
-            host.ShowError("Покупка не прошла");
-            Assert.IsTrue(host.IsVisible);
-            Assert.AreEqual("Покупка не прошла", root.Q<Label>(ScreenNames.Message).text);
-            Assert.IsFalse(string.IsNullOrEmpty(root.Q<Button>(ScreenNames.Close).text), "подпись «Закрыть» встроенной строкой");
+                host.ShowError("Покупка не прошла");
+                Assert.IsTrue(host.IsVisible);
+                Assert.AreEqual("Покупка не прошла", root.Q<Label>(ScreenNames.Message).text);
+                var close = root.Q<Button>(ScreenNames.Close);
+                Assert.IsFalse(string.IsNullOrEmpty(close.text), "подпись «Закрыть» встроенной строкой");
 
-            Call(host, "Dismiss");
-            Call(host, "Dismiss");
-            Assert.AreEqual(1, dismissed);
-            Assert.AreEqual(DisplayStyle.None, root.style.display.value);
-            host.Release();
+                Press(close);
+                Press(close);
+                Assert.AreEqual(1, dismissed, "кнопка закрывает ошибку один раз");
+                Assert.AreEqual(DisplayStyle.None, root.style.display.value);
+            }
+            finally { host.Release(); }
+        }
+
+        [Test]
+        public void Error_requested_before_mount_is_shown_after()
+        {
+            var host = new ScreenHost(null, ScreenKind.Error, new NavigationSettings.ScreenRow());
+            try
+            {
+                host.ShowError("рано");
+                Assert.IsFalse(host.IsVisible, "до монтирования показать негде");
+
+                host.Mount(new VisualElement());
+                Assert.IsTrue(host.IsVisible, "показ после монтирования");
+                Assert.AreEqual("рано", host.View.Root.Q<Label>(ScreenNames.Message).text);
+            }
+            finally { host.Release(); }
         }
 
         [Test]
         public void Critical_reboot_fires_once_and_hides_on_restart()
         {
             var host = Mounted(ScreenKind.Critical, out var root);
-            var reboots = 0;
-            var quits = 0;
+            try
+            {
+                var reboots = 0;
+                var quits = 0;
 
-            host.ShowCritical("Сервер недоступен", "трассировка", false, () => reboots++, () => quits++);
-            Assert.AreEqual(DisplayStyle.None, root.Q<Button>(ScreenNames.Reboot).style.display.value, "без перезапуска кнопки нет");
-            Assert.AreEqual(Debug.isDebugBuild ? DisplayStyle.Flex : DisplayStyle.None,
-                            root.Q<Label>(ScreenNames.Details).style.display.value, "подробности — только в редакторе и dev-сборке");
+                host.ShowCritical("Сервер недоступен", "трассировка", false, () => reboots++, () => quits++);
+                Assert.AreEqual(DisplayStyle.None, root.Q<Button>(ScreenNames.Reboot).style.display.value, "без перезапуска кнопки нет");
+                Assert.AreEqual(Debug.isDebugBuild ? DisplayStyle.Flex : DisplayStyle.None,
+                                root.Q<Label>(ScreenNames.Details).style.display.value, "подробности — только в редакторе и dev-сборке");
 
-            host.ShowCritical("Сервер недоступен", null, true, () => reboots++, () => quits++);
-            Assert.AreEqual(DisplayStyle.Flex, root.Q<Button>(ScreenNames.Reboot).style.display.value);
-            Call(host, "InvokeReboot");
-            Call(host, "InvokeReboot");
-            Call(host, "InvokeQuit");
-            Assert.AreEqual(1, reboots, "повторное нажатие ничего не делает");
-            Assert.AreEqual(0, quits, "после перезапуска выход уже не зовётся");
+                host.ShowCritical("Сервер недоступен", null, true, () => reboots++, () => quits++);
+                var reboot = root.Q<Button>(ScreenNames.Reboot);
+                Assert.AreEqual(DisplayStyle.Flex, reboot.style.display.value);
+                Press(reboot);
+                Press(reboot);
+                Assert.AreEqual(1, reboots, "повторное нажатие ничего не делает");
 
-            host.HideNow();
-            Assert.IsFalse(host.IsVisible);
-            Assert.AreEqual(DisplayStyle.None, root.style.display.value);
-            host.Release();
+                // Свой перезапуск проекта мог не удаться — выход остаётся.
+                Press(root.Q<Button>(ScreenNames.Quit));
+                Assert.AreEqual(1, quits, "после перезапуска выход всё ещё работает");
+
+                host.HideNow();
+                Assert.IsFalse(host.IsVisible);
+                Assert.AreEqual(DisplayStyle.None, root.style.display.value);
+            }
+            finally { host.Release(); }
         }
 
         // ------------------------------------------------------------------ перезапуск
@@ -174,12 +210,14 @@ namespace Exerussus.AppCore.Tests
   <ui:Button name=""go"" class=""to-a__navigation""/>
   <ac:SignalButton name=""buy"" class=""signal-button""/>
   <ui:Instance template=""card"" class=""to-a__navigation""/>
+  <ac:FragmentHost host-id=""slot""><ui:VisualElement class=""to-a__navigation""/></ac:FragmentHost>
   <ui:Label class=""title""/>
 </ui:UXML>";
 
             var classes = AppRegistry.ReadActionClasses(uxml, ActionClasses, out var elements);
             Assert.AreEqual("signal-button to-a__navigation to-back-page__navigation", classes);
-            Assert.AreEqual(2, elements, "затемнение и экземпляр шаблона; кнопки не считаются");
+            Assert.AreEqual(1, elements,
+                "только затемнение: кнопки, экземпляр шаблона и содержимое хоста фрагмента раннер в счёт не берёт");
         }
 
         [Test]

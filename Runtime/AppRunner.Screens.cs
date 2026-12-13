@@ -17,6 +17,9 @@ namespace Exerussus.AppCore
 
         private bool _isForceScreen;
 
+        // Экран поднял сам SetForceScreen(true). Нет — экран уже держал бут или переход, и парный false его не снимает.
+        private bool _forceRaised;
+
         private readonly ListenerList _errorDismissed = new();
 
         /// <summary>Закрыта ошибка, показанная <see cref="ShowError"/>.</summary>
@@ -36,6 +39,9 @@ namespace Exerussus.AppCore
         public bool IsLoadingScreenVisible => IsScreenVisible;
 
         private bool IsScreenVisible => _loading != null && _loading.IsVisible;
+
+        // Экран на деле закрывает смену страниц (а не ждёт порога SetForceScreen).
+        private bool IsScreenCovering => _loading != null && _loading.IsCovering;
 
         private void CreateScreens()
         {
@@ -88,7 +94,8 @@ namespace Exerussus.AppCore
         /// <summary>Показывает закрываемую ошибку. Без скрина ошибки — только лог.</summary>
         public void ShowError(string message)
         {
-            if (_error != null) _error.ShowError(message);
+            // Крит выше ошибки в слое: поверх крита ошибка видна не будет, и фокус её кнопке не нужен.
+            if (_error != null) _error.ShowError(message, _critical == null || !_critical.IsVisible);
             else Debug.LogError($"[APP] ShowError без скрина ошибки: {message}");
         }
 
@@ -99,7 +106,10 @@ namespace Exerussus.AppCore
         /// </summary>
         /// <param name="message">Сообщение или ключ «^».</param>
         /// <param name="canReboot">Показывать ли перезапуск.</param>
-        /// <param name="onReboot">Свой перезапуск. Пусто — <see cref="Restart"/> с причиной <see cref="RestartReason.Critical"/>.</param>
+        /// <param name="onReboot">
+        /// Свой перезапуск. Пусто — <see cref="Restart"/> с причиной <see cref="RestartReason.Critical"/>. Перед своим
+        /// перезапуском крит прячется: дальше экраном распоряжается проект.
+        /// </param>
         public void ShowCritical(string message, bool canReboot = true, Action onReboot = null) =>
             ShowCritical(message, (string)null, canReboot, onReboot);
 
@@ -118,8 +128,17 @@ namespace Exerussus.AppCore
                 return;
             }
 
-            _critical.ShowCritical(message, details, canReboot, onReboot ?? RestartFromCritical, CriticalQuit ?? DefaultQuit);
+            var reboot = onReboot == null ? (Action)RestartFromCritical : () =>
+            {
+                _critical.HideNow();
+                onReboot();
+            };
+
+            _critical.ShowCritical(message, details, canReboot, reboot, CriticalQuit ?? DefaultQuit);
         }
+
+        /// <summary>Прячет критический скрин (свой перезапуск проекта, восстановление после сбоя).</summary>
+        public void HideCritical() => _critical?.HideNow();
 
         /// <summary>Критическая ошибка бута: скрин, а при его отсутствии или сбое — аварийный оверлей.</summary>
         private void ShowBootError(string reason)
@@ -153,22 +172,33 @@ namespace Exerussus.AppCore
 
         /// <summary>
         /// Держать экран загрузки поднятым независимо от навигации (длинная загрузка проекта). Выключение прячет экран,
-        /// если не идёт переход.
+        /// если не идёт переход. Пара «включить — выключить» поверх экрана, который уже держал бут или переход, его не
+        /// снимает: снимет владелец. Одно выключение без включения снимает и экран бута — так из
+        /// <c>Initialize</c> сервиса показывают попап-гейт (попапы ниже скринов).
         /// </summary>
         public void SetForceScreen(bool isEnabled)
         {
+            if (_isRestarting) return;
+
+            var wasForced = _isForceScreen;
             _isForceScreen = isEnabled;
             if (_loading == null) return;
 
-            // Долгая загрузка проекта может оказаться быстрой — экран появляется только после порога из реестра.
             if (isEnabled)
             {
-                if (!_loading.IsVisible) _loading.ShowLoading(false, true).Forget(LogFault);
+                if (wasForced) return;
+
+                // Долгая загрузка проекта может оказаться быстрой — экран появляется только после порога из реестра.
+                _forceRaised = !_loading.IsVisible;
+                if (_forceRaised) _loading.ShowLoading(false, true).Forget(LogFault);
+                return;
             }
-            else if (_loading.IsVisible && !_isChangingPage)
-            {
-                _loading.HideLoading().Forget(LogFault);
-            }
+
+            var raised = _forceRaised;
+            _forceRaised = false;
+            if (wasForced && !raised) return;
+
+            if (_loading.IsVisible && !_isChangingPage) _loading.HideLoading().Forget(LogFault);
         }
     }
 }

@@ -51,9 +51,9 @@ namespace Exerussus.AppCore.Navigation
 
             /// <summary>
             /// Сколько в вёрстке элементов с классом действия, которые не кнопки (затемнение, карточка). Пишет генератор;
-            /// −1 — неизвестно (реестр ещё не синхронизирован), раннер тогда проверяет все элементы.
+            /// <c>null</c> — неизвестно (строка собрана кодом, реестр не синхронизирован): раннер проверяет все элементы.
             /// </summary>
-            public int ActionElements;
+            public int? ActionElements;
         }
 
         /// <summary>Строка попапа в реестре.</summary>
@@ -64,9 +64,9 @@ namespace Exerussus.AppCore.Navigation
             public string Actions;
             /// <summary>
             /// Сколько в вёрстке элементов с классом действия, которые не кнопки (затемнение, карточка). Пишет генератор;
-            /// −1 — неизвестно (реестр ещё не синхронизирован), раннер тогда проверяет все элементы.
+            /// <c>null</c> — неизвестно (строка собрана кодом, реестр не синхронизирован): раннер проверяет все элементы.
             /// </summary>
-            public int ActionElements;
+            public int? ActionElements;
         }
 
         /// <summary>Строка фрагмента в реестре.</summary>
@@ -88,9 +88,9 @@ namespace Exerussus.AppCore.Navigation
             public string Actions;
             /// <summary>
             /// Сколько в вёрстке элементов с классом действия, которые не кнопки (затемнение, карточка). Пишет генератор;
-            /// −1 — неизвестно (реестр ещё не синхронизирован), раннер тогда проверяет все элементы.
+            /// <c>null</c> — неизвестно (строка собрана кодом, реестр не синхронизирован): раннер проверяет все элементы.
             /// </summary>
-            public int ActionElements;
+            public int? ActionElements;
         }
 
         /// <summary>Скрин в реестре.</summary>
@@ -240,7 +240,7 @@ namespace Exerussus.AppCore.Navigation
         private static T At<T>(List<T> column, int index) => index < column.Count ? column[index] : default;
 
         // Колонки нет (реестр до неё) — неизвестно, а не ноль.
-        private static int Count(List<int> column, int index) => index < column.Count ? column[index] : -1;
+        private static int? Count(List<int> column, int index) => index < column.Count && column[index] >= 0 ? column[index] : null;
 
 #if UNITY_EDITOR
         // ------------------------------------------------------------ редакторные точки мутации
@@ -360,7 +360,7 @@ namespace Exerussus.AppCore.Navigation
                 pageBackTarget.Add(row.BackTarget ?? string.Empty);
                 pageCursor.Add(row.Cursor);
                 pageActions.Add(row.Actions ?? string.Empty);
-                pageActionElements.Add(row.ActionElements);
+                pageActionElements.Add(row.ActionElements ?? -1);
             }
         }
 
@@ -372,7 +372,7 @@ namespace Exerussus.AppCore.Navigation
                 popups.Add(row.Id);
                 popupTrees.Add(row.Tree);
                 popupActions.Add(row.Actions ?? string.Empty);
-                popupActionElements.Add(row.ActionElements);
+                popupActionElements.Add(row.ActionElements ?? -1);
             }
         }
 
@@ -389,7 +389,7 @@ namespace Exerussus.AppCore.Navigation
                 fragmentHost.Add(row.Host ?? string.Empty);
                 fragmentUnmountOnHide.Add(row.UnmountOnHide);
                 fragmentActions.Add(row.Actions ?? string.Empty);
-                fragmentActionElements.Add(row.ActionElements);
+                fragmentActionElements.Add(row.ActionElements ?? -1);
             }
         }
 

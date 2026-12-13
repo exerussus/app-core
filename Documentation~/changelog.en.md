@@ -24,12 +24,16 @@ AppCore release notes, from the latest version to the earliest. See the [English
 
 - Standard loading, error, and critical screens in the package (`Runtime/Screens/Defaults`), a name contract (`ScreenNames`), replacement by path under `Assets/App/Screens/<Kind>/`, show delay and minimum visible time, a progress ring. `nexus app.screen.set`, `app.screen.scaffold`, `app.views screen`.
 - Application restart: `Runner.Restart(reason, message, carry)`, `RestartReason`, `RestartInfo`, `LastRestart`, `AppCarryOver` (in DI), `OnRestarting`, `IAppGlobalReset`, `IgnoreOnRestart`, and a leak check in the editor and development builds. `nexus app.restart` and the AppDeck `restart` command.
-- Class-based actions on any element, not only buttons; a control without an action keeps the click.
+- Class-based actions on any layout element, not only buttons: a dimmer (Back fires only on a click on the dimmer itself) or a card; a control keeps the click. A button runs its action from its own `clicked`, as in 6.x, and is checked against every action class in the project.
+- Runner: `Back()`, `TopPopup`, `IsShown`, `GetBackAction`, `GetCursorMode`, `GetViewId`, `GetRoot`, `TryGetController`, `LayerCount`/`LayerAt`/`GetLayer`, `IsRestarting`, `HideCritical()`.
+- `LoadingScreenController.OnInterrupted`: a show or hide was superseded by a new transition.
+- `LocBinding` implements `IEquatable<LocBinding>`.
 - A layer stack (`AppLayerOrder`, `AppLayer`, `EnsureLayer`), `Bleed`, `nexus ui.layers`.
 - The `Exerussus.AppCore.UI` kit: toasts, confirm, tooltips, floating text, holds, drag, tabs, `UiFx`; `UiRing` and `UiShapes` live in the core. `nexus ui.scaffold`.
 - `IAppServiceTick` ticks from service registration in any boot state. `IViewTick` ticks visible views.
 - `AppSignals.Id(string)` and `SignalId` overloads.
-- Validator: generated files against the registry, layout zones, the screen name contract, `IAppValidatorCheck`.
+- Validator: generated files against the registry, layout zones, the screen name contract, action columns against the layout, `IAppValidatorCheck`.
+- `AppRunner` wakes before scene objects (`DefaultExecutionOrder(-10000)`).
 
 ### Improved
 
