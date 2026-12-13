@@ -10,6 +10,7 @@ AppCore release notes, from the latest version to the earliest. See the [English
 
 ### Changed (breaking)
 
+- The minimum Unity version is 6000.7.
 - Views and screens are rows of the `NavigationSettings.asset` registry, not scene objects: the `AppPage`, `AppPopup`, `AppFragment`, `AppScreen`, `LoadingScreen`, `ErrorScreen`, and `CriticalScreen` components are gone. The scene holds one `AppRunner`; the start page is the first one in the registry.
 - Controllers are plain `sealed partial` classes, not MonoBehaviours, created by the generated factory `Assets/App/Generated/AppControllers.cs`. The `Page`, `Popup`, and `Fragment` members are replaced by `Id` and `Runner`.
 - `PageId`, `PopupId`, and `FragmentId` hold a dense index (`Index`) instead of a hash: `Id`, `FromRaw`, and the string constructor are gone; look up strings with `TryFindPage`, `TryFindPopup`, `TryFindFragment`. `CurrentPage` is a `PageId`.

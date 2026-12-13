@@ -9,6 +9,7 @@
 
 ### Изменено (ломающее)
 
+- Минимальная версия Unity — 6000.7.
 - Вью и скрины — строки реестра `NavigationSettings.asset`, а не объекты сцены: компоненты `AppPage`, `AppPopup`,
   `AppFragment`, `AppScreen`, `LoadingScreen`, `ErrorScreen`, `CriticalScreen` удалены. В сцене один `AppRunner`;
   стартовая страница — первая в реестре.

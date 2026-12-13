@@ -8,6 +8,7 @@ Follow the steps below; there is no separate migration tool. The steps are writt
 
 ## B0. Before you start
 
+- Unity 6000.7 or later: 7.0 does not support older versions.
 - The project runs AppCore **6.x with 4.x layouts** (one UXML with layers). If some views still use two files (3.x), run `Exerussus/App/Migrate to 4.0` on 6.4 first.
 - The git working tree is clean; the migration happens on a separate branch.
 - Update Nexus before AppCore.

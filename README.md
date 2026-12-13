@@ -5,7 +5,7 @@
 
 # AppCore
 
-**A UI Toolkit application framework for Unity 6.5 and later.**
+**A UI Toolkit application framework for Unity 6.7 and later.**
 
 AppCore handles application startup, page navigation, a popup stack, reusable UI fragments, standard loading and error screens, and a full application restart. `AppRunner` is the only application object in the scene: it hosts the interface through `PanelRenderer`, reads views from a registry asset, and manages the lifetime of views and services.
 
