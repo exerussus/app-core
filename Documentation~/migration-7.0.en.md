@@ -96,6 +96,8 @@ Unchanged: runner navigation and popups (`SwitchToPage`, `SwitchToPrevPage`, `Op
 5. **Other views:** `Runner.TryGetController<T>(NavTargets.X_Page, out var c)`; anything needed constantly belongs in a service.
 6. **`.Elements.cs`** is generated; replace your own `Root.Q` calls for named elements with the generated fields.
 7. **Controller inheritance** becomes composition: the class is `sealed`.
+8. **Several scenes with different service registries.** There is one view registry per project, so controllers of every view are created and receive `[Inject]` in every scene. A service that only one scene registers (an admin panel on desktop, self-update on mobile) breaks the boot of the other scene if injected; take it from the container instead: `[Inject] DependenciesContainer _container;` and `_container.TryGet(out _service)` in `Initialize`.
+9. **A controller in its own assembly** (an asmref under a define, the assembly references the App assembly): since 7.1 the generator writes a separate factory `AppControllers.<Assembly>.cs` for it. If the assembly is not in the build, the view has no controller; check with `Runner.TryGetController`.
 
 ## B6. Other code
 
