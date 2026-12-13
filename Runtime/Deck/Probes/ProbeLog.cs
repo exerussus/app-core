@@ -1,4 +1,5 @@
 using System;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -83,6 +84,7 @@ namespace Exerussus.AppCore.Deck
     /// Файл открывается при первой строке, буфер — при первом <see cref="Define"/>: пока ни одна проба не
     /// пишет, записи ничего не стоят. На диск — порциями, не с главного потока. Только главный поток.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class ProbeLog
     {
         private static PrbStream _stream;

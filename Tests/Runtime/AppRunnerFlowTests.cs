@@ -13,6 +13,7 @@ using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 using Object = UnityEngine.Object;
 
 namespace Exerussus.AppCore.Tests
@@ -48,6 +49,7 @@ namespace Exerussus.AppCore.Tests
         }
 
         /// <summary>Страница действий: кнопка, созданная кодом, и свой обработчик кнопки из вёрстки.</summary>
+        [NoAutoStaticsCleanup]
         private sealed class ActionsController : AppPageController
         {
             public static PageId PageAtClick;
@@ -79,12 +81,14 @@ namespace Exerussus.AppCore.Tests
         }
 
         /// <summary>Страница с долгим OnActivate: переход держит экран, пока тест не отпустит.</summary>
+        [NoAutoStaticsCleanup]
         private sealed class SlowController : AppPageController
         {
             public static bool Release;
             public override UniTask OnActivate() => UniTask.WaitUntil(() => Release);
         }
 
+        [NoAutoStaticsCleanup]
         private sealed class CountingFragment : AppFragmentController
         {
             public static readonly Dictionary<string, int> Mounts = new();

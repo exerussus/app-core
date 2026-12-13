@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 using Exerussus.AppCore.Localization;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Editor.Localization
 {
@@ -82,6 +83,7 @@ namespace Exerussus.AppCore.Editor.Localization
     /// (<see cref="LocSettings.PackageMasks"/>) или из провайдеров проекта (<see cref="ILocPackageProvider"/>).
     /// По нему работают константы L, проверка ключей, проверка шрифта и вкладка Nexus.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public static class LocPackageCatalog
     {
         public const string MasksProvider = "маски";

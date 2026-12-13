@@ -138,7 +138,7 @@ namespace Exerussus.AppCore.Localization
         }
 #endif
 
-        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
+        [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("APPCORE_DEV")]
         private static void CheckThread()
         {
             if (_onMainThread || _mainThreadId == 0 || _threadReported) return;

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 using Object = UnityEngine.Object;
 
 namespace Exerussus.AppCore.Localization
@@ -135,6 +136,7 @@ namespace Exerussus.AppCore.Localization
     /// </para>
     /// <para>Только главный поток.</para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public sealed class LocBinder : IDisposable
     {
         // Снятые с панели и не возвращённые дольше этого — мусор: элемент выбросили, не отвязав.
@@ -955,7 +957,7 @@ namespace Exerussus.AppCore.Localization
             ref var entry = ref _entries[i];
             var element = entry.Element;
 
-            if (Debug.isDebugBuild && entry.Written != null && (entry.Flags & FlagForeign) == 0 && element.text != entry.Written)
+            if (AppCoreDev.IsDevBuild && entry.Written != null && (entry.Flags & FlagForeign) == 0 && element.text != entry.Written)
             {
                 // Кто-то пишет в элемент мимо биндера: следующая сборка его перетрёт.
                 entry.Flags |= FlagForeign;

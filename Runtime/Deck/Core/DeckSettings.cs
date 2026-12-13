@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -51,6 +52,7 @@ namespace Exerussus.AppCore.Deck
     /// Настройки AppDeck. Ассет один, лежит по <see cref="AssetPath"/>; редактор создаёт его сам
     /// и кладёт в Preloaded Assets, поэтому в сборке он доступен без сцены и без Resources.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public sealed class DeckSettings : ScriptableObject
     {
         public const string AssetPath = AppCorePaths.SettingsDir + "/AppDeckSettings.asset";
@@ -138,7 +140,7 @@ namespace Exerussus.AppCore.Deck
 
         /// <summary>Поднимать ли AppDeck в этой сборке.</summary>
         public bool ShouldRun => activation == DeckActivation.Always ||
-                                 (activation == DeckActivation.DevelopmentBuilds && Debug.isDebugBuild);
+                                 (activation == DeckActivation.DevelopmentBuilds && AppCoreDev.IsDevBuild);
 
         private static DeckSettings _current;
 

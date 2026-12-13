@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Deck
 {
@@ -15,6 +16,7 @@ namespace Exerussus.AppCore.Deck
     /// проба снимает слушателя в <see cref="IProbe.Disable"/>, а запуск игры очищает слоты.
     /// Только главный поток. Значение собирайте дёшево: строится оно до проверки слушателя.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class ProbePoint<T>
     {
         private static ProbeListener<T> _listeners;
@@ -27,7 +29,7 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Есть ли слушатель. Для дорогих значений: проверить и только тогда строить.</summary>
         public static bool HasListeners => _listeners != null;
 
-        [Conditional("UNITY_EDITOR"), Conditional("DEVELOPMENT_BUILD"), Conditional("APPCORE_PROBES")]
+        [Conditional("UNITY_EDITOR"), Conditional("APPCORE_DEV"), Conditional("APPCORE_PROBES")]
         public static void Emit(in T value)
         {
             ProbeListener<T> listeners = _listeners;

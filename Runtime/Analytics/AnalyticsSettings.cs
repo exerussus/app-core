@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics
 {
@@ -9,6 +10,7 @@ namespace Exerussus.AppCore.Analytics
     /// В сборку попадает через Preloaded Assets, в редакторе читается по фиксированному пути.
     /// </summary>
     [CreateAssetMenu(menuName = "Exerussus/App/Analytics Settings", fileName = "AnalyticsSettings")]
+    [NoAutoStaticsCleanup]
     public sealed class AnalyticsSettings : ScriptableObject
     {
         public const string AssetPath = AppCorePaths.SettingsDir + "/AnalyticsSettings.asset";
@@ -100,7 +102,7 @@ namespace Exerussus.AppCore.Analytics
         public float RetryMax => Clamp(retryMax, RetryBase, 86400f, 300f);
         public int MaxInFlight => Clamp(maxInFlight, 1, 16);
         /// <summary>Экспорт в файлы по умолчанию — только редактор и development-сборки: в релизе папка росла бы без конца.</summary>
-        public bool ExportToFilesByDefault => exportToFilesByDefault && (Application.isEditor || Debug.isDebugBuild);
+        public bool ExportToFilesByDefault => exportToFilesByDefault && AppCoreDev.IsDevBuild;
         /// <summary>Размер пакета в символах (UTF-16): 4–512 КБ памяти. На проводе (UTF-8) — до вдвое меньше для латиницы.</summary>
         public int MaxPacketChars => Clamp(maxPacketKilobytes, 4, MaxPacketKilobytesCeiling) * 512;
         public AnalyticsLeanMode LeanMode => leanMode;

@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEngine;
 using Exerussus.AppCore.Localization;
+using Unity.Scripting.LifecycleManagement;
 using Debug = UnityEngine.Debug;
 
 namespace Exerussus.AppCore.Editor.Localization
@@ -49,6 +50,7 @@ namespace Exerussus.AppCore.Editor.Localization
     }
 
     /// <summary>Употребления всех ключей — итог одного обхода проекта.</summary>
+    [NoAutoStaticsCleanup]
     public sealed class LocUsageIndex
     {
         private readonly Dictionary<string, List<LocUsage>> _byKey = new(StringComparer.Ordinal);
@@ -176,6 +178,7 @@ namespace Exerussus.AppCore.Editor.Localization
     /// Встроенные правила смотрят в <c>Assets/</c> и во встроенные пакеты <c>Packages/&lt;папка&gt;/</c>, где
     /// лежат таблицы локализации. Файлы не в UTF-8 при переименовании не трогаются; BOM и переводы строк сохраняются.
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class LocUsages
     {
         public const string CaretKind = "^";

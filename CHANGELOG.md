@@ -3,6 +3,27 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [7.0.1]
+
+### Изменено
+
+- Инструменты разработчика AppCore (пробы, отчёт об утечках после перезапуска, контроль потока, предупреждения)
+  компилируются по своему символу `APPCORE_DEV` вместо `DEVELOPMENT_BUILD`: в Unity 7000 тот убран, и в
+  отладочной сборке этот код не компилировался. В редакторе инструменты есть всегда; в сборку символ добавляет
+  вкладка «Сборка» страницы App (настройка профиля «Инструменты AppCore»: с Development, всегда, нет), мимо неё —
+  Scripting Defines профиля Unity. Сборке проб проекта — `UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`.
+- Режимы «в отладочных сборках» (AppDeck, строка версии, трассировка локализации, подробности крита, экспорт
+  аналитики в файлы) — по `AppCoreDev.IsDevBuild`: символ `APPCORE_DEV` или плеер с галочкой Development.
+- Страница App 5.0.2.
+
+### Исправлено
+
+- Предупреждения сборки: `AppDomain.GetAssemblies` в поиске проб заменён на `CurrentAssemblies.GetLoadedAssemblies`
+  (UAC0005); неиспользуемые поля `AppAnalytics._defaultAdapter` и `AppSound._warned` вне отладочного кода (CS0414).
+- Предупреждения анализатора статиков Unity (UAL0010, UAL0013) при входе в Play без перезагрузки домена: типы
+  со статическими членами помечены `[NoAutoStaticsCleanup]` — AppCore сбрасывает своё состояние сам, на
+  `SubsystemRegistration`. Страница App разворачивается в проект, поэтому её предупреждения были видны везде.
+
 ## [7.0.0]
 
 7.0 — ломающий выпуск. Перевод проекта — `Documentation~/migration-7.0.ru.md`.

@@ -9,7 +9,6 @@ namespace Exerussus.AppCore.Analytics
     {
         private static IAnalyticsStore _store;
         private static IAnalyticsAdapter _adapter;
-        private static bool _defaultAdapter;
         private static readonly List<AnalyticsPacket> _queue = new();
         private static readonly List<AnalyticsPacket> _candidates = new();
         private static long _queuedBytes;
@@ -36,7 +35,6 @@ namespace Exerussus.AppCore.Analytics
         {
             var wasSilent = _booted && _lean && _adapter == null;
             _adapter = adapter;
-            _defaultAdapter = false;
 
             // лёгкий режим молчал без адаптера — сессия начинается для данных сейчас
             if (wasSilent && adapter != null) WriteSystem("app.session.start");
@@ -290,7 +288,6 @@ namespace Exerussus.AppCore.Analytics
             if (_lean || _settings == null || !_settings.ExportToFilesByDefault) return null;
 
             _adapter = new FileExportAdapter();
-            _defaultAdapter = true;
             return _adapter;
         }
 

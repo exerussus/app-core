@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Reports
 {
@@ -14,6 +15,7 @@ namespace Exerussus.AppCore.Analytics.Reports
     }
 
     /// <summary>Значение плоского JSON: пакеты аналитики пишут только числа, строки, логические и null.</summary>
+    [NoAutoStaticsCleanup]
     public readonly struct JsonValue
     {
         public readonly JsonKind Kind;

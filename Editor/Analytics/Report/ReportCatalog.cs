@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Reports
 {
@@ -42,6 +43,7 @@ namespace Exerussus.AppCore.Analytics.Reports
     /// нет в каталоге (старые билды, системные <c>app.*</c>), попадают в отчёт; в представления — если подходят
     /// по маске или классифицированы в файле.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public sealed class ReportCatalog
     {
         public string Title = "Аналитика";

@@ -8,12 +8,14 @@ using Exerussus.AppCore.Boot;
 using Exerussus.AppCore.Services;
 using Exerussus.AppCore.Views;
 using Exerussus.DI;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore
 {
     /// <summary>
     /// Машина загрузки: последовательность шагов, терминальные состояния и сигнал готовности.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public partial class AppRunner
     {
         /// <summary>Предел переходов за один тик: страховка от зацикливания.</summary>

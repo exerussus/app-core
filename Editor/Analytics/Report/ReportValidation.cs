@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Reports
 {
@@ -26,6 +27,7 @@ namespace Exerussus.AppCore.Analytics.Reports
     /// представления или «только сырые»), привязки ссылаются на существующие представления, роли подходят типу,
     /// поля существуют и нужного типа, выражения и агрегаты разбираются.
     /// </summary>
+    [NoAutoStaticsCleanup]
     public static class ReportValidation
     {
         private static readonly Regex IdPattern = new Regex("^[A-Za-z_][A-Za-z0-9_]{0,63}$");

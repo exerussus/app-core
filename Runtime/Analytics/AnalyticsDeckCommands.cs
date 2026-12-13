@@ -1,8 +1,10 @@
 using Exerussus.AppCore.Deck;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics
 {
     /// <summary>Команды консоли AppDeck: сбор вкл/выкл, состояние, сброс, профиль.</summary>
+    [NoAutoStaticsCleanup]
     internal static class AnalyticsDeckCommands
     {
         private static readonly object Owner = new();

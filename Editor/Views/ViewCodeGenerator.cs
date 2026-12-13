@@ -8,6 +8,7 @@ using System.Xml.Linq;
 using UnityEditor;
 using UnityEngine;
 using Exerussus.AppCore.Views;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Editor
 {
@@ -27,6 +28,7 @@ namespace Exerussus.AppCore.Editor
     /// <c>Exerussus.AppCore.Views.FragmentHost</c>).
     /// </para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class ViewCodeGenerator
     {
         public sealed class NamedElement

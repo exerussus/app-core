@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Reports
 {
@@ -46,6 +47,7 @@ namespace Exerussus.AppCore.Analytics.Reports
         }
     }
 
+    [NoAutoStaticsCleanup]
     public sealed class ReportSession
     {
         public static readonly Dictionary<string, string> NoProps = new Dictionary<string, string>(StringComparer.Ordinal);

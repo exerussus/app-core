@@ -241,6 +241,18 @@ nexus app.restart [user|critical|update|server|custom] [--message текст]   
 restart <причина> [сообщение]                                                  (консоль AppDeck)
 ```
 
+## Инструменты разработчика
+
+Пробы, отчёт об утечках после перезапуска, контроль потока и предупреждения AppCore компилируются по своему символу
+`APPCORE_DEV`, а не по символам Unity (`DEVELOPMENT_BUILD` в Unity 7000 убран). В редакторе они есть всегда. В
+сборку символ добавляет вкладка «Сборка» страницы App, только для этой сборки и не трогая настройки проекта:
+настройка профиля «Инструменты AppCore» — «С Development» (по галочке Development, по умолчанию), «Всегда»
+(релизная сборка закрытого теста), «Нет». Сборка мимо страницы App — `APPCORE_DEV` в Scripting Defines профиля
+Unity. `APPCORE_PROBES` по-прежнему включает одни пробы.
+
+Режимы «в отладочных сборках» — AppDeck, строка версии, трассировка локализации, подробности крита, экспорт
+аналитики в файлы — смотрят на `AppCoreDev.IsDevBuild`: символ `APPCORE_DEV` или плеер с галочкой Development.
+
 ## UI-набор
 
 Сборка `Exerussus.AppCore.UI` (компилируется при наличии LitMotion): тосты, окно подтверждения, тултипы,
@@ -528,7 +540,7 @@ AppDeck.UnregisterAll(owner);                                 // снять вс
   `Enable(CommandContext args)` / `Disable()`. Кадр — через `IProbeTick.Tick()` (LateUpdate), только пока
   включена. Конструктор дешёвый, всё берётся в `Enable` и возвращается в `Disable`.
 - **Где живут.** Отдельная сборка `<Game>.Probes` с
-  `defineConstraints: UNITY_EDITOR || DEVELOPMENT_BUILD || APPCORE_PROBES`. `[Probe]` / `[Probe("battle")]` —
+  `defineConstraints: UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`. `[Probe]` / `[Probe("battle")]` —
   AppCore находит тип один раз при старте и создаёт конструктором без параметров.
 - **Скоупы.** Игра отмечает, где она: `Probes.Enter("battle", owner)`, `Probes.Exit(owner)`. Проба со скоупом
   есть, только пока он открыт; закрытие выключает её. Разово — `Probes.Register(probe, owner, scope)` и

@@ -1,9 +1,11 @@
 using System;
 using System.Globalization;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Reports
 {
     /// <summary>Часовой пояс отчёта: в нём считаются дни, недели, часы суток и когорты удержания.</summary>
+    [NoAutoStaticsCleanup]
     public sealed class ReportTime
     {
         public static readonly ReportTime Utc = new ReportTime("UTC", TimeSpan.Zero, null);

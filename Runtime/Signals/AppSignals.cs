@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Signals
 {
@@ -61,6 +62,7 @@ namespace Exerussus.AppCore.Signals
     /// статических полях остаются верными. Между запусками сбрасываются только подписки.
     /// </para>
     /// </remarks>
+    [NoAutoStaticsCleanup]
     public static class AppSignals
     {
         private sealed class Bucket
@@ -475,6 +477,7 @@ namespace Exerussus.AppCore.Signals
         /// <summary>
         /// Редакторные точки наблюдения — их слушает страница Signal Timeline в Nexus. В билде отсутствуют целиком.
         /// </summary>
+        [NoAutoStaticsCleanup]
         public static class EditorHook
         {
             /// <summary>Сигнал встретился впервые: (id, file, line, member).</summary>

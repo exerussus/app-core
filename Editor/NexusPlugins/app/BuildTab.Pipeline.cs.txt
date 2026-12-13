@@ -32,6 +32,13 @@ namespace Exerussus.Nexus.Pages.App
             var pipeline = _config.GetOrCreate(selected.Key);
             if (BuildStepRegistry.Sync(pipeline, all)) RequestConfigSave();
 
+            var devChoices = new List<string> { "С Development", "Всегда", "Нет" };
+            head.Add(_kit.Labeled("Инструменты AppCore", _kit.Dropdown(null, devChoices, (int)pipeline.devTools, i =>
+            {
+                pipeline.devTools = (DevTools)i;
+                RequestConfigSave();
+            })));
+
             RenderStage(pipeline, all, BuildStage.Pre, "Пре-процессы");
             RenderStage(pipeline, all, BuildStage.Post, "Пост-процессы");
             RenderMissingSteps(pipeline, all);

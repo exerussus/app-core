@@ -41,11 +41,13 @@ using Newtonsoft.Json.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.Nexus.Pages.App
 {
     [BuildStep(StepId, "Заливка в Unity Play", BuildStage.Post,
         Description = "Заливает WebGL-сборку в Unity Play: новой игрой или обновлением выбранной. У каждого профиля своя игра. Вход — Unity-аккаунт редактора, ключей нет.")]
+    [NoAutoStaticsCleanup]
     internal sealed class UnityPlayUploadStep : BuildStep<UnityPlayUploadStep.Settings>
     {
         internal const string StepId      = "unity-play-upload";
@@ -551,6 +553,7 @@ namespace Exerussus.Nexus.Pages.App
 
     // ================================================================ HTTP
 
+    [NoAutoStaticsCleanup]
     internal sealed class UnityPlayApi
     {
         internal const string Base = "https://play.unity.com";

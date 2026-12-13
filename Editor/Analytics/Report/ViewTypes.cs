@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics.Reports
 {
     /// <summary>Справочник типов представлений: имена, роли, что требуется от привязки, описания для редактора.</summary>
+    [NoAutoStaticsCleanup]
     public static class ViewTypes
     {
         public sealed class Info

@@ -18,9 +18,11 @@ using UnityEditor;
 using UnityEditorInternal;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.Nexus.Pages.App
 {
+    [NoAutoStaticsCleanup]
     internal sealed partial class LocalizationTab
     {
         private string _newPackagePath = string.Empty;

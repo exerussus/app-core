@@ -6,6 +6,7 @@ using UnityEditor.Build.Profile;
 using UnityEditor.Build.Reporting;
 using UnityEngine;
 using Exerussus.AppCore.Build;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Editor.Build
 {
@@ -112,6 +113,7 @@ namespace Exerussus.AppCore.Editor.Build
     }
 
     /// <summary>Значения BuildInfo в Play Mode редактора: живут в SessionState, не в ассете.</summary>
+    [NoAutoStaticsCleanup]
     internal static class BuildInfoPlayMode
     {
         private const string KeyOn = "Exerussus.AppCore.BuildInfo.On";

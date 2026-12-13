@@ -4,9 +4,11 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using UnityEngine;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.Analytics
 {
+    [NoAutoStaticsCleanup]
     public static partial class AppAnalytics
     {
         private static bool _quitHooked;
@@ -39,7 +41,6 @@ namespace Exerussus.AppCore.Analytics
             Shutdown(seal: false, fromFault: false);
             _faulted = false;
             _adapter = null;
-            _defaultAdapter = false;
             _store = null;
             _gameClock = null;
             _collecting = false;

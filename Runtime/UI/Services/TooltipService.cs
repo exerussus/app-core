@@ -3,6 +3,7 @@ using Exerussus.AppCore.Layers;
 using Exerussus.AppCore.Localization;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.AppCore.UI
 {
@@ -246,6 +247,7 @@ namespace Exerussus.AppCore.UI
     }
 
     /// <summary>Наведение на элемент → тултип после задержки; уход или нажатие — скрыть.</summary>
+    [NoAutoStaticsCleanup]
     public sealed class TooltipTrigger : Manipulator
     {
         private readonly TooltipService _service;
