@@ -101,14 +101,13 @@ namespace Exerussus.AppCore.Screens
 
             if (string.IsNullOrEmpty(row.ControllerType)) return;
 
-            var factory = AppControllers.Factory;
-            if (factory == null)
+            if (!AppControllers.Any)
             {
                 Debug.LogError($"[AppCore] Скрин {kind}: фабрика контроллеров не сгенерирована (nexus app.generate) — контроллер \"{row.ControllerType}\" не создан.");
                 return;
             }
 
-            try { _controller = factory.CreateScreen(kind, row.ControllerType); }
+            try { _controller = AppControllers.CreateScreen(kind, row.ControllerType); }
             catch (Exception e) { Debug.LogException(e); }
 
             if (_controller == null)

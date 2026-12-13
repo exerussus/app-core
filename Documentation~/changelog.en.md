@@ -4,6 +4,15 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.1.0]
+
+### Added
+
+- Controllers in other assemblies. The generator groups view and screen controllers by the assembly of their files (`CompilationPipeline.GetAssemblyNameFromScriptPath`, asmrefs included): the assembly of the `Generated` folder goes into the main factory as before, and every other assembly gets its own `AppControllers.<Assembly>.cs` next to its first controller. Previously a controller in an assembly that itself references the App assembly (an asmref under a define) caused CS0234 in the generated factory.
+- `AppControllers.Add` registers an assembly factory that is asked after the main one; registering the same type again replaces the entry. `Register` still sets the main factory.
+- If an assembly is not in the build, neither is its factory, and the view works without a controller.
+- Generation deletes factories of assemblies that no longer have controllers; `app.validate` and the "generated code matches the registry" check cover every factory file.
+
 ## [7.0.1]
 
 ### Changed

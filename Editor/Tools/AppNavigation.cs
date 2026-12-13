@@ -278,7 +278,18 @@ namespace Exerussus.AppCore.Editor
             stale = null;
             var targets = BuildNavTargets(s);
             if (targets != null && !SameText(AppCorePaths.NavTargetsPath, targets)) stale = AppCorePaths.NavTargetsPath;
-            else if (!SameText(AppCorePaths.ControllersFactoryPath, ViewCodeGenerator.BuildControllerFactory(s, out _, out _))) stale = AppCorePaths.ControllersFactoryPath;
+            else
+            {
+                var factories = ViewCodeGenerator.BuildControllerFactories(s);
+                foreach (var f in factories)
+                    if (!SameText(f.Path, f.Text)) { stale = f.Path; break; }
+
+                if (stale == null)
+                {
+                    var leftovers = ViewCodeGenerator.StaleFactoryFiles(factories);
+                    if (leftovers.Count > 0) stale = leftovers[0];
+                }
+            }
             return stale == null;
         }
 
