@@ -1,0 +1,5 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:ac="Exerussus.AppCore.Views">
+    <ac:FragmentHost host-id="slot_a" />
+    <ac:FragmentHost host-id="slot_b" />
+    <ac:FragmentHost host-id="slot_init" />
+</ui:UXML>

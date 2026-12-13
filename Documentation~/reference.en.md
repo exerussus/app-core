@@ -359,7 +359,7 @@ In the editor or a development build, an unconfigured adapter can export to `per
 
 1. Install Unity Test Framework in the consuming project.
 2. Add the package name to the top-level `testables` array in the project's `Packages/manifest.json`. Keep any other packages already present in the array.
-3. Open **Test Runner**, select **Edit Mode**, and run the `Exerussus.AppCore.Tests` assembly.
+3. Open **Test Runner**. In **Edit Mode**, run the `Exerussus.AppCore.Tests` assembly. In **Play Mode**, run `Exerussus.AppCore.Tests.Runtime`: it starts a real `AppRunner` with its own registry and layouts and checks fragments, the popup stack, and Back navigation. Neither assembly compiles into projects that do not list the package in `testables`, and neither ships in builds.
 
 Add the following property to the existing manifest:
 
