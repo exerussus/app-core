@@ -36,7 +36,7 @@ namespace Exerussus.AppCore.Tests
         private IAppControllerFactory _previousFactory;
         private TestInput _input;
 
-        private PageId _home, _shop, _info, _deep, _hub, _actions;
+        private PageId _home, _shop, _info, _deep, _hub, _actions, _forced, _slow;
         private PopupId _p1, _p2, _dim;
         private FragmentId _fragA, _fragB, _fragC, _fragInit;
 
@@ -68,6 +68,23 @@ namespace Exerussus.AppCore.Tests
             }
         }
 
+        /// <summary>Страница, которая включает удержание экрана из OnActivate — посреди перехода с экраном (загрузка мира).</summary>
+        private sealed class ForcingController : AppPageController
+        {
+            public override UniTask OnActivate()
+            {
+                Runner.SetForceScreen(true);
+                return UniTask.CompletedTask;
+            }
+        }
+
+        /// <summary>Страница с долгим OnActivate: переход держит экран, пока тест не отпустит.</summary>
+        private sealed class SlowController : AppPageController
+        {
+            public static bool Release;
+            public override UniTask OnActivate() => UniTask.WaitUntil(() => Release);
+        }
+
         private sealed class CountingFragment : AppFragmentController
         {
             public static readonly Dictionary<string, int> Mounts = new();
@@ -85,6 +102,8 @@ namespace Exerussus.AppCore.Tests
             {
                 ViewKind.Page when id == "hub" => new HubController(),
                 ViewKind.Page when id == "actions" => new ActionsController(),
+                ViewKind.Page when id == "forced" => new ForcingController(),
+                ViewKind.Page when id == "slow" => new SlowController(),
                 ViewKind.Fragment => new CountingFragment(),
                 _ => null,
             };
@@ -107,6 +126,7 @@ namespace Exerussus.AppCore.Tests
             CountingFragment.Unmounts.Clear();
             ActionsController.Clicks = 0;
             ActionsController.PageAtClick = PageId.None;
+            SlowController.Release = false;
 
             _previousFactory = AppControllers.Factory;
             AppControllers.Register(new Factory());
@@ -133,6 +153,8 @@ namespace Exerussus.AppCore.Tests
                     Id = "actions", Tree = actions, Back = PageBackAction.Previous,
                     Actions = "to-info__navigation to-shop__navigation", ActionElements = 1,
                 },
+                new NavigationSettings.PageRow { Id = "forced", Tree = page, Back = PageBackAction.Previous },
+                new NavigationSettings.PageRow { Id = "slow", Tree = page, Back = PageBackAction.Previous },
             });
             _settings.EditorSetPopups(new[]
             {
@@ -179,6 +201,8 @@ namespace Exerussus.AppCore.Tests
             Assert.IsTrue(_runner.TryFindPage("deep", out _deep));
             Assert.IsTrue(_runner.TryFindPage("hub", out _hub));
             Assert.IsTrue(_runner.TryFindPage("actions", out _actions));
+            Assert.IsTrue(_runner.TryFindPage("forced", out _forced));
+            Assert.IsTrue(_runner.TryFindPage("slow", out _slow));
             Assert.IsTrue(_runner.TryFindPopup("dim", out _dim));
             Assert.IsTrue(_runner.TryFindPopup("p1", out _p1));
             Assert.IsTrue(_runner.TryFindPopup("p2", out _p2));
@@ -412,6 +436,38 @@ namespace Exerussus.AppCore.Tests
 
             Assert.AreEqual(1, CountingFragment.Mounts["frag_a"], "без unmountOnHide вёрстка переиспользуется");
             Assert.IsFalse(CountingFragment.Unmounts.ContainsKey("frag_a"));
+        }
+
+        // ------------------------------------------------------------------ экран загрузки
+
+        [UnityTest]
+        public IEnumerator Force_started_mid_transition_is_released_by_force()
+        {
+            // Страница включает удержание, пока переход держит экран: переход отдаёт экран удержанию.
+            _runner.SwitchToPage(_forced, withScreen: true);
+            yield return Until(() => !_runner.IsChangingPage && _runner.IsActive(_forced), "не перешли на forced");
+            yield return null;
+            Assert.IsTrue(_runner.IsLoadingScreenVisible, "удержание включено — экран держится после перехода");
+
+            _runner.SetForceScreen(false);
+            yield return Until(() => !_runner.IsLoadingScreenVisible, "выключенное удержание не сняло экран, переданный переходом");
+        }
+
+        [UnityTest]
+        public IEnumerator Force_pair_over_transition_screen_leaves_it_to_transition()
+        {
+            // Пара «включить — выключить», пока переход держит экран: экран снимает переход, а не пара.
+            _runner.SwitchToPage(_slow, withScreen: true);
+            yield return null;
+            Assert.IsTrue(_runner.IsChangingPage && _runner.IsLoadingScreenVisible, "переход с экраном не начался");
+            _runner.SetForceScreen(true);
+            _runner.SetForceScreen(false);
+            yield return null;
+            Assert.IsTrue(_runner.IsLoadingScreenVisible, "пара сняла экран посреди перехода");
+
+            SlowController.Release = true;
+            yield return Until(() => !_runner.IsChangingPage && _runner.IsActive(_slow), "не перешли на slow");
+            yield return Until(() => !_runner.IsLoadingScreenVisible, "переход не снял свой экран");
         }
 
         // ------------------------------------------------------------------ действия из вёрстки

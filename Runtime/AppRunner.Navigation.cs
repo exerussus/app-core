@@ -342,8 +342,7 @@ namespace Exerussus.AppCore
                         continue;
                     }
 
-                    if (!_isForceScreen && IsScreenVisible)
-                        await HideScreen();
+                    if (IsScreenVisible) await ReleaseTransitionScreen();
 
                     // Во время скрытия мог прилететь новый отложенный запрос.
                     if (TryTakePending(out nextPage, out nextWithScreen, out nextIsBack))
@@ -360,9 +359,21 @@ namespace Exerussus.AppCore
             finally
             {
                 _isChangingPage = false;
-                if (!_lifetimeToken.IsCancellationRequested && !_isForceScreen && IsScreenVisible)
-                    await HideScreen();
+                if (!_lifetimeToken.IsCancellationRequested && IsScreenVisible)
+                    await ReleaseTransitionScreen();
             }
+        }
+
+        /// <summary>
+        /// Переход закончился: экран снимается, а если включено удержание (<see cref="SetForceScreen"/>) — переходит к
+        /// нему, и снимет его уже выключение удержания. Иначе удержание, включённое посреди перехода, решило бы, что
+        /// экран держит переход, а переход — что удержание, и экран не снял бы никто.
+        /// </summary>
+        private UniTask ReleaseTransitionScreen()
+        {
+            if (!_isForceScreen) return HideScreen();
+            _forceRaised = true;
+            return UniTask.CompletedTask;
         }
     }
 }
