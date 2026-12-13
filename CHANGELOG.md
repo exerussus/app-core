@@ -3,7 +3,7 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [7.0.0]
 
 7.0 — ломающий выпуск. Перевод проекта — `Documentation~/migration-7.0.ru.md`.
 

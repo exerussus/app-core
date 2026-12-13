@@ -4,7 +4,7 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
-## [Unreleased]
+## [7.0.0]
 
 7.0 is a breaking release. See [Migrating from 6.x](./migration-7.0.en.md).
 
