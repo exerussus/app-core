@@ -125,8 +125,7 @@ namespace Exerussus.AppCore
         /// <summary>Создаёт контроллеры сгенерированной фабрикой и раскладывает их элементы в общий массив.</summary>
         private void CreateControllers()
         {
-            var factory = AppControllers.Factory;
-            if (factory == null)
+            if (!AppControllers.Any)
             {
                 Debug.LogWarning("[AppCore] Фабрика контроллеров не сгенерирована (nexus app.generate) — вью работают без контроллеров.");
                 return;
@@ -139,7 +138,7 @@ namespace Exerussus.AppCore
                 var id = _views.Ids[slot];
 
                 AppViewController controller;
-                try { controller = factory.CreateView(kind, id); }
+                try { controller = AppControllers.CreateView(kind, id); }
                 catch (Exception e) { throw new Exception($"контроллер {kind} \"{id}\": {e.Message}", e); }
 
                 if (controller == null) continue;

@@ -377,7 +377,7 @@ namespace Exerussus.AppCore.Editor
                 var path = file.Replace('\\', '/');
                 if (exclude != null && path.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
                 if (string.Equals(path, AppCorePaths.NavTargetsPath, StringComparison.OrdinalIgnoreCase)) continue;
-                if (string.Equals(path, AppCorePaths.ControllersFactoryPath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (ViewCodeGenerator.IsFactoryFile(path)) continue;
 
                 string[] lines;
                 try { lines = File.ReadAllLines(path); }
@@ -693,8 +693,10 @@ namespace Exerussus.AppCore.Editor
         private static string Snapshot()
         {
             var a = File.Exists(AppCorePaths.NavTargetsPath) ? File.ReadAllText(AppCorePaths.NavTargetsPath) : string.Empty;
-            var b = File.Exists(AppCorePaths.ControllersFactoryPath) ? File.ReadAllText(AppCorePaths.ControllersFactoryPath) : string.Empty;
-            return a + "\n" + b;
+            var sb = new System.Text.StringBuilder(a);
+            if (File.Exists(AppCorePaths.ControllersFactoryPath)) sb.Append('\n').Append(File.ReadAllText(AppCorePaths.ControllersFactoryPath));
+            foreach (var path in ViewCodeGenerator.FindFactoryFiles()) sb.Append('\n').Append(path).Append('\n').Append(File.ReadAllText(path));
+            return sb.ToString();
         }
 
         // ============================================================ общее

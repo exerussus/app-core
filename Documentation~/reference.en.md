@@ -88,6 +88,10 @@ Assets/App/
 
 The canonical UXML and controller are found by ID. On import and on `nexus app.generate`, the editor fills the UXML column, the action classes, and the count of non-button elements that carry an action (nested templates and fragment host contents are excluded, because the runner checks them separately). These columns are derived: Undo does not roll them back, and the validator reports a mismatch with the layout. A row built in code has no count, so the runner checks every element. The generated `.Elements.cs` half of a controller holds typed bindings for every named element and is regenerated on each UXML import. Keep names unique. Run `nexus app.validate` to check the project.
 
+### Controllers in other assemblies
+
+The `Generated/AppControllers.cs` factory compiles into the assembly of the `Assets/App` folder. A controller can live in its own assembly that references the App assembly, for example an asmref under a define (an admin panel only in the editor and admin builds, self-update only on mobile). For such an assembly the generator writes a separate factory, `AppControllers.<Assembly>.cs`, next to the first of its controllers by path. It registers through `AppControllers.Add`, and the runner asks it after the main factory. If the assembly is not in the build, neither is its factory, and the view works without a controller (check with `Runner.TryGetController`). Screen controllers are placed the same way. Generation deletes factories of assemblies that no longer have controllers, and `app.validate` checks every factory file against the registry.
+
 ## UXML layers and fragments
 
 ~~~xml
