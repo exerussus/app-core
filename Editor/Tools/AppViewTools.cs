@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text.RegularExpressions;
 using Exerussus.AppCore.Navigation;
+using Exerussus.AppCore.Screens;
 using Exerussus.AppCore.Views;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -15,26 +17,23 @@ using Object = UnityEngine.Object;
 namespace Exerussus.AppCore.Editor
 {
     /// <summary>
-    /// Операции над вью и раннером без окон и диалогов — для инструментов (CLI Nexus, автоматизация):
-    /// создать вью целиком (id → uxml → контроллер → объект в сцене под <see cref="AppRunner"/>), удалить,
-    /// перегенерировать, проверить, расставить объекты раннера. Ошибка — <see cref="AppToolException"/>.
+    /// Инструменты вью без окон и диалогов: создание, удаление, свойства в реестре, скрины, раннер, генерация.
+    /// Их зовут страница App в Nexus и команды <c>nexus app.*</c>.
     /// </summary>
+    /// <remarks>
+    /// В 7.0 вью — строки реестра (<see cref="NavigationSettings"/>), а не объекты сцены: инструменты пишут реестр,
+    /// вёрстку и код. В сцене только <see cref="AppRunner"/>.
+    /// </remarks>
     public static class AppViewTools
     {
-        // ============================================================ отчёт
+        // ============================================================ отчёт и опции
 
-        /// <summary>Что сделала операция: строки для человека, предупреждения, нужна ли компиляция.</summary>
         public sealed class Report
         {
             public readonly List<string> Lines = new();
             public readonly List<string> Warnings = new();
-
-            /// <summary>На диске изменился код (NavTargets, контроллер) — будет компиляция и перезагрузка домена.</summary>
             public bool NeedsCompile;
-
-            /// <summary>Сцена изменена и не сохранена.</summary>
             public bool SceneDirty;
-
             public string ScenePath;
             public string ObjectPath;
 
@@ -44,46 +43,28 @@ namespace Exerussus.AppCore.Editor
 
         public sealed class CreateOptions
         {
-            /// <summary>Сгенерировать контроллер и навесить его (после компиляции).</summary>
             public bool Controller;
 
-            /// <summary>Поставить объект в сцену под раннер (фрагмент — под вью-владельца).</summary>
-            public bool PlaceInScene = true;
-
-            /// <summary>Фрагмент: id страницы или попапа-владельца.</summary>
+            /// <summary>Владелец фрагмента: <c>page:id</c>, <c>popup:id</c> или просто id.</summary>
             public string Owner;
 
-            /// <summary>Фрагмент: id хоста (<c>FragmentHost host-id</c>) в вёрстке владельца.</summary>
             public string HostId;
-
-            /// <summary>Фрагмент: размонтировать при скрытии.</summary>
             public bool UnmountOnHide;
-
-            /// <summary>Страница: сделать стартовой (первой под раннером).</summary>
             public bool MakeDefault;
 
-            /// <summary>Сохранить сцену после изменений.</summary>
-            public bool SaveScene;
+            /// <summary>«Назад» страницы: <c>none</c>, <c>previous</c>, <c>page:id</c>. Пусто — не менять.</summary>
+            public string Back;
+
+            /// <summary>Курсор страницы: <c>keep</c>, <c>lock</c>, <c>unlock</c>. Пусто — не менять.</summary>
+            public string Cursor;
         }
 
         public sealed class DeleteOptions
         {
-            /// <summary>Удалить папку вью (uxml, контроллер, .Elements.cs).</summary>
             public bool Files = true;
-
-            /// <summary>Удалить даже с посторонними файлами в папке вью.</summary>
             public bool Force;
-
-            /// <summary>Убрать id из реестра.</summary>
             public bool Unregister = true;
-
-            /// <summary>Снять навигационный класс со всех uxml.</summary>
             public bool StripClasses;
-
-            /// <summary>Фрагмент: только у этого владельца.</summary>
-            public string Owner;
-
-            public bool SaveScene;
         }
 
         public sealed class ViewInfo
@@ -91,38 +72,41 @@ namespace Exerussus.AppCore.Editor
             public ViewKind Kind;
             public string Id;
             public bool Registered;
+            public int Position = -1;
             public string Uxml;
             public bool UxmlExists;
+            public bool TreeAssigned;
             public bool ControllerExists;
             public bool ControllerCompiled;
-            public List<string> SceneObjects = new();
+
+            public PageBackAction Back;
+            public string BackTarget;
+            public PageCursorMode Cursor;
+
+            public ViewKind OwnerKind;
+            public string Owner;
+            public string Host;
+            public bool UnmountOnHide;
         }
 
         // ============================================================ раннер
 
-        /// <summary>Раннер в открытых сценах. Нет или больше одного — исключение с пояснением.</summary>
         public static AppRunner FindRunner()
         {
-            var runners = Object.FindObjectsByType<AppRunner>(FindObjectsInactive.Include, FindObjectsSortMode.None)
+            var runners = Object.FindObjectsByType<AppRunner>(FindObjectsInactive.Include)
                 .Where(r => r != null && r.gameObject.scene.IsValid() && !EditorUtility.IsPersistent(r)).ToList();
+
             if (runners.Count == 1) return runners[0];
             if (runners.Count == 0) throw new AppToolException("В открытых сценах нет AppRunner — создайте: app.runner.create (или откройте сцену приложения).");
-            throw new AppToolException("AppRunner в открытых сценах несколько: " + string.Join(", ", runners.Select(PathOf)) + ".");
+            throw new AppToolException("AppRunner в открытых сценах несколько: " + string.Join(", ", runners.Select(r => PathOf(r))) + ".");
         }
 
         public static AppRunner TryFindRunner()
         {
-            try
-            {
-                return FindRunner();
-            }
-            catch (AppToolException)
-            {
-                return null;
-            }
+            try { return FindRunner(); }
+            catch (AppToolException) { return null; }
         }
 
-        /// <summary>Создать объект «App» с AppRunner (PanelRenderer добавляется сам) в активной сцене.</summary>
         public static AppRunner CreateRunner(string name, Report report)
         {
             if (TryFindRunner() != null) throw new AppToolException("AppRunner уже есть в сцене: " + PathOf(FindRunner()));
@@ -147,96 +131,99 @@ namespace Exerussus.AppCore.Editor
             return runner;
         }
 
-        /// <summary>Поля раннера, которые можно расставить объектами сцены.</summary>
-        public static readonly string[] RunnerObjectFields =
-            { "bootstrapper", "inputAdapter", "appServiceRegistry", "loadingScreen", "errorScreen", "criticalScreen" };
+        /// <summary>Поля раннера с объектами проекта (<c>[SerializeReference]</c>).</summary>
+        public static readonly string[] RunnerReferenceFields = { "bootstrapper", "inputAdapter", "appServiceRegistry" };
+
+        /// <summary>Тип объекта в поле раннера; <c>null</c> — пусто.</summary>
+        public static string RunnerFieldValue(AppRunner runner, string field)
+        {
+            var so = new SerializedObject(runner);
+            var prop = so.FindProperty(RunnerField(field).Name);
+            return prop?.managedReferenceValue?.GetType().FullName;
+        }
 
         /// <summary>
-        /// Поставить объект в поле раннера: найти компонент нужного типа под раннером или создать дочерний объект
-        /// с ним и назначить. Абстрактный тип поля (бутстраппер, адаптер ввода, реестр сервисов) — нужен
-        /// <paramref name="typeName"/> наследника.
+        /// Ставит в поле раннера новый объект типа <paramref name="typeName"/> (наследник типа поля). Пустой тип при
+        /// единственном наследнике — он. <c>none</c> — очистить поле.
         /// </summary>
-        public static Component SetRunnerObject(string field, string typeName, Report report)
+        public static object SetRunnerField(string field, string typeName, Report report)
         {
             var runner = FindRunner();
             var info = RunnerField(field);
-            var type = ResolveComponentType(info.FieldType, typeName);
-
-            var component = runner.GetComponentInChildren(type, true);
-            if (component == null)
-            {
-                var go = new GameObject(type.Name);
-                Undo.RegisterCreatedObjectUndo(go, "Create App Object");
-                Undo.SetTransformParent(go.transform, runner.transform, "Create App Object");
-                component = Undo.AddComponent(go, type);
-                report.Add($"создан {PathOf(component)} ({type.Name})");
-            }
-            else
-            {
-                report.Add($"найден {PathOf(component)} ({type.Name})");
-            }
-
-            // экран загрузки: своя вёрстка по канону, если поле пустое
-            if (component is Exerussus.AppCore.Screens.LoadingScreen && File.Exists(AppCorePaths.LoadingScreenPath))
-                AssignIfEmpty(component, "visualTree", AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(AppCorePaths.LoadingScreenPath), report);
 
             var so = new SerializedObject(runner);
-            var prop = so.FindProperty(info.Name);
-            if (prop == null) throw new AppToolException($"Поле раннера «{info.Name}» не сериализуется.");
-            prop.objectReferenceValue = component;
+            var prop = so.FindProperty(info.Name) ?? throw new AppToolException($"Поле раннера «{info.Name}» не сериализуется.");
+
+            if (string.Equals(typeName, "none", StringComparison.OrdinalIgnoreCase))
+            {
+                prop.managedReferenceValue = null;
+                so.ApplyModifiedProperties();
+                MarkSceneDirty(runner, report);
+                report.Add($"✓ AppRunner.{info.Name} очищено");
+                return null;
+            }
+
+            var type = ResolveType(info.FieldType, typeName);
+            var current = prop.managedReferenceValue;
+            if (current != null && current.GetType() == type)
+            {
+                report.Add($"AppRunner.{info.Name} уже {type.Name}");
+                return current;
+            }
+
+            var instance = Activator.CreateInstance(type);
+            Undo.RecordObject(runner, "Set AppRunner Field");
+            prop.managedReferenceValue = instance;
             so.ApplyModifiedProperties();
             MarkSceneDirty(runner, report);
-            report.Add($"✓ AppRunner.{info.Name} = {type.Name}");
-            return component;
+            report.Add($"✓ AppRunner.{info.Name} = {type.FullName}" + (current != null ? $" (было {current.GetType().Name}: поля прежнего объекта не перенесены)" : string.Empty));
+            return instance;
         }
 
         private static FieldInfo RunnerField(string field)
         {
-            foreach (var name in RunnerObjectFields)
+            foreach (var name in RunnerReferenceFields)
             {
                 if (!string.Equals(name, field, StringComparison.OrdinalIgnoreCase)) continue;
                 var f = typeof(AppRunner).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                 if (f != null) return f;
             }
 
-            throw new AppToolException($"Поле «{field}» не из списка: {string.Join(", ", RunnerObjectFields)}.");
+            throw new AppToolException($"Поле «{field}» не из списка: {string.Join(", ", RunnerReferenceFields)}. Скрины в 7.0 — в реестре: app.screen.set.");
         }
 
-        private static Type ResolveComponentType(Type baseType, string typeName)
+        private static Type ResolveType(Type baseType, string typeName)
         {
+            var candidates = TypeCache.GetTypesDerivedFrom(baseType)
+                .Where(t => !t.IsAbstract && !t.IsGenericType && !typeof(Object).IsAssignableFrom(t) && t.GetConstructor(Type.EmptyTypes) != null)
+                .ToList();
+
             if (string.IsNullOrWhiteSpace(typeName))
             {
-                if (!baseType.IsAbstract) return baseType;
-                var candidates = TypeCache.GetTypesDerivedFrom(baseType).Where(t => !t.IsAbstract && !t.IsGenericType).ToList();
                 if (candidates.Count == 1) return candidates[0];
                 throw new AppToolException(candidates.Count == 0
-                    ? $"Тип {baseType.Name} абстрактный, наследников нет — создайте класс-наследник."
-                    : $"Тип {baseType.Name} абстрактный — укажите наследника: {string.Join(", ", candidates.Select(t => t.Name))}.");
+                    ? $"Наследников {baseType.Name} нет — создайте класс-наследник ([Serializable], конструктор без параметров)."
+                    : $"Укажите тип (--type): {string.Join(", ", candidates.Select(t => t.FullName))}.");
             }
 
-            var all = TypeCache.GetTypesDerivedFrom(baseType).Append(baseType)
-                .Where(t => !t.IsAbstract && (t.Name == typeName || t.FullName == typeName)).Distinct().ToList();
+            var all = candidates.Where(t => t.Name == typeName || t.FullName == typeName).ToList();
             if (all.Count == 1) return all[0];
-            if (all.Count == 0) throw new AppToolException($"Нет неабстрактного типа «{typeName}», наследника {baseType.Name}.");
+            if (all.Count == 0) throw new AppToolException($"Нет неабстрактного класса «{typeName}», наследника {baseType.Name}, с конструктором без параметров.");
             throw new AppToolException($"«{typeName}» неоднозначен: {string.Join(", ", all.Select(t => t.FullName))}.");
         }
 
         // ============================================================ вью: создание
 
-        /// <summary>
-        /// Создать вью целиком: id в реестре (+ NavTargets, Navigation.uss), uxml по шаблону, по желанию
-        /// контроллер, объект в сцене с привязкой к id. Уже существующие части не трогаются.
-        /// </summary>
         public static Report CreateView(ViewKind kind, string id, CreateOptions options)
         {
             options ??= new CreateOptions();
             id = (id ?? string.Empty).Trim();
             var report = new Report();
 
-            // проверки — до любых изменений
-            if (kind == ViewKind.Fragment && options.PlaceInScene && string.IsNullOrWhiteSpace(options.Owner))
-                throw new AppToolException("Фрагменту нужен владелец: id страницы или попапа (--in).");
+            // Проверки — до любых изменений.
             if (options.MakeDefault && kind != ViewKind.Page) throw new AppToolException("Стартовой может быть только страница.");
+            if ((!string.IsNullOrEmpty(options.Back) || !string.IsNullOrEmpty(options.Cursor)) && kind != ViewKind.Page)
+                throw new AppToolException("«Назад» и курсор есть только у страниц.");
 
             var registered = AppCoreAssets.GetIds(kind).Contains(id);
             if (!registered)
@@ -245,11 +232,11 @@ namespace Exerussus.AppCore.Editor
                 if (problem != null) throw new AppToolException(problem);
             }
 
-            Transform parent = null;
-            if (options.PlaceInScene)
+            (ViewKind kind, string id) owner = default;
+            if (kind == ViewKind.Fragment)
             {
-                var runner = FindRunner();
-                parent = kind == ViewKind.Fragment ? FindOwner(options.Owner).transform : runner.transform;
+                if (string.IsNullOrWhiteSpace(options.Owner)) throw new AppToolException("Фрагменту нужен владелец: id страницы или попапа (--in).");
+                owner = ResolveOwner(options.Owner);
             }
 
             // 1. реестр
@@ -268,105 +255,52 @@ namespace Exerussus.AppCore.Editor
             var uxmlExisted = File.Exists(AppCorePaths.ViewUxmlPath(kind, id));
             if (!ViewScaffold.EnsureUxml(kind, id, out var uxmlPath)) throw new AppToolException("Не удалось создать вёрстку " + uxmlPath);
             report.Add((uxmlExisted ? "вёрстка есть: " : "✓ вёрстка: ") + uxmlPath);
+            if (AppRegistry.SyncOne(kind, id)) report.Add("✓ вёрстка проставлена в реестр");
 
-            // 3. объект в сцене
-            Component view = null;
-            if (parent != null)
+            // 3. свойства в реестре
+            if (kind == ViewKind.Fragment)
             {
-                view = FindView(kind, id, kind == ViewKind.Fragment ? parent : null);
-                if (view != null)
+                AppRegistry.EditFragment(id, row =>
                 {
-                    report.Add("объект есть: " + PathOf(view));
-                }
-                else
-                {
-                    var go = new GameObject(id);
-                    Undo.RegisterCreatedObjectUndo(go, "Create App View");
-                    Undo.SetTransformParent(go.transform, parent, "Create App View");
-                    go.transform.localPosition = Vector3.zero;
-                    view = Undo.AddComponent(go, ViewBinding.ComponentType(kind));
-                    ViewBinding.AssignId(view, id);
-                    report.Add("✓ объект: " + PathOf(view));
-                }
-
-                if (kind == ViewKind.Fragment)
-                {
-                    var so = new SerializedObject(view);
-                    if (!string.IsNullOrWhiteSpace(options.HostId)) so.FindProperty("hostId").stringValue = options.HostId.Trim();
-                    so.FindProperty("unmountOnHide").boolValue = options.UnmountOnHide;
-                    so.ApplyModifiedProperties();
-                }
-
-                if (options.MakeDefault)
-                {
-                    Undo.SetSiblingIndex(view.transform, 0, "Default App Page");
-                    report.Add("✓ стартовая страница (первая под раннером)");
-                }
-
-                ViewBinding.Sync(view, recordUndo: true);
-                MarkSceneDirty(view, report);
-                report.ObjectPath = PathOf(view);
+                    row.OwnerKind = owner.kind;
+                    row.Owner = owner.id;
+                    if (!string.IsNullOrWhiteSpace(options.HostId)) row.Host = options.HostId.Trim();
+                    row.UnmountOnHide = options.UnmountOnHide;
+                    return row;
+                });
+                report.Add($"✓ владелец: {KindName(owner.kind)} «{owner.id}»" + (string.IsNullOrWhiteSpace(options.HostId) ? string.Empty : $", хост «{options.HostId.Trim()}»"));
             }
 
-            // 4. контроллер
-            if (options.Controller) AddController(kind, id, view, report);
+            if (kind == ViewKind.Page && (!string.IsNullOrEmpty(options.Back) || !string.IsNullOrEmpty(options.Cursor) || options.MakeDefault))
+                report.Lines.AddRange(SetPageOptions(id, options.Back, options.Cursor, options.MakeDefault).Lines);
 
-            if (options.SaveScene) SaveScene(view != null ? (Component)view : null, report);
+            // 4. контроллер
+            if (options.Controller) AddController(kind, id, report);
             return report;
         }
 
-        /// <summary>Сгенерировать контроллер (если нет) и навесить на объект вью (сразу или после компиляции).</summary>
-        public static void AddController(ViewKind kind, string id, Component view, Report report)
+        /// <summary>Создаёт контроллер вью (если его нет), его <c>.Elements.cs</c> и обновляет фабрику.</summary>
+        public static void AddController(ViewKind kind, string id, Report report)
         {
             var path = AppCorePaths.ControllerPath(kind, id);
             var existed = File.Exists(path);
-            view ??= FindView(kind, id, null);
-
-            if (view != null)
-            {
-                var compiled = ViewBinding.FindControllerType(kind, id) != null;
-                ViewBinding.AttachOrGenerateController(view, allowGenerate: true);
-                if (compiled && File.Exists(AppCorePaths.ControllerElementsPath(kind, id)))
-                {
-                    report.Add($"✓ контроллер {AppNaming.ControllerName(id, kind)} навешан");
-                }
-                else
-                {
-                    report.NeedsCompile = true;
-                    report.Add($"✓ контроллер {(existed ? "есть" : "создан")}: {path} — навесится после компиляции");
-                }
-
-                MarkSceneDirty(view, report);
-                return;
-            }
-
             if (ViewCodeGenerator.GenerateController(kind, id, out var message)) report.NeedsCompile = true;
             report.Add((existed ? "контроллер есть: " : "✓ контроллер: ") + message);
-            report.Warn("Объекта вью в сцене нет — контроллер не навешан (создайте объект: app.create … без --no-scene).");
         }
 
         // ============================================================ вью: удаление
 
-        /// <summary>Удалить вью: объекты в сцене, папку вью, id из реестра; ссылки в коде — в предупреждения.</summary>
         public static Report DeleteView(ViewKind kind, string id, DeleteOptions options)
         {
             options ??= new DeleteOptions();
             id = (id ?? string.Empty).Trim();
             var report = new Report();
+
             var dir = AppCorePaths.ViewDir(kind, id);
-
             var registered = AppCoreAssets.GetIds(kind).Contains(id);
-            var views = ViewBinding.FindViewsInOpenScenes(kind).Where(v => ViewBinding.GetId(v) == id).ToList();
-            if (kind == ViewKind.Fragment && !string.IsNullOrWhiteSpace(options.Owner))
-            {
-                var owner = FindOwner(options.Owner).transform;
-                views = views.Where(v => v.transform.IsChildOf(owner)).ToList();
-            }
+            if (!registered && !AssetDatabase.IsValidFolder(dir))
+                throw new AppToolException($"Вью {kind} «{id}» нет: ни в реестре, ни на диске ({dir}).");
 
-            if (!registered && views.Count == 0 && !AssetDatabase.IsValidFolder(dir))
-                throw new AppToolException($"Вью {kind} «{id}» нет: ни в реестре, ни в сцене, ни на диске ({dir}).");
-
-            // посторонние файлы в папке вью — только с Force
             List<string> extra = null;
             if (options.Files && AssetDatabase.IsValidFolder(dir))
             {
@@ -375,23 +309,15 @@ namespace Exerussus.AppCore.Editor
                     throw new AppToolException($"В {dir} есть не только файлы вью: {string.Join(", ", extra)} — удалите их сами или добавьте --force.");
             }
 
-            // ссылки в коде — до удаления: после него проект может не собраться
+            // Ссылки в коде — до удаления: после него проект может не собраться.
             foreach (var hit in FindCodeReferences(kind, id, dir)) report.Warn("ссылка в коде: " + hit);
 
-            // 1. сцена (фрагменты внутри удаляемой страницы уходят вместе с ней)
-            foreach (var view in views)
-            {
-                if (view == null) continue;
-                var path = PathOf(view);
-                var nested = view.GetComponentsInChildren<AppFragment>(true).Where(f => f != view).Select(f => f.gameObject.name).ToList();
-                var scene = view.gameObject.scene;
-                Undo.DestroyObjectImmediate(view.gameObject);
-                if (scene.IsValid()) EditorSceneManager.MarkSceneDirty(scene);
-                report.SceneDirty = true;
-                report.Add("✓ удалён объект " + path + (nested.Count > 0 ? $" (с фрагментами: {string.Join(", ", nested)})" : string.Empty));
-            }
+            // Фрагменты удаляемого владельца остаются в реестре без владельца — предупреждаем.
+            var s = AppCoreAssets.FindNavigationSettings();
+            if (s != null && kind != ViewKind.Fragment)
+                foreach (var row in AppRegistry.Fragments(s).Where(r => r.OwnerKind == kind && r.Owner == id))
+                    report.Warn($"фрагмент «{row.Id}» остался без владельца — app.delete fragment {row.Id} или app.fragment.set {row.Id} --in …");
 
-            // 2. файлы
             if (options.Files && AssetDatabase.IsValidFolder(dir))
             {
                 var hadCode = File.Exists(AppCorePaths.ControllerPath(kind, id));
@@ -400,20 +326,22 @@ namespace Exerussus.AppCore.Editor
                 report.Add("✓ удалена папка " + dir + (extra != null && extra.Count > 0 ? $" (вместе с: {string.Join(", ", extra)})" : string.Empty));
             }
 
-            // 3. реестр
             if (options.Unregister && registered)
             {
-                var s = AppCoreAssets.FindNavigationSettings();
                 var cls = AppNavigation.ClassOf(s, kind, id);
                 var uses = cls != null && !options.StripClasses ? AppNavigation.CountClassUses(cls) : 0;
                 AppNavigation.Unregister(kind, id, options.StripClasses, out var stripped);
                 report.NeedsCompile = true;
-                report.Add($"✓ id «{id}» убран из реестра (NavTargets, Navigation.uss)");
+                report.Add($"✓ id «{id}» убран из реестра (NavTargets, Navigation.uss, фабрика)");
                 if (stripped > 0) report.Add($"✓ класс .{cls} снят в {stripped} uxml");
                 if (uses > 0) report.Warn($"класс .{cls} остался на {uses} элемент(ах) uxml — снять: --strip-classes");
             }
+            else if (options.Files)
+            {
+                // Контроллер удалён, id остался — фабрика не должна ссылаться на исчезнувший класс.
+                if (ViewCodeGenerator.WriteControllerFactory(AppCoreAssets.FindNavigationSettings(), out _)) report.NeedsCompile = true;
+            }
 
-            if (options.SaveScene && report.SceneDirty) SaveScene(null, report);
             return report;
         }
 
@@ -437,7 +365,6 @@ namespace Exerussus.AppCore.Editor
             return extra;
         }
 
-        /// <summary>Использования <c>NavTargets.X_Page</c> и класса контроллера в коде проекта (кроме папки вью).</summary>
         public static List<string> FindCodeReferences(ViewKind kind, string id, string excludeDir = null)
         {
             var hits = new List<string>();
@@ -450,16 +377,11 @@ namespace Exerussus.AppCore.Editor
                 var path = file.Replace('\\', '/');
                 if (exclude != null && path.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
                 if (string.Equals(path, AppCorePaths.NavTargetsPath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.Equals(path, AppCorePaths.ControllersFactoryPath, StringComparison.OrdinalIgnoreCase)) continue;
 
                 string[] lines;
-                try
-                {
-                    lines = File.ReadAllLines(path);
-                }
-                catch (IOException)
-                {
-                    continue;
-                }
+                try { lines = File.ReadAllLines(path); }
+                catch (IOException) { continue; }
 
                 for (var i = 0; i < lines.Length; i++)
                 {
@@ -472,150 +394,344 @@ namespace Exerussus.AppCore.Editor
             return hits;
         }
 
-        // ============================================================ страница: настройки
+        // ============================================================ свойства в реестре
 
-        /// <summary>Настройки страницы: «Назад» (none | previous | page:&lt;id&gt;), курсор, стартовая.</summary>
+        /// <summary>«Назад», курсор, стартовая страница.</summary>
         public static Report SetPageOptions(string id, string back, string cursor, bool makeDefault)
         {
             var report = new Report();
-            var view = FindView(ViewKind.Page, id, null) ?? throw new AppToolException($"Страницы «{id}» нет в открытых сценах.");
-            var so = new SerializedObject(view);
+            var s = AppRegistry.Require();
+            if (s.IndexOf(ViewKind.Page, id) < 0) throw new AppToolException($"Страница «{id}» не зарегистрирована.");
 
+            PageBackAction? backAction = null;
+            string backTarget = null;
             if (!string.IsNullOrWhiteSpace(back))
             {
                 var b = back.Trim();
                 if (b.StartsWith("page:", StringComparison.OrdinalIgnoreCase))
                 {
-                    var target = b.Substring(5).Trim();
-                    if (!AppCoreAssets.GetIds(ViewKind.Page).Contains(target)) throw new AppToolException($"Страница «{target}» не зарегистрирована.");
-                    so.FindProperty("backAction").enumValueIndex = (int)PageBackAction.ToPage;
-                    so.FindProperty("backPageId").stringValue = target;
+                    backTarget = b.Substring(5).Trim();
+                    if (s.IndexOf(ViewKind.Page, backTarget) < 0) throw new AppToolException($"Страница «{backTarget}» не зарегистрирована.");
+                    backAction = PageBackAction.ToPage;
                 }
                 else if (Enum.TryParse<PageBackAction>(b, true, out var action) && action != PageBackAction.ToPage)
                 {
-                    so.FindProperty("backAction").enumValueIndex = (int)action;
+                    backAction = action;
                 }
                 else
                 {
                     throw new AppToolException("--back: none, previous или page:<id>");
                 }
-
-                report.Add("✓ «Назад»: " + b);
             }
 
+            PageCursorMode? cursorMode = null;
             if (!string.IsNullOrWhiteSpace(cursor))
             {
                 if (!Enum.TryParse<PageCursorMode>(cursor.Trim(), true, out var mode)) throw new AppToolException("--cursor: keep, lock или unlock");
-                so.FindProperty("cursorMode").enumValueIndex = (int)mode;
-                report.Add("✓ курсор: " + mode);
+                cursorMode = mode;
             }
 
-            so.ApplyModifiedProperties();
+            if (backAction.HasValue || cursorMode.HasValue)
+            {
+                AppRegistry.EditPage(id, row =>
+                {
+                    if (backAction.HasValue)
+                    {
+                        row.Back = backAction.Value;
+                        row.BackTarget = backAction == PageBackAction.ToPage ? backTarget : string.Empty;
+                    }
+
+                    if (cursorMode.HasValue) row.Cursor = cursorMode.Value;
+                    return row;
+                });
+
+                if (backAction.HasValue) report.Add("✓ «Назад»: " + back.Trim());
+                if (cursorMode.HasValue) report.Add("✓ курсор: " + cursorMode.Value);
+            }
 
             if (makeDefault)
             {
-                Undo.SetSiblingIndex(view.transform, 0, "Default App Page");
-                report.Add("✓ стартовая страница");
+                AppRegistry.OrderPages(new[] { id });
+                AppNavigation.Regenerate();
+                report.NeedsCompile = true;
+                report.Add("✓ стартовая страница (первая в реестре)");
             }
 
-            MarkSceneDirty(view, report);
             return report;
         }
 
-        // ============================================================ обзор, генерация, проверка
+        /// <summary>Владелец, хост и <c>unmountOnHide</c> фрагмента.</summary>
+        public static Report SetFragmentOptions(string id, string owner, string host, bool? unmountOnHide)
+        {
+            var report = new Report();
+            var s = AppRegistry.Require();
+            if (s.IndexOf(ViewKind.Fragment, id) < 0) throw new AppToolException($"Фрагмент «{id}» не зарегистрирован.");
 
-        /// <summary>Все вью: зарегистрированные и найденные в сцене, с состоянием файлов.</summary>
+            (ViewKind kind, string id) resolved = default;
+            if (!string.IsNullOrWhiteSpace(owner)) resolved = ResolveOwner(owner);
+
+            AppRegistry.EditFragment(id, row =>
+            {
+                if (resolved.id != null)
+                {
+                    row.OwnerKind = resolved.kind;
+                    row.Owner = resolved.id;
+                }
+
+                if (host != null) row.Host = host.Trim();
+                if (unmountOnHide.HasValue) row.UnmountOnHide = unmountOnHide.Value;
+                return row;
+            });
+
+            if (resolved.id != null) report.Add($"✓ владелец: {KindName(resolved.kind)} «{resolved.id}»");
+            if (host != null) report.Add(host.Trim().Length == 0 ? "✓ хост: единственный хост владельца" : $"✓ хост: «{host.Trim()}»");
+            if (unmountOnHide.HasValue) report.Add("✓ unmountOnHide: " + (unmountOnHide.Value ? "да" : "нет"));
+            return report;
+        }
+
+        /// <summary>
+        /// Скрин в реестре: вёрстка, тип контроллера, тайминги, выключение. <paramref name="clear"/> — вернуть
+        /// по умолчанию (своя вёрстка по канону или стандартная пакета).
+        /// </summary>
+        public static Report SetScreen(ScreenKind kind, string uxml, string controllerType, float? fadeSeconds, bool clear,
+                                       float? showDelay = null, float? minVisible = null, bool? off = null)
+        {
+            var report = new Report();
+            var s = AppRegistry.Require();
+
+            if (clear)
+            {
+                AppRegistry.SetScreen(kind, NavigationSettings.ScreenRow.Default(kind));
+                foreach (var line in AppScreens.Sync(s, out _)) report.Add(line);
+                report.NeedsCompile = ViewCodeGenerator.WriteControllerFactory(s, out _);
+                report.Add($"✓ скрин {AppScreens.Name(kind)}: по умолчанию");
+                return report;
+            }
+
+            var row = s.GetScreen(kind);
+
+            if (off.HasValue)
+            {
+                row.Off = off.Value;
+                report.Add(off.Value ? $"✓ скрин {AppScreens.Name(kind)} выключен" : $"✓ скрин {AppScreens.Name(kind)} включён");
+            }
+
+            if (uxml != null)
+            {
+                if (uxml.Trim().Length == 0)
+                {
+                    row.Tree = null;
+                }
+                else
+                {
+                    var tree = AssetDatabase.LoadAssetAtPath<VisualTreeAsset>(uxml.Trim());
+                    row.Tree = tree != null ? tree : throw new AppToolException($"Вёрстки {uxml} нет.");
+                }
+
+                report.Add("✓ вёрстка: " + (row.Tree != null ? uxml.Trim() : "по умолчанию"));
+            }
+
+            if (controllerType != null)
+            {
+                var type = controllerType.Trim();
+                if (type.Length == 0 || string.Equals(type, "none", StringComparison.OrdinalIgnoreCase))
+                {
+                    row.ControllerType = string.Empty;
+                    report.Add("✓ контроллер: нет (поведение по умолчанию)");
+
+                    // Канон главнее пустой строки: файл по канону вернёт контроллер при этой же сверке.
+                    var canonicalPath = AppCorePaths.ScreenControllerPath(kind);
+                    if (File.Exists(canonicalPath))
+                        report.Warn($"{canonicalPath} есть — контроллер по канону подключится снова; чтобы остаться без контроллера, удалите файл");
+                }
+                else
+                {
+                    var expected = kind switch
+                    {
+                        ScreenKind.Loading => typeof(LoadingScreenController),
+                        ScreenKind.Error => typeof(ErrorScreenController),
+                        _ => typeof(CriticalScreenController),
+                    };
+
+                    var resolved = ResolveType(expected, type);
+                    row.ControllerType = resolved.FullName;
+                    report.Add("✓ контроллер: " + resolved.FullName);
+                }
+
+            }
+
+            if (fadeSeconds.HasValue)
+            {
+                row.FadeSeconds = Mathf.Max(0f, fadeSeconds.Value);
+                report.Add("✓ затухание: " + row.FadeSeconds.ToString("0.##", CultureInfo.InvariantCulture) + " с");
+            }
+
+            if (showDelay.HasValue)
+            {
+                row.ShowDelay = Mathf.Max(0f, showDelay.Value);
+                report.Add("✓ порог показа: " + row.ShowDelay.ToString("0.##", CultureInfo.InvariantCulture) + " с");
+            }
+
+            if (minVisible.HasValue)
+            {
+                row.MinVisible = Mathf.Max(0f, minVisible.Value);
+                report.Add("✓ минимум показа: " + row.MinVisible.ToString("0.##", CultureInfo.InvariantCulture) + " с");
+            }
+
+            AppRegistry.SetScreen(kind, row);
+
+            // Снятая вёрстка или включённый скрин — снова стандартная или своя по канону.
+            var synced = AppScreens.Sync(s, out var controllersChanged);
+            foreach (var line in synced) report.Add(line);
+            if (controllerType != null || controllersChanged)
+                report.NeedsCompile = ViewCodeGenerator.WriteControllerFactory(AppRegistry.Require(), out _);
+            return report;
+        }
+
+        /// <summary>Порядок страниц: перечисленные — первыми. Первая — стартовая.</summary>
+        public static Report OrderPages(IReadOnlyList<string> ids)
+        {
+            var report = new Report();
+            AppRegistry.OrderPages(ids);
+            report.Add(AppNavigation.Regenerate());
+            report.NeedsCompile = true;
+            report.Add("✓ порядок страниц: " + string.Join(", ", AppCoreAssets.GetIds(ViewKind.Page)));
+            return report;
+        }
+
+        // ============================================================ обзор, генерация
+
         public static List<ViewInfo> ListViews()
         {
             var list = new List<ViewInfo>();
-            foreach (ViewKind kind in Enum.GetValues(typeof(ViewKind)))
-            {
-                var byId = new Dictionary<string, ViewInfo>(StringComparer.Ordinal);
-                foreach (var id in AppCoreAssets.GetIds(kind)) byId[id] = Info(kind, id, true);
-                foreach (var view in ViewBinding.FindViewsInOpenScenes(kind))
-                {
-                    var id = ViewBinding.GetId(view);
-                    if (string.IsNullOrEmpty(id)) id = "(без id) " + view.gameObject.name;
-                    if (!byId.TryGetValue(id, out var info)) byId[id] = info = Info(kind, id, false);
-                    info.SceneObjects.Add(PathOf(view));
-                }
+            var s = AppCoreAssets.FindNavigationSettings();
+            if (s == null) return list;
 
-                list.AddRange(byId.Values);
+            for (var i = 0; i < s.Pages.Count; i++)
+            {
+                var row = s.GetPage(i);
+                var info = Info(ViewKind.Page, row.Id, i, row.Tree != null);
+                info.Back = row.Back;
+                info.BackTarget = row.BackTarget;
+                info.Cursor = row.Cursor;
+                list.Add(info);
+            }
+
+            for (var i = 0; i < s.Popups.Count; i++)
+            {
+                var row = s.GetPopup(i);
+                list.Add(Info(ViewKind.Popup, row.Id, i, row.Tree != null));
+            }
+
+            for (var i = 0; i < s.Fragments.Count; i++)
+            {
+                var row = s.GetFragment(i);
+                var info = Info(ViewKind.Fragment, row.Id, i, row.Tree != null);
+                info.OwnerKind = row.OwnerKind;
+                info.Owner = row.Owner;
+                info.Host = row.Host;
+                info.UnmountOnHide = row.UnmountOnHide;
+                list.Add(info);
             }
 
             return list;
         }
 
-        private static ViewInfo Info(ViewKind kind, string id, bool registered) => new()
+        private static ViewInfo Info(ViewKind kind, string id, int position, bool treeAssigned) => new()
         {
             Kind = kind,
             Id = id,
-            Registered = registered,
+            Registered = true,
+            Position = position,
             Uxml = AppCorePaths.ViewUxmlPath(kind, id),
             UxmlExists = File.Exists(AppCorePaths.ViewUxmlPath(kind, id)),
+            TreeAssigned = treeAssigned,
             ControllerExists = File.Exists(AppCorePaths.ControllerPath(kind, id)),
-            ControllerCompiled = ViewBinding.FindControllerType(kind, id) != null,
+            ControllerCompiled = FindControllerType(kind, id) != null,
         };
 
+        /// <summary>Скомпилированный тип контроллера вью по канону имени; <c>null</c> — нет.</summary>
+        public static Type FindControllerType(ViewKind kind, string id)
+        {
+            var name = AppNaming.ControllerName(id, kind);
+            var ns = AppCorePaths.ControllersNamespace(kind);
+            Type byName = null;
+
+            foreach (var t in TypeCache.GetTypesDerivedFrom<AppViewController>())
+            {
+                if (t.Name != name) continue;
+                if (t.Namespace == ns) return t;
+                byName ??= t;
+            }
+
+            return byName;
+        }
+
         /// <summary>
-        /// Перегенерировать всё выводимое: навигацию (записи, Navigation.uss, NavTargets), половины контроллеров
-        /// с элементами, привязку вью открытых сцен к канону.
+        /// Всё сгенерированное — к реестру: записи навигации, Navigation.uss, вёрстка и классы действий в реестре,
+        /// NavTargets, фабрика контроллеров, <c>.Elements.cs</c> всех вью.
         /// </summary>
         public static Report GenerateAll()
         {
             var report = new Report();
-            var navTargetsBefore = File.Exists(AppCorePaths.NavTargetsPath) ? File.ReadAllText(AppCorePaths.NavTargetsPath) : null;
+            var before = Snapshot();
+            var s = AppCoreAssets.FindNavigationSettings();
+            if (s != null) foreach (var line in AppScreens.Sync(s, out _)) report.Add(line);
             report.Add(AppNavigation.Regenerate());
-            var navTargetsAfter = File.Exists(AppCorePaths.NavTargetsPath) ? File.ReadAllText(AppCorePaths.NavTargetsPath) : null;
-            if (navTargetsBefore != navTargetsAfter) report.NeedsCompile = true;
 
             var elements = 0;
-            foreach (ViewKind kind in Enum.GetValues(typeof(ViewKind)))
+            foreach (var kind in new[] { ViewKind.Page, ViewKind.Popup, ViewKind.Fragment })
                 foreach (var id in AppCoreAssets.GetIds(kind))
                     if (ViewCodeGenerator.RegenerateElements(kind, id, out _))
                         elements++;
-            if (elements > 0) report.NeedsCompile = true;
+
             report.Add($"✓ .Elements.cs обновлено: {elements}");
-
-            var synced = 0;
-            foreach (ViewKind kind in Enum.GetValues(typeof(ViewKind)))
-                foreach (var view in ViewBinding.FindViewsInOpenScenes(kind))
-                    if (!string.IsNullOrEmpty(ViewBinding.GetId(view)) && ViewBinding.Sync(view, recordUndo: true))
-                    {
-                        synced++;
-                        report.SceneDirty = true;
-                    }
-
-            report.Add($"✓ вью приведено к канону: {synced}");
+            if (elements > 0 || before != Snapshot()) report.NeedsCompile = true;
             return report;
+        }
+
+        private static string Snapshot()
+        {
+            var a = File.Exists(AppCorePaths.NavTargetsPath) ? File.ReadAllText(AppCorePaths.NavTargetsPath) : string.Empty;
+            var b = File.Exists(AppCorePaths.ControllersFactoryPath) ? File.ReadAllText(AppCorePaths.ControllersFactoryPath) : string.Empty;
+            return a + "\n" + b;
         }
 
         // ============================================================ общее
 
-        /// <summary>Вью вида с id в открытых сценах (фрагмент — внутри <paramref name="within"/>, если задан).</summary>
-        public static Component FindView(ViewKind kind, string id, Transform within)
+        /// <summary>Владелец фрагмента: <c>page:id</c>, <c>popup:id</c> или id, однозначный среди страниц и попапов.</summary>
+        public static (ViewKind kind, string id) ResolveOwner(string owner)
         {
-            foreach (var view in ViewBinding.FindViewsInOpenScenes(kind))
+            var value = (owner ?? string.Empty).Trim();
+            var pages = AppCoreAssets.GetIds(ViewKind.Page);
+            var popups = AppCoreAssets.GetIds(ViewKind.Popup);
+
+            if (value.StartsWith("page:", StringComparison.OrdinalIgnoreCase))
             {
-                if (ViewBinding.GetId(view) != id) continue;
-                if (within != null && !view.transform.IsChildOf(within)) continue;
-                return view;
+                var id = value.Substring(5).Trim();
+                return pages.Contains(id) ? (ViewKind.Page, id) : throw new AppToolException($"Страница «{id}» не зарегистрирована.");
             }
 
-            return null;
+            if (value.StartsWith("popup:", StringComparison.OrdinalIgnoreCase))
+            {
+                var id = value.Substring(6).Trim();
+                return popups.Contains(id) ? (ViewKind.Popup, id) : throw new AppToolException($"Попап «{id}» не зарегистрирован.");
+            }
+
+            var isPage = pages.Contains(value);
+            var isPopup = popups.Contains(value);
+            if (isPage && isPopup) throw new AppToolException($"«{value}» — и страница, и попап: укажите page:{value} или popup:{value}.");
+            if (isPage) return (ViewKind.Page, value);
+            if (isPopup) return (ViewKind.Popup, value);
+            throw new AppToolException($"Владелец «{value}» (страница или попап) не зарегистрирован.");
         }
 
-        /// <summary>Владелец фрагмента: страница, иначе попап с этим id.</summary>
-        public static Component FindOwner(string ownerId)
+        public static string KindName(ViewKind kind) => kind switch
         {
-            var id = (ownerId ?? string.Empty).Trim();
-            var page = FindView(ViewKind.Page, id, null);
-            var popup = FindView(ViewKind.Popup, id, null);
-            if (page != null && popup != null) throw new AppToolException($"«{id}» — и страница, и попап: укажите владельца однозначно (page:{id} или popup:{id}).");
-            if (id.StartsWith("page:", StringComparison.OrdinalIgnoreCase)) page = FindView(ViewKind.Page, id.Substring(5), null);
-            if (id.StartsWith("popup:", StringComparison.OrdinalIgnoreCase)) popup = FindView(ViewKind.Popup, id.Substring(6), null);
-            return page != null ? page : popup != null ? popup : throw new AppToolException($"Владелец «{id}» (страница или попап) не найден в открытых сценах.");
-        }
+            ViewKind.Popup => "popup",
+            ViewKind.Fragment => "fragment",
+            _ => "page",
+        };
 
         public static string PathOf(Component c)
         {
@@ -641,38 +757,6 @@ namespace Exerussus.AppCore.Editor
             report.ScenePath = go.scene.path;
         }
 
-        private static void SaveScene(Component c, Report report)
-        {
-            var scene = c != null ? c.gameObject.scene : UnityEngine.SceneManagement.SceneManager.GetActiveScene();
-            if (string.IsNullOrEmpty(scene.path))
-            {
-                report.Warn("Сцена без пути — не сохранена (сохраните её с именем).");
-                return;
-            }
-
-            if (EditorSceneManager.SaveScene(scene))
-            {
-                report.SceneDirty = false;
-                report.Add("✓ сцена сохранена: " + scene.path);
-            }
-            else
-            {
-                report.Warn("Сцена не сохранена: " + scene.path);
-            }
-        }
-
-        private static void AssignIfEmpty(Component component, string property, Object value, Report report)
-        {
-            if (value == null) return;
-            var so = new SerializedObject(component);
-            var prop = so.FindProperty(property);
-            if (prop == null || prop.propertyType != SerializedPropertyType.ObjectReference || prop.objectReferenceValue != null) return;
-            prop.objectReferenceValue = value;
-            so.ApplyModifiedProperties();
-            report.Add($"✓ {component.GetType().Name}.{property} = {AssetDatabase.GetAssetPath(value)}");
-        }
-
-        /// <summary>Назначить ассет в первое пустое подходящее по типу поле-ссылку компонентов объекта.</summary>
         private static bool AssignFirstReference(GameObject go, Object asset)
         {
             var typeName = asset.GetType().Name;
@@ -695,7 +779,6 @@ namespace Exerussus.AppCore.Editor
         }
     }
 
-    /// <summary>Операция инструмента не выполнена: сообщение — для человека.</summary>
     public sealed class AppToolException : Exception
     {
         public AppToolException(string message) : base(message)

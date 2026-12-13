@@ -1,29 +1,34 @@
 # AppCore reference
 
-[English README](../README.md) · [Русская версия](./reference.ru.md)
+[English README](../README.md) | [Русская версия](./reference.ru.md) | [Migration from 6.x](./migration-7.0.en.md)
 
-AppCore provides the application lifecycle and view system for Unity UI Toolkit. This reference covers AppCore 6.x.
+AppCore provides the application lifecycle and view system for Unity UI Toolkit: boot, page navigation, a popup stack, fragments, standard screens, application restart, and the safe area. This reference covers AppCore 7.0: views are registry rows instead of scene objects, and the runner keeps its state in flat arrays.
 
 ## Repository layout
 
 | Path | Contents |
 | --- | --- |
-| `Runtime/AppRunner*.cs` | Boot, page navigation, popups, screens, safe area, view bindings, and the version overlay |
-| `Runtime/Boot/` and `Runtime/Services/` | Bootstrap hooks, boot state, and application services |
-| `Runtime/Navigation/` and `Runtime/Views/` | View IDs, navigation settings, pages, popups, fragments, and controllers |
-| `Runtime/Screens/`, `Runtime/Layout/`, and `Runtime/Input/` | Loading and error overlays, frame geometry, safe-area insets, and input |
-| `Runtime/Signals/`, `Runtime/Audio/`, and `Runtime/Localization/` | Application signals, sound catalogs, and localized strings |
+| `Runtime/AppRunner*.cs` | Boot, navigation, popups, fragments, view mounting, screens, restart, layers, safe area, and the version overlay |
+| `Runtime/Boot/` and `Runtime/Services/` | Bootstrap hooks, boot state, restart reason and carry-over, service interfaces |
+| `Runtime/Navigation/` and `Runtime/Views/` | The view registry, view IDs, controllers, the generated controller factory, layers, and `Bleed` |
+| `Runtime/Screens/` | Screen host, screen controllers, name contract, and the standard layouts in `Defaults/` |
+| `Runtime/Layers/`, `Runtime/Primitives/`, `Runtime/Layout/`, `Runtime/Input/` | Layer stack, `UiRing` and `UiShapes`, frame geometry, safe-area insets, input |
+| `Runtime/Signals/`, `Runtime/Audio/`, `Runtime/Localization/` | Application signals, sound catalogs, localized strings |
+| `Runtime/UI/` | The UI kit (separate assembly, requires LitMotion) |
 | `Runtime/Deck/` and `Runtime/Analytics/` | AppDeck and the analytics queue |
-| `Editor/` | Inspectors, generators, validation, build hooks, and editor tooling |
-| `Tests/Editor/` | Edit Mode tests |
+| `Editor/` | Registry sync, generators, validation, build hooks, the Nexus App page |
+| `Tests/Editor/` | Edit Mode tests (`Exerussus.AppCore.Tests`) |
+| `Tests/Runtime/` | Play Mode tests on a real `AppRunner` (`Exerussus.AppCore.Tests.Runtime`) |
 
-Public types follow the subsystem layout. The partial `AppRunner` files group related state and behavior by responsibility.
+Most namespaces follow the folder. Exceptions: `Boot` (`AppCarryOver`, `RestartReason`, `RestartInfo`) uses `Exerussus.AppCore`, `Primitives` (`UiRing`, `UiShapes`) uses `Exerussus.AppCore.UI`, everything under `Deck/` uses `Exerussus.AppCore.Deck`, and the dropdown attributes have no namespace.
 
-## Pages, popups, and screens
+## Key concepts
 
-Pages and popups register with the runner, receive dependencies, and participate in navigation. Fragments provide replaceable content inside a page or popup. Loading, error, and critical screens are self-contained overlays. They receive their inputs through serialized fields or `Show(...)` arguments, so they can run before the dependency container is ready.
-
-`ErrorScreen` can be dismissed. `CriticalScreen` offers a restart or quit action. `LoadingScreen.Text` resolves keys prefixed with `^` and updates when the language changes. `LoadingScreen.IsVisible` reports the requested visibility during a fade. `SetForceScreen` uses that state.
+- **Registry.** `Assets/App/Settings/NavigationSettings.asset` is the single source of truth for views. Pages, popups, fragments, and screens are its rows, stored as columns: UXML, Back action, cursor mode, fragment owner and host, action classes, and so on. The scene holds one application object, `AppRunner`.
+- **View.** A page, popup, or fragment: a registry row, a layout, and an optional controller.
+- **Controller.** A plain class, `public sealed partial class <Type><Kind>Controller : App<Kind>Controller`, not a MonoBehaviour. A generated factory creates it, and it receives `[Inject]` dependencies.
+- **View IDs.** `PageId`, `PopupId`, and `FragmentId` hold a dense index; use the `NavTargets.X_Page` constants. The index lives only in memory. To store a view, store its string ID (`GetViewId`, `TryFindPage`).
+- **Screen.** Loading, error, or critical. A screen never touches the dependency container, so it works at any boot stage, including a failure in DI registration itself.
 
 ## Boot sequence
 
@@ -32,24 +37,38 @@ CoveringScreen → PreBootstrap → RegisteringServices → InitializingCore
                → InitializingServices → PostBootstrap → Ready
 ~~~
 
-The runner registers pages and popups in `InitializingCore`. A service can therefore open a popup during its own asynchronous initialization. Use `AppBootstrapper.PreInitialize` and `PostInitialize` to extend the boot sequence.
+Views register in `InitializingCore`, before services initialize asynchronously, so a service can open a popup from its own `Initialize`. Synchronous steps run back to back in one frame. Use `AppBootstrapper.PreInitialize` and `PostInitialize` to extend the sequence.
 
-- `Failed` means a step threw or timed out. The runner shows the critical screen.
+- `Failed` means a step threw or timed out. The runner shows the critical screen with restart and quit; exception details appear in the editor and development builds.
 - `Halted` means a service intentionally stopped boot with `BootHaltException`. The initiating service supplies its own screen.
-- `stepTimeoutSeconds` sets a watchdog for individual asynchronous steps. Set it to zero to disable the watchdog.
+- `stepTimeoutSeconds` sets a watchdog for asynchronous steps. Zero disables it.
+- `IAppServiceTick` ticks from service registration in any boot state; `IAppServiceUpdate` ticks after `Ready`.
 
 ## Mounting and controller lifetime
 
-Pages instantiate their UXML on first navigation by default. Enable `prewarmPages` to mount all pages after service initialization. The mount event still reaches service subscribers.
+A view mounts its UXML on first show by default. Enable `prewarmPages` to mount all pages after service initialization.
 
 ~~~text
-PreInitialize → registration → dependency injection → Mount
-→ BindElements() → Initialize() → manipulators → OnPageMounted → OnActivate
+controller created by the factory → [Inject]
+first mount: CloneTree → one tree walk (names → slots, fragment hosts, texts) → BindElements()
+→ Initialize() → action pass → manipulators → OnPageMounted
+enter: OnActivate → OnShow        leave: OnHide → [loading screen] → OnDeactivate
+teardown: OnUnmount → MountToken and Track subscriptions are cancelled
 ~~~
 
-Controllers receive dependencies before mounting. Both services and `Root` are available in `Initialize()`. Use `Track(IDisposable)` for subscriptions and `MountToken` for operations tied to mounted UXML. `OnUnmount()` runs just before teardown. Pages and popups tear down when their GameObjects are destroyed. A fragment also tears down on `Unmount`, including when `unmountOnHide` is set. Use `AppRunner.LifetimeToken` for work that belongs to the runner.
+Use `Track(IDisposable)` for subscriptions and `MountToken` for work tied to the mounted layout. `AppRunner.LifetimeToken` is cancelled when the runner is destroyed and when the application restarts. A controller that needs a frame implements `IViewTick`; only visible views tick.
 
-Opening a popup that already sits at the top of the stack is a no-op. A request for a popup already lower in the stack is rejected with a warning.
+Opening a popup that already sits at the top of the stack is a no-op. A request for a popup lower in the stack is rejected with a warning.
+
+## Actions
+
+Declarative navigation uses classes in the layout: `to-<id>__navigation` for a page, `open-<id>__navigation` for a popup, `to-back-page__navigation` for Back, and `signal-button` (the signal ID is the element name) or `SignalButton` for signals.
+
+- **A button** runs its action from its own `clicked`, as in 6.x: after the controller's handlers, the same way for mouse, touch, keyboard, and gamepad, and regardless of click propagation. A button is checked against every action class in the project, including buttons created in `Initialize` and classes added there.
+- **Any element with an action class gets the action**, not only buttons: a dimmer, a card. Such elements come from the view's layout only (elements created in code get actions only if they are buttons). Click and submit bubble to the view root, which has two handlers with no closure per element. A completed action stops the event, so a fragment's owner view does not fire as well.
+- **Back on a non-button element is a dimmer**: it fires only when the click lands on the element itself, not on the panel inside it. The dimmer can be the panel's parent or its sibling.
+- **A control keeps the click**: buttons (even without focus), fields, toggles, and sliders. A toggle inside a card does not trigger the card. Selectable text is not a control.
+- A disabled element does nothing; actions are ignored during a restart.
 
 ## Project layout
 
@@ -57,19 +76,17 @@ AppCore resolves project assets under `Assets/App/` using `AppCorePaths`.
 
 ~~~text
 Assets/App/
-├── Settings/          NavigationSettings.asset, BuildInfo.asset, TextSettings.asset, build-config.json
+├── Settings/          NavigationSettings.asset (registry), BuildInfo.asset, TextSettings.asset, build-config.json
 ├── Pages/<Type>/      <id>.uxml, <Type>PageController.cs, <Type>PageController.Elements.cs
 ├── Popups/<Type>/     <id>.uxml, <Type>PopupController.cs, generated bindings
 ├── Fragments/<Type>/  <id>.uxml, <Type>FragmentController.cs, generated bindings
+├── Screens/<Kind>/    optional custom screen <kind>.uxml and App<Kind>ScreenController.cs
 ├── Styles/            generated Navigation.uss, Tags.uss, AppStyle.uss
-├── Containers/        layout templates
 ├── UIToolkit/         Panel Settings, text settings, AppTheme.tss
-└── Generated/         NavTargets.cs, LocKeys.cs and other catalog output
+└── Generated/         NavTargets.cs, AppControllers.cs, LocKeys.cs
 ~~~
 
-The editor assigns the project's single `NavigationSettings` and `BuildInfo` assets to `AppRunner`. Register each view ID before scaffolding. The `AppPage`, `AppPopup`, and `AppFragment` inspectors derive the GameObject name, UXML path, and controller type from the selected ID. The first page under `AppRunner` is the initial page.
-
-The generated `.Elements.cs` half of a partial controller holds typed bindings for every named element. UXML imports regenerate it. Keep names unique and put controller logic in the hand-written half. Run **Exerussus → App → Validate** to check the views and **Sync Views** to regenerate their bindings and navigation data.
+The canonical UXML and controller are found by ID. On import and on `nexus app.generate`, the editor fills the UXML column, the action classes, and the count of non-button elements that carry an action (nested templates and fragment host contents are excluded, because the runner checks them separately). These columns are derived: Undo does not roll them back, and the validator reports a mismatch with the layout. A row built in code has no count, so the runner checks every element. The generated `.Elements.cs` half of a controller holds typed bindings for every named element and is regenerated on each UXML import. Keep names unique. Run `nexus app.validate` to check the project.
 
 ## UXML layers and fragments
 
@@ -84,19 +101,62 @@ The generated `.Elements.cs` half of a partial controller holds typed bindings f
 </ui:UXML>
 ~~~
 
-`FullLayer` reaches the frame edges. `SafeLayer` applies safe-area insets. Either layer can be omitted. Trees without explicit layers are placed in a safe layer, and `Root.Q(...)` can query elements from both layers. Place `<ac:FragmentHost host-id="hud" />` in the owner's UXML. The fragment uses the layer of its host.
+`FullLayer` reaches the frame edges and holds backgrounds only; the validator reports text and controls placed there. `SafeLayer` applies safe-area insets. Either layer can be omitted; a tree without layers is fully safe. `<ac:Bleed sides="Top">` extends a safe element's background to the physical edge. Place `<ac:FragmentHost host-id="hud" />` in the owner's UXML; the fragment uses its host's layer.
+
+## Layer stack
+
+`AppLayerOrder`: World 100, Hud 200, Pages 300, Popups 400, Modal 500, Notices 600, Tooltip 700, Drag 800, Screens 900, Debug 1000. A layer is an `AppLayer` with the fields `Root`, `Full` (a `FullLayer`), and `Safe` (a `SafeLayer`). A service creates its own layer with `Runner.EnsureLayer(order, name)`, and the layer takes its place in the stack. `nexus ui.layers` prints the stack, live in Play Mode.
+
+## Screens
+
+The core has three screens: loading, error (dismissible), and critical (terminal). A registry row holds the layout, controller, fade, show delay, minimum visible time, and an off switch.
+
+1. **Do nothing.** The editor assigns the package's standard layout (`Runtime/Screens/Defaults`).
+2. **Restyle.** `nexus app.screen.scaffold loading|error|critical|all [--controller]` copies it to `Assets/App/Screens/<Kind>/<kind>.uxml`. A layout and an `App.Screens.App<Kind>ScreenController` at that path are picked up automatically; deleting them restores the standard ones.
+3. **Replace.** Use your own layout with the contract names.
+
+Name contract (`ScreenNames`), no controller required: loading uses `progress` (`UiRing` or `ProgressBar`) and `status`; error uses `message` and `close`; critical uses `title`, `message`, `details`, `reboot`, and `quit`. Names bind only for their own screen kind: `close` on the critical screen does not hide it. Empty captions get built-in strings, and `details` is shown only in the editor and development builds. On show, focus goes to Close on the error screen (unless a visible critical screen covers it) and to Restart on the critical screen. An error or critical screen requested before the screens mount appears right after they do.
+
+Loading: a 0.15 s show delay (for `SetForceScreen` only), a 0.4 s minimum visible time, boot progress driven by the runner, `Runner.SetLoadingProgress(fraction, status)` for project loads, and a spinning ring for unknown progress. A transition with a screen that starts during the delay shows the screen at once.
+
+`SetForceScreen(true/false)` keeps the screen up over navigation. A true/false pair over a screen already held by boot or a transition does not remove it; its owner does. A single false without a true removes the boot screen too, which is how a service shows a gate popup from `Initialize` (popups sit below screens).
+
+Control screens through the runner: `ShowError(message)` and `OnErrorDismissed`, `ShowCritical(message, canReboot, onReboot)` and `ShowCritical(message, exception)`, `HideCritical()`, `CriticalQuit`, `SetForceScreen`, `IsLoadingScreenVisible`. A custom `onReboot` runs once, and the critical screen hides before it; Quit still works if the custom restart fails. Screen controllers are plain classes: `OnMount`/`OnUnmount`, `LoadingScreenController` (`OnShow`, `OnHide`, `OnProgress`, and `OnInterrupted` when a show or hide is superseded, so you can stop your animation), `ErrorScreenController`, and `CriticalScreenController`. An exception in a screen controller is logged; the screen still shows and hides, and input is not blocked.
+
+The canonical controller is connected only if its file declares `App.Screens.App<Kind>ScreenController` with the right base type; otherwise the sync report warns. `--controller none` does not disable it while the file exists. `--controller` and `--clear` refuse to run in Play Mode, and a sync skipped in Play Mode runs on exit.
+
+## Application restart
+
+`Runner.Restart(reason, message, carry)` takes the application back to the very beginning, as if it had been launched again: welcome, login, update. Reasons are `User`, `Critical` (the critical screen's button), `Update`, `Server`, and `Custom`.
+
+1. Call it from any thread; a second request during a restart merges with the first (the first reason wins, carry-over is added).
+2. Boot, navigation, and `LifetimeToken` are cancelled at once; input is closed.
+3. Error and critical screens hide, the loading screen appears instantly, and `OnRestarting` fires.
+4. Teardown: views, screens, services (`Destroy` in reverse order), the input adapter.
+5. Globals reset: `timeScale`, cursor, audio pause, then `IAppGlobalReset` on services.
+6. The boot scene loads again in Single mode, and boot starts from scratch. The boot scene is the active scene of the first boot, as in 6.x: a runner in an additive UI scene restarts the base scene, which loads the UI scene again.
+
+Each step is isolated: an exception in a cancellation callback, teardown, or the globals reset is logged, and the scene still loads. A restart from a service's `PreInitialize` or `Initialize` stops boot where it is, so later services are not initialized. While a restart runs, navigation, popups, and fragments are silently ignored.
+
+Only the `AppCarryOver` bag (`Set<T>`, `TryGet<T>`; one restart only, delivered through DI) and `Runner.LastRestart` (reason, message, number) survive. A restart that never reaches the scene load (the runner is destroyed) does not carry into the next boot. A request from another thread that arrives during teardown merges with the running restart; a request to a runner that is already torn down logs a warning.
+
+Leak checks run in the editor and development builds and print one line after boot (also after a boot that ends in Failed or Halted): `DontDestroyOnLoad` objects that survived teardown, and subscriptions to `AppSignals` (including `SubscribeAll`), `Loc.Changed`, and `Loc.KeysRefreshed` above the fresh-launch count. The runner wakes before scene objects (`DefaultExecutionOrder(-10000)`), so their subscriptions are not counted. Mark intentionally long-lived objects with `AppRunner.IgnoreOnRestart(go)`.
+
+Everything long-lived belongs to a service and is released in its `Destroy`. Every registered service receives `Destroy`, including one whose boot never reached `Initialize` (a restart from the critical screen after a failed boot), so `Destroy` checks what actually started and saves nothing from an unloaded state.
+
+## UI kit
+
+The `Exerussus.AppCore.UI` assembly compiles when LitMotion is present: toasts, a confirm dialog, tooltips, floating text, holds, drag, tabs, an input gate, and `UiFx` on LitMotion. Add `new AppUiService()` to the service registry and `UiSettings` to the runner's Shared Objects; scaffold templates with `nexus ui.scaffold`. After warm-up, toasts, the confirm dialog, and animations do not allocate.
 
 ## Navigation and the safe area
 
-Generated classes route button clicks. Use `to-<id>__navigation` for a page, `open-<id>__navigation` for a popup, and `to-back-page__navigation` for Back. Use the generated `NavTargets` IDs when calling the runner in code.
+Use the generated `NavTargets` IDs when calling the runner in code. Both Back inputs close the top popup first. When no popup is open, `Previous` follows page history and `ToPage` opens the configured destination. With `None`, the UXML Back button follows page history while hardware Back stays on the page. Back pops the history once navigation starts: A → B → C → Back → Back ends on A. Page settings offer `Keep`, `Lock`, and `Unlock` cursor modes.
 
-Both Back inputs close the top popup first. When no popup is open, `Previous` follows page history and `ToPage` opens the configured destination. With `None`, the UXML Back button follows page history while hardware Back stays on the page. Back pops the history once navigation starts. For example, A → B → C → Back → Back ends on A. Page settings offer `Keep`, `Lock`, and `Unlock` cursor modes.
-
-`AppRunner` tracks mounted `SafeLayer` elements and reapplies insets when the safe area, orientation, or resolution changes. Insets are relative to the application frame. The regular frame path performs comparisons without allocating.
+`AppRunner` tracks the `SafeLayer` of every view and stack layer and reapplies insets when the safe area, orientation, or resolution changes. The regular frame path performs comparisons without allocating.
 
 ## Signals
 
-`AppSignals` is a string-based bus for application wiring and module events. Use `Raise(id, arg)`, `Subscribe(id, handler)`, or `SubscribeAll` on the main thread. For UXML, a button with the `signal-button` class raises a signal named after the button. An explicit `SignalButton` can also provide an argument.
+`AppSignals` is a string-based bus for application wiring and module events. Use `Raise(id, arg)`, `Subscribe(id, handler)`, or `SubscribeAll` on the main thread; for frequent calls, intern once with `AppSignals.Id(string)` and use `Raise(SignalId)`. In UXML, an element with the `signal-button` class raises a signal named after the element. An explicit `SignalButton` can also provide an argument.
 
 ~~~xml
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:sig="Exerussus.AppCore.Signals">
@@ -109,6 +169,12 @@ Both Back inputs close the top popup first. When no popup is open, `Previous` fo
 `BuildInfo` records the version, Git hash, build profile, platform, and timestamp before a build. The editor restores the asset after the build. Configure the version overlay under **Nexus → App → Build → BuildInfo**.
 
 Pre- and post-build extensions use `Exerussus.AppCore.Editor.Build`. A step derives from `BuildStep<TSettings>` and declares `[BuildStep(id, name, stage)]`. `BuildStepContext`, `BuildTokens`, and `IBuildStepHost` provide the build metadata, token expansion, and settings host. The pipeline discovers steps from project assemblies that reference `Exerussus.AppCore.Editor`. See [the build step contract](../Editor/Build/Pipeline/BuildSteps.cs) for the registration rules.
+
+The Nexus App page ships inside this package (`Editor/NexusPlugins/app`, root marker `Editor/NexusPlugins/nexus-plugins.json`). Nexus 2.0.0-pre.19 and later finds it when packages change; older versions need Manage → «Найти корни плагинов». The page and the runtime always share one version.
+
+`VersionBumper` (`Exerussus.AppCore.Editor.Build`) writes the X.Y.Z version, Android versionCode, and iOS buildNumber to every carrier at once: Project Settings, build profiles that override Player Settings, and the active settings. It re-reads them afterwards, retries once, and reports the carriers that still differ. The Build tab, `nexus app.version`, and the Android step all use it.
+
+The built-in pre-step **Android: build number and signing** (`android-signing`) goes first in an Android profile's pipeline. It raises versionCode by 1 in every carrier and applies the keystore, alias, and both passwords from the personal `UserSettings/…/android-signing.json`, which stays out of git. Its settings can pick a keystore, create one in a popup (PKCS12, RSA 2048, through the `keytool` of Unity's JDK), and check it (`keytool -list` and `-certreq`). Other platforms skip the step.
 
 `TextSettings` defines character sets, source scanning, and font fallbacks. Apply the settings on the Nexus **Text** tab to update panel text settings and bake atlases. The build check also bakes fonts and stops if no configured font contains a required character.
 
@@ -137,7 +203,13 @@ Loc.Plural("^SCENARIO_COUNT", scenarioCount);
 
 Named and positional arguments share the same template. Numeric formats include `N2`, `P0`, and `0.0`. Unrecognized formats and missing arguments leave their tokens in the text. Enable `WarnUnknownTokens` for diagnostics. Use `{{` and `}}` for literal braces. The language header can specify `plural=`, and projects can register custom rules through `PluralRules.Register`.
 
-Views translate their trees when they mount and rebuild the localized text when the language changes. Controllers expose `Text` and `OnLanguageChanged()`. Outside an AppCore view, own and dispose a `LocBinder`. An `ILocTextProcessor` can prepare subscriptions once per translation and rebuild live values when data changes. `ILocalizedElement` lets a composite element update some of its own text.
+Views translate their trees when they mount and rebuild the localized text when the language changes; hidden views rebuild once when shown. Controllers expose `Text` (a repeated `Set` with the same template and values costs nothing) and `OnLanguageChanged()`. Outside an AppCore view, own and dispose a `LocBinder`.
+
+`LocBinder` stores bindings flat: one struct per text in an array, with arguments, decoration, and processor state kept separately only where needed. Plain texts are rebuilt on a language change even while detached from the panel; entries detached for more than 300 frames are pruned, so set the text again when you reattach such an element. The time counts from detaching, or for plain texts from the first cleanup that finds them detached, so an element removed for a moment (a template pool, tabs) is kept. A text whose data a processor subscribed to listens for panel attach and detach, as does a text that changed while detached, so it rebuilds when it returns.
+
+An `ILocTextProcessor` prepares a translation once (parsing, subscriptions through `LocBinding.Track`) and rebuilds live values when data changes (after `LocBinding.Invalidate`). `LocBinding` is a lightweight `readonly struct` handle that implements `IEquatable`: you can keep it and use it in lists and dictionaries without boxing, and once its element is unbound it becomes stale (`IsValid`) and does nothing. `ILocalizedElement` lets a composite element update some of its own text.
+
+`L.X` constants are `LocKey`: `Loc.Get(L.X)` is a direct index, and the key converts implicitly to the string `"^X"` (use the literal `"^X"` in `case` labels, attributes, and `const`). `Loc.Get("^X")` checks a reference cache before the dictionary.
 
 - **Passes.** Add an `ILocPass` with `Loc.AddPass(id, pass, stage, owner, source)`. `Pattern` runs before argument substitution and caches its result. `Text` runs on the rendered value. `Wants` declares the dependencies of a template. Use `Loc.RefreshPass(id, dependency)` to update affected strings and `Loc.Escape` for project or mod data inserted at the pattern stage.
 - **Resolvers.** `Loc.AddResolver` supplies values for keys still missing after language fallbacks. Misses are cached. Use `Loc.RefreshResolvers()` when the source catalog changes.
@@ -167,21 +239,28 @@ Loc.SetPackages(this, packages);
 
 ## Editor tools and Nexus CLI
 
-The [AppViewTools](../Editor/Tools/AppViewTools.cs) and `AppNavigation` APIs expose the same operations as the App inspectors and the Nexus App page. With that page deployed and its CLI enabled, use commands such as:
+`AppViewTools`, `AppRegistry`, `AppScreens`, and `AppNavigation` in `Exerussus.AppCore.Editor` do what the Nexus App page does, without dialogs, for automation. Nexus CLI commands are idempotent:
 
-~~~sh
-nexus app.views
-nexus app.create page main_menu --controller --default
-nexus app.create popup shop --controller
-nexus app.create fragment hud --in game --host hud-slot
-nexus app.page.set settings --back previous --cursor unlock
-nexus app.generate
-nexus app.validate
-nexus app.runner
-nexus app.deck --list
+~~~text
+nexus app.views [page|popup|fragment|screen]          registry with all columns, controllers, screens
+nexus app.create page <id> [--controller] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock]
+nexus app.create popup <id> [--controller]
+nexus app.create fragment <id> --in <kind>:<id> [--host <host>] [--unmount-on-hide] [--controller]
+nexus app.page.set <id> [--back ...] [--cursor ...] [--default]
+nexus app.fragment.set <id> [--in <kind>:<id>] [--host <host>] [--unmount-on-hide true|false]
+nexus app.order page <id> [<id> ...]                  page order (the first one is the start page)
+nexus app.screen.set loading|error|critical [--uxml <path>|""] [--controller <type>|none] [--fade s] [--delay s] [--min s] [--off|--on] | --clear
+nexus app.screen.scaffold loading|error|critical|all [--controller] [--force]
+nexus app.restart [user|critical|update|server|custom] [--message text]     (Play Mode)
+nexus app.delete popup shop [--strip-classes] [--keep-files] [--keep-id]
+nexus app.uxml page settings | app.controller page settings
+nexus app.generate | app.validate [--fix]
+nexus app.runner | app.runner.create | app.runner.set bootstrapper|inputAdapter|appServiceRegistry --type <Type>
+nexus ui.scaffold <toast|confirm|tooltip|floating-text|all> [--force] [--save] | ui.layers    (requires LitMotion)
+nexus app.deck "analytics.status" | app.deck --list
 ~~~
 
-Commands that generate C# wait for compilation. New controllers attach after domain reload. Pass `--save` or run `nexus save` to save scene changes. Use `nexus help` in the target project for the available options.
+A command that changes code (`NavTargets`, the factory, a controller) waits for compilation and prints the result. `app.screen.scaffold`, `ui.scaffold`, and `app.validate --fix` refuse to run in Play Mode.
 
 ## Sound
 
@@ -288,13 +367,13 @@ On pause and quit, the module delivers all closed packets before `OnFlush`. On W
 
 The packet buffer is allocated on the first event and stays within `maxPacketKilobytes` (4–512 KB). Lean mode uses memory only and is always enabled on WebGL. On other platforms, the full mode can persist the queue with `maxQueuedPackets` and `maxQueuedKilobytes`. Persistent limits use UTF-8 bytes. Excess packets are dropped from the oldest end, and storage errors fall back to memory. The built-in file store writes in order in the background, and shutdown can wait up to three seconds for pending writes.
 
-In the editor or a development build, an unconfigured adapter can export to `persistentDataPath/AppAnalytics/Export`. Report views are configured in `Assets/App/Settings/Editor/AnalyticsReport.json` and available through **Nexus → App → Analytics** or `nexus analytics.*`. When updating both packages, update Nexus first or update them together if the App page requires a newer AppCore version. Restore and apply the App page after a Nexus update.
+In the editor or a development build, an unconfigured adapter can export to `persistentDataPath/AppAnalytics/Export`. Report views are configured in `Assets/App/Settings/Editor/AnalyticsReport.json` and available through **Nexus → App → Analytics** or `nexus analytics.*`. The App page ships inside the AppCore package and always matches its version, so the update order of the two packages does not matter. Nexus 2.0.0-pre.19 and later finds the plugin root when packages change; on older versions use Manage → «Найти корни плагинов». After an update, restore and apply the App page.
 
 ## Editor tests
 
 1. Install Unity Test Framework in the consuming project.
 2. Add the package name to the top-level `testables` array in the project's `Packages/manifest.json`. Keep any other packages already present in the array.
-3. Open **Test Runner**, select **Edit Mode**, and run the `Exerussus.AppCore.Tests` assembly.
+3. Open **Test Runner**. In **Edit Mode**, run the `Exerussus.AppCore.Tests` assembly. In **Play Mode**, run `Exerussus.AppCore.Tests.Runtime`: it starts a real `AppRunner` with its own registry and layouts and checks fragments, the popup stack, Back navigation, layout actions driven by real UI Toolkit events (button order relative to the controller's handler, a button created in code, a card, a control inside it, a dimmer), and the error and critical screen buttons. Neither assembly compiles into projects that do not list the package in `testables`, and neither ships in builds.
 
 Add the following property to the existing manifest:
 
@@ -306,4 +385,4 @@ Add the following property to the existing manifest:
 }
 ~~~
 
-The [test suite](../Tests/Editor) covers page history, view lifetime, localization, analytics, and sound.
+The [Edit Mode suite](../Tests/Editor) covers localization, the binder (handles, slot reuse, re-entry), screens (name contract, buttons, showing before mount), restart info and carry-over, the registry's layout parser, analytics, sound, and AppDeck. The [Play Mode suite](../Tests/Runtime) is described above. The restart itself is not covered: it reloads the scene.

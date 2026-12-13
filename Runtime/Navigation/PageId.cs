@@ -1,109 +1,62 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using System.Runtime.CompilerServices;
-using UnityEngine;
 
 namespace Exerussus.AppCore.Navigation
 {
-    // Лёгкий идентификатор страницы: long-хэш из строки.
-    // Сравнение — по id (один long-компэр). default(PageId) == "пустой" (Id 0).
-    // Знак: валидный Id всегда > 0. Id == 0 — None/невалид. Id < 0 — сломанные данные.
+    /// <summary>
+    /// Идентификатор страницы: плотный индекс в реестре вью (<see cref="NavigationSettings"/>), а не хэш.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 0 — <see cref="None"/>; страница с позицией i в реестре имеет индекс i + 1. Сравнение — одно сравнение
+    /// <c>ushort</c>, обращение к состоянию раннера — по индексу массива.
+    /// </para>
+    /// <para>
+    /// Индекс живёт только в памяти одной сборки: порядок реестра может измениться. В сохранения, на сервер
+    /// и в сеть пишется строковый id (<c>AppRunner.GetViewId</c>), обратно — <c>AppRunner.TryFindPage</c>.
+    /// Значения создаёт сгенерированный <c>NavTargets</c>; руками индекс не собирается.
+    /// </para>
+    /// </remarks>
     public readonly struct PageId : IEquatable<PageId>
     {
-        public readonly long Id;
+        /// <summary>Индекс в реестре + 1. 0 — пусто.</summary>
+        public readonly ushort Index;
+
+        /// <summary>Для сгенерированного кода (<c>NavTargets</c>) и раннера.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public PageId(int index) => Index = (ushort)index;
+
+        public static readonly PageId None = default;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public PageId(string name)
+        public bool IsEmpty() => Index == 0;
+
+        /// <summary>Позиция в реестре (0..n-1). Для пустого id — -1.</summary>
+        internal int Position
         {
-            Id = Hash(name);
-#if UNITY_EDITOR
-            RegisterName(Id, name);
-#endif
-        }
-
-        // private — обернуть уже готовый long (например, сохранённый ранее как число).
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private PageId(long id) => Id = id;
-
-        public static readonly PageId None = default;   // Id == 0
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static PageId FromRaw(long id)
-        {
-            // Отрицательное значение не может быть валидным PageId → сломанные данные.
-            if (id < 0)
-                Debug.LogError($"[PageId] broken id: отрицательное значение 0x{id:X16} — валидный PageId всегда положителен (0 = None). Перепутано с Popup Uid?");
-            return new(id);
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Index - 1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool IsEmpty() => Id == 0;
+        public bool Equals(PageId other) => Index == other.Index;
 
-        // ---- equality ----
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool Equals(PageId other) => Id == other.Id;
-
-        public override bool Equals(object obj) => obj is PageId other && Id == other.Id;
+        public override bool Equals(object obj) => obj is PageId other && Index == other.Index;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public override int GetHashCode() => Id.GetHashCode();
+        public override int GetHashCode() => Index;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator ==(PageId a, PageId b) => a.Id == b.Id;
+        public static bool operator ==(PageId a, PageId b) => a.Index == b.Index;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator !=(PageId a, PageId b) => a.Id != b.Id;
-
-        // ---- hashing (FNV-1a 64) ----
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static long Hash(string key)
-        {
-            if (string.IsNullOrEmpty(key)) return 0;   // пустая/null → None (невалид)
-            unchecked
-            {
-                ulong h = 14695981039346656037UL;
-                for (int i = 0; i < key.Length; i++)
-                {
-                    h ^= key[i];
-                    h *= 1099511628211UL;
-                }
-                h &= 0x7FFFFFFFFFFFFFFFUL;   // сбрасываем знаковый бит → значение всегда > 0
-                if (h == 0) h = 1;           // страховка от коллизии с None (0)
-                return (long)h;
-            }
-        }
-
-        // ---- ToString ----
+        public static bool operator !=(PageId a, PageId b) => a.Index != b.Index;
 
         public override string ToString()
         {
-#if UNITY_EDITOR
-            return Names.TryGetValue(Id, out var name)
-                ? $"PageId(\"{name}\", 0x{Id:X16})"
-                : $"PageId(0x{Id:X16})";
-#else
-            return $"PageId(0x{Id:X16})";
-#endif
+            if (Index == 0) return "PageId.None";
+            var name = ViewNames.Get(Views.ViewKind.Page, Index - 1);
+            return name != null ? $"PageId(\"{name}\")" : $"PageId(#{Index})";
         }
-
-        // =====================================================================
-        //  EDITOR-ONLY: Id → строка, для читаемого ToString. В билде вырезается.
-        // =====================================================================
-#if UNITY_EDITOR
-        private static readonly Dictionary<long, string> Names = new();
-
-        private static void RegisterName(long id, string name)
-        {
-            if (Names.TryGetValue(id, out var existing))
-            {
-                if (!string.Equals(existing, name, StringComparison.Ordinal))
-                    Debug.LogWarning($"[PageId] id collision: \"{existing}\" и \"{name}\" → 0x{id:X16}");
-                return;
-            }
-            Names[id] = name;
-        }
-#endif
     }
 }

@@ -1,0 +1,8 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements">
+    <ui:Button name="go-shop" class="to-shop__navigation" text="shop" />
+    <ui:VisualElement name="card" class="to-info__navigation">
+        <ui:Label name="card-label" text="card" />
+        <ui:Button name="inner" text="inner" />
+    </ui:VisualElement>
+    <ui:VisualElement name="code-slot" />
+</ui:UXML>

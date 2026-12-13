@@ -3,6 +3,89 @@
 Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [7.0.0]
+
+7.0 — ломающий выпуск. Перевод проекта — `Documentation~/migration-7.0.ru.md`.
+
+### Изменено (ломающее)
+
+- Минимальная версия Unity — 6000.7.
+- Вью и скрины — строки реестра `NavigationSettings.asset`, а не объекты сцены: компоненты `AppPage`, `AppPopup`,
+  `AppFragment`, `AppScreen`, `LoadingScreen`, `ErrorScreen`, `CriticalScreen` удалены. В сцене один `AppRunner`;
+  стартовая страница — первая в реестре.
+- Контроллеры — обычные `sealed partial`-классы, не MonoBehaviour; создаются сгенерированной фабрикой
+  `Assets/App/Generated/AppControllers.cs`. Члены `Page`, `Popup`, `Fragment` заменены на `Id` и `Runner`.
+- `PageId`, `PopupId`, `FragmentId` — плотный индекс (`Index`), а не хэш: `Id`, `FromRaw` и конструктор из строки
+  удалены; поиск по строке — `TryFindPage`, `TryFindPopup`, `TryFindFragment`. `CurrentPage` — `PageId`.
+- `AppBootstrapper`, `InputAdapter`, `AppServiceRegistry` — обычные абстрактные классы в полях раннера
+  `[SerializeReference]`. `IAppView` заменён на `in AppViewInfo` в `IAppManipulatorBuilder`.
+- Скрины: `ShowError`, `ShowCritical(message, canReboot, onReboot)` и `ShowCritical(message, exception)`,
+  `SetLoadingProgress`, `IsLoadingScreenVisible` — у раннера; `ErrorScreen` и `CriticalScreen` из DI убраны.
+- `L.X` — `LocKey` с неявным приведением к строке: константные контексты (`case`, атрибуты, `const`) — литерал `"^X"`.
+- `LocBinding` — `readonly struct`-хэндл (те же члены и `IsValid`).
+- `RestartBoot()` — краткая форма `Restart(RestartReason.User)`, а не перезагрузка сцены. Пауза 1 с при переходе со
+  скрином убрана — экран держится минимум показа из реестра.
+
+### Добавлено
+
+- Стандартные скрины загрузки, ошибки и крита в пакете (`Runtime/Screens/Defaults`), договор по именам
+  (`ScreenNames`), замена своей вёрсткой по пути `Assets/App/Screens/<Вид>/`, порог и минимум показа, кольцо прогресса.
+  `nexus app.screen.set`, `app.screen.scaffold`, `app.views screen`.
+- Перезапуск приложения: `Runner.Restart(reason, message, carry)`, `RestartReason`, `RestartInfo`, `LastRestart`,
+  `AppCarryOver` (в DI), `OnRestarting`, `IAppGlobalReset`, `IgnoreOnRestart`; проверка утечек в редакторе и
+  dev-сборке. `nexus app.restart`, команда AppDeck `restart`.
+- Действие по классу на любом элементе вёрстки, не только на кнопке: затемнение («назад» — только клик по нему самому),
+  карточка; элемент управления забирает клик себе. Кнопка выполняет действие из своего `clicked`, как в 6.x, и
+  проверяется по всем классам проекта.
+- Раннер: `Back()`, `TopPopup`, `IsShown`, `GetBackAction`, `GetCursorMode`, `GetViewId`, `GetRoot`,
+  `TryGetController`, `LayerCount` / `LayerAt` / `GetLayer`, `IsRestarting`, `HideCritical()`.
+- `LoadingScreenController.OnInterrupted` — показ или скрытие перебиты новым переходом.
+- `LocBinding` реализует `IEquatable<LocBinding>`.
+- Стек слоёв (`AppLayerOrder`, `AppLayer`, `EnsureLayer`), `Bleed`, `nexus ui.layers`.
+- UI-набор `Exerussus.AppCore.UI`: тосты, подтверждение, тултипы, всплывающий текст, удержания, перетаскивание,
+  вкладки, `UiFx`; `UiRing` и `UiShapes` — в ядре. `nexus ui.scaffold`.
+- `IAppServiceTick` — тик с регистрации сервисов в любом состоянии бута. `IViewTick` — тик видимых вью.
+- `AppSignals.Id(string)` и перегрузки с `SignalId`.
+- Валидатор: сгенерированные файлы против реестра, зоны вёрстки, договор имён скринов, колонки действий против
+  вёрстки, `IAppValidatorCheck`.
+- `AppRunner` просыпается раньше объектов сцены (`DefaultExecutionOrder(-10000)`).
+
+### Улучшено
+
+- Шаги бута проходят цепочкой за кадр (152 → 4 мс на стенде), монтирование — один обход дерева и делегирование
+  действий на корень вью (обвязка −60…87%), события раннера и сигналы без аллокаций.
+- Локализация: ключи интернированы, смена языка после первого круга без аллокаций, скрытые вью пересобираются при
+  показе; плоские привязки `LocBinder` (мусор монтирования в 1,7–5 раз меньше); `Loc.Get` по строке через кэш по ссылке.
+
+### Удалено
+
+- Инспекторы вью, `ViewBinding`, `SceneReload`, `NavigationLink`, `ViewText`, `Exerussus/App/Migrate to 4.0`,
+  `--no-scene` в CLI, `AppCorePaths.LoadingScreenPath` (экран загрузки — скрин реестра).
+
+### Добавлено: страница App и сборка
+
+- Страница App для Nexus теперь в пакете: `Editor/NexusPlugins/app` (плагин app 5.0.1) и маркер корня
+  `Editor/NexusPlugins/nexus-plugins.json`. Страница и runtime всегда одной версии; правило «сначала Nexus, потом
+  AppCore» больше не нужно. Nexus 2.0.0-pre.19+ находит корень сам при смене пакетов, старее — Manage →
+  «Найти корни плагинов», затем Restore + Apply для App. Развёрнутая в проекте копия страницы после обновления
+  AppCore устаревает (может не скомпилироваться с новым runtime) — после каждого обновления пакета Restore + Apply
+  страницы App; версия плагина поднимается с каждым изменением страницы, расхождение Nexus показывает сам.
+- Пре-шаг сборки «Android: номер сборки и подпись» (`android-signing`): versionCode +1 во всех носителях, keystore,
+  алиас и пароли из личного `UserSettings/…/android-signing.json`; в настройках — выбрать, создать (окно нового
+  keystore: PKCS12, RSA 2048, `keytool` из JDK Unity) и проверить ключ. На других платформах пропускается.
+- `VersionBumper` (`Exerussus.AppCore.Editor.Build`, публичный): версия X.Y.Z и номера сборок во всех носителях —
+  перенесён со страницы App. `IncrementAndroidCode()`, `Differences()`, `BuildNumbersMode.IncrementAndroid`;
+  итог записи — с номерами и признаком `InSync`.
+- `nexus app.version`: номера сборок в выводе, `--sync`, `--build-numbers` / `--no-build-numbers` поверх настройки
+  вкладки; после записи носители перечитываются, расхождение — предупреждение с именами носителей и exit 1.
+
+### Исправлено
+
+- Версия расходилась между носителями, и выравнивание приходилось жать снова: у профиля без iOS buildNumber пара
+  `iPhone` в Player Settings отсутствовала, запись её молча пропускала, и носитель навсегда оставался
+  «несогласованным». Теперь пара добавляется. Запись также идёт в активные настройки через статический
+  `PlayerSettings` и проверяется перечтением со вторым проходом.
+
 ## [6.4.0]
 
 ### Добавлено

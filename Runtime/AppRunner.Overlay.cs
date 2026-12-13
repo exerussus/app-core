@@ -42,10 +42,9 @@ namespace Exerussus.AppCore
             _versionLeft = corner is VersionOverlayCorner.TopLeft or VersionOverlayCorner.BottomLeft;
             _versionTop = corner is VersionOverlayCorner.TopLeft or VersionOverlayCorner.TopRight;
 
-            ApplyVersionOverlayInsets(ScreenMetrics.HasValue ? ScreenMetrics.Insets : default);
-
-            _contentRoot.Add(_versionOverlay);
-            _versionOverlay.BringToFront();
+            // Отступы выреза даёт безопасная зона слоя отладки: метка прижимается к её углу.
+            ApplyVersionOverlayInsets(default);
+            _debugAppLayer.Safe.Add(_versionOverlay);
         }
 
         /// <summary>
@@ -68,7 +67,7 @@ namespace Exerussus.AppCore
         /// <summary>Поднимает строку версии над только что показанным скрином.</summary>
         internal void KeepVersionOverlayOnTop()
         {
-            _versionOverlay?.BringToFront();
+            if (_versionOverlay != null) _debugAppLayer.Raise(_versionOverlay);
         }
     }
 }

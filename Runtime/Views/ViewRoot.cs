@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using UnityEngine.UIElements;
 
 namespace Exerussus.AppCore.Views
@@ -76,6 +76,9 @@ namespace Exerussus.AppCore.Views
                 Root.Add(Safe);
             }
         }
+
+        /// <summary>Обёртка готового корня без слоёв (фрагмент): Full и Safe пусты.</summary>
+        internal static ViewRoot Wrap(VisualElement root) => new() { Root = root };
 
         /// <summary>
         /// Отступы безопасной зоны. Пишутся в границы слоя, а не в padding: корень дерева

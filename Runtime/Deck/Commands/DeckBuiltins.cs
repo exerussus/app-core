@@ -49,6 +49,23 @@ namespace Exerussus.AppCore.Deck
                    .Run(ctx => AppDeck.Layout = ctx.GetInt(0) == 0 ? DeckLayout.Partial : DeckLayout.Full)
                    .Register(owner);
 
+            AppDeck.Command("restart")
+                   .Summary("Перезапуск приложения «в самое начало»")
+                   .Choice("reason", new[] { "user", "critical", "update", "server", "custom" }, "Причина перезапуска", "user")
+                   .Arg("message", ArgKind.Rest, "Сообщение для следующего бута", optional: true)
+                   .Run(ctx =>
+                   {
+                       var runner = UnityEngine.Object.FindAnyObjectByType<AppRunner>();
+                       if (runner == null)
+                       {
+                           ctx.Warn("Нет AppRunner.");
+                           return;
+                       }
+
+                       runner.Restart((RestartReason)ctx.GetInt(0), ctx.GetString(1));
+                   })
+                   .Register(owner);
+
             AppDeck.Command("deck.close")
                    .Summary("Закрыть окно")
                    .Run(ctx => AppDeck.Close())

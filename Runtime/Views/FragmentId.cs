@@ -1,96 +1,63 @@
 using System;
-using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using UnityEngine;
+using Exerussus.AppCore.Navigation;
 
 namespace Exerussus.AppCore.Views
 {
-    // Лёгкий идентификатор фрагмента: long-хэш из строки. Форма и правила — как у PageId/PopupId:
-    // сравнение по id (один long-компэр), default(FragmentId) == "пустой" (Id 0),
-    // валидный Id всегда > 0.
+    /// <summary>
+    /// Идентификатор фрагмента: плотный индекс в реестре вью (<c>NavigationSettings</c>), а не хэш.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 0 — <see cref="None"/>; фрагмент с позицией i в реестре имеет индекс i + 1. Сравнение — одно сравнение
+    /// <c>ushort</c>, обращение к состоянию раннера — по индексу массива.
+    /// </para>
+    /// <para>
+    /// Индекс живёт только в памяти одной сборки: порядок реестра может измениться. В сохранения, на сервер
+    /// и в сеть пишется строковый id (<c>AppRunner.GetViewId</c>), обратно — <c>AppRunner.TryFindFragment</c>.
+    /// Значения создаёт сгенерированный <c>NavTargets</c>; руками индекс не собирается.
+    /// </para>
+    /// </remarks>
     public readonly struct FragmentId : IEquatable<FragmentId>
     {
-        public readonly long Id;
+        /// <summary>Индекс в реестре + 1. 0 — пусто.</summary>
+        public readonly ushort Index;
+
+        /// <summary>Для сгенерированного кода (<c>NavTargets</c>) и раннера.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public FragmentId(int index) => Index = (ushort)index;
+
+        public static readonly FragmentId None = default;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public FragmentId(string name)
+        public bool IsEmpty() => Index == 0;
+
+        /// <summary>Позиция в реестре (0..n-1). Для пустого id — -1.</summary>
+        internal int Position
         {
-            Id = Hash(name);
-#if UNITY_EDITOR
-            RegisterName(Id, name);
-#endif
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => Index - 1;
         }
 
-        public static readonly FragmentId None = default;   // Id == 0
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Equals(FragmentId other) => Index == other.Index;
+
+        public override bool Equals(object obj) => obj is FragmentId other && Index == other.Index;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool IsEmpty() => Id == 0;
-
-        // ---- equality ----
+        public override int GetHashCode() => Index;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool Equals(FragmentId other) => Id == other.Id;
-
-        public override bool Equals(object obj) => obj is FragmentId other && Id == other.Id;
+        public static bool operator ==(FragmentId a, FragmentId b) => a.Index == b.Index;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public override int GetHashCode() => Id.GetHashCode();
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator ==(FragmentId a, FragmentId b) => a.Id == b.Id;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool operator !=(FragmentId a, FragmentId b) => a.Id != b.Id;
-
-        // ---- hashing (FNV-1a 64) ----
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static long Hash(string key)
-        {
-            if (string.IsNullOrEmpty(key)) return 0;   // пустая/null → None (невалид)
-            unchecked
-            {
-                ulong h = 14695981039346656037UL;
-                for (int i = 0; i < key.Length; i++)
-                {
-                    h ^= key[i];
-                    h *= 1099511628211UL;
-                }
-                h &= 0x7FFFFFFFFFFFFFFFUL;   // сбрасываем знаковый бит → значение всегда > 0
-                if (h == 0) h = 1;           // страховка от коллизии с None (0)
-                return (long)h;
-            }
-        }
-
-        // ---- ToString ----
+        public static bool operator !=(FragmentId a, FragmentId b) => a.Index != b.Index;
 
         public override string ToString()
         {
-#if UNITY_EDITOR
-            return Names.TryGetValue(Id, out var name)
-                ? $"FragmentId(\"{name}\", 0x{Id:X16})"
-                : $"FragmentId(0x{Id:X16})";
-#else
-            return $"FragmentId(0x{Id:X16})";
-#endif
+            if (Index == 0) return "FragmentId.None";
+            var name = ViewNames.Get(ViewKind.Fragment, Index - 1);
+            return name != null ? $"FragmentId(\"{name}\")" : $"FragmentId(#{Index})";
         }
-
-        // =====================================================================
-        //  EDITOR-ONLY: Id → строка, для читаемого ToString. В билде вырезается.
-        // =====================================================================
-#if UNITY_EDITOR
-        private static readonly Dictionary<long, string> Names = new();
-
-        private static void RegisterName(long id, string name)
-        {
-            if (Names.TryGetValue(id, out var existing))
-            {
-                if (!string.Equals(existing, name, StringComparison.Ordinal))
-                    Debug.LogWarning($"[FragmentId] id collision: \"{existing}\" и \"{name}\" → 0x{id:X16}");
-                return;
-            }
-            Names[id] = name;
-        }
-#endif
     }
 }

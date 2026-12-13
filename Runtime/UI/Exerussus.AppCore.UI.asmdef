@@ -1,0 +1,28 @@
+{
+    "name": "Exerussus.AppCore.UI",
+    "rootNamespace": "Exerussus.AppCore.UI",
+    "references": [
+        "Exerussus.AppCore",
+        "Exerussus.DI",
+        "UniTask",
+        "LitMotion",
+        "LitMotion.Extensions"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [
+        "APPCORE_UI"
+    ],
+    "versionDefines": [
+        {
+            "name": "com.annulusgames.lit-motion",
+            "expression": "2.0.0",
+            "define": "APPCORE_UI"
+        }
+    ],
+    "noEngineReferences": false
+}

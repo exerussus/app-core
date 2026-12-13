@@ -1,11 +1,10 @@
-﻿using System;
-using System.Linq;
+using System;
+using System.Collections.Generic;
 using System.Threading;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Exerussus.AppCore.Boot;
-using Exerussus.AppCore.Screens;
 using Exerussus.AppCore.Services;
 using Exerussus.AppCore.Views;
 using Exerussus.DI;
@@ -17,48 +16,53 @@ namespace Exerussus.AppCore
     /// </summary>
     public partial class AppRunner
     {
-        
+        /// <summary>Предел переходов за один тик: страховка от зацикливания.</summary>
+        private const int MaxTransitionsPerTick = 16;
+
         /// <summary>
-        /// Опрашивает флаг <see cref="_bootStepCompleted"/> и переводит машину в следующий стэйт,
-        /// если шаг завершён. За один тик выполняется не более одного перехода.
+        /// Опрашивает флаг завершения шага и двигает машину. Шаги, завершившиеся синхронно, проходятся подряд в одном
+        /// кадре: порядок тот же, лишних кадров ожидания нет. Асинхронный шаг выставит флаг позже — машина продолжит
+        /// в ближайшем Update.
         /// </summary>
         private void TickBootStateMachine()
         {
-            if (_bootState == BootState.NotStarted || _bootState == BootState.Ready
-                                                   || _bootState == BootState.Failed || _bootState == BootState.Halted) return;
-            if (!_bootStepCompleted) return;
-
-            if (_bootHalted)
+            for (var guard = 0; guard < MaxTransitionsPerTick; guard++)
             {
-                // штатный стоп: приложения не будет, но это не ошибка — оверлей ядра не нужен
-                TransitionTo(BootState.Halted);
-                return;
-            }
+                // Перезапуск или уничтожение посреди синхронного шага: дальше бут не идёт, даже в этом же тике.
+                if (IsStopping) return;
+                if (_bootState == BootState.NotStarted || _bootState == BootState.Ready
+                                                       || _bootState == BootState.Failed || _bootState == BootState.Halted) return;
+                if (!_bootStepCompleted) return;
 
-            if (_bootStepFailed)
-            {
-                // шаг упал — уходим в терминальное состояние с показом критического скрина
-                TransitionTo(BootState.Failed);
-                return;
-            }
+                if (_bootHalted)
+                {
+                    // Штатный стоп: приложения не будет, но это не ошибка — оверлей ядра не нужен.
+                    TransitionTo(BootState.Halted);
+                    return;
+                }
 
-            switch (_bootState)
-            {
-                case BootState.CoveringScreen: TransitionTo(BootState.PreBootstrap); break;
-                case BootState.PreBootstrap: TransitionTo(BootState.RegisteringServices); break;
-                // ВАЖНО: core (страницы/попапы) инициализируется ДО асинхронной инициализации
-                // сервисов — чтобы попапы/скрины, открываемые из Initialize сервисов (гейт, QR,
-                // регистрация), уже были зарегистрированы к моменту вызова.
-                case BootState.RegisteringServices: TransitionTo(BootState.InitializingCore); break;
-                case BootState.InitializingCore: TransitionTo(BootState.InitializingServices); break;
-                case BootState.InitializingServices: TransitionTo(BootState.PostBootstrap); break;
-                case BootState.PostBootstrap: TransitionTo(BootState.Ready); break;
+                if (_bootStepFailed)
+                {
+                    TransitionTo(BootState.Failed);
+                    return;
+                }
+
+                switch (_bootState)
+                {
+                    case BootState.CoveringScreen: TransitionTo(BootState.PreBootstrap); break;
+                    case BootState.PreBootstrap: TransitionTo(BootState.RegisteringServices); break;
+                    // ВАЖНО: вью (страницы, попапы и их контроллеры) регистрируются ДО асинхронной инициализации
+                    // сервисов — чтобы попапы и скрины, открываемые из Initialize сервисов, уже были в реестре.
+                    case BootState.RegisteringServices: TransitionTo(BootState.InitializingCore); break;
+                    case BootState.InitializingCore: TransitionTo(BootState.InitializingServices); break;
+                    case BootState.InitializingServices: TransitionTo(BootState.PostBootstrap); break;
+                    case BootState.PostBootstrap: TransitionTo(BootState.Ready); break;
+                    default: return;
+                }
             }
         }
 
-        /// <summary>
-        /// Переводит машину в указанный стэйт, сбрасывает флаги и запускает работу шага.
-        /// </summary>
+        /// <summary>Переводит машину в указанный стэйт, сбрасывает флаги и запускает работу шага.</summary>
         private void TransitionTo(BootState state)
         {
             _bootState = state;
@@ -81,21 +85,24 @@ namespace Exerussus.AppCore
             }
         }
 
-        /// <summary>Сообщает прогресс бута подписчикам (для отрисовки на LoadingScreen).</summary>
+        /// <summary>Сообщает прогресс бута подписчикам (для отрисовки на экране загрузки).</summary>
         private void ReportProgress(BootState state)
         {
-            if (OnBootProgress == null) return;
             if (state < BootState.CoveringScreen || state > BootState.Ready) return;
 
             var normalized = (float)((int)state - (int)BootState.CoveringScreen) / (BootStepCount - 1);
+
+            // Стандартный экран загрузки показывает прогресс бута сам.
+            _loading?.SetProgress(normalized, null);
+
+            if (OnBootProgress == null) return;
             try { OnBootProgress.Invoke(new BootProgress(normalized, state)); }
             catch (Exception e) { Debug.LogException(e); }
         }
 
         private void StartCoverScreenStep()
         {
-            // Первый показ — мгновенный (без фейда). Если экран не назначен, ShowScreen вернёт
-            // завершённую задачу, и шаг просто мгновенно считается выполненным.
+            // Первый показ — мгновенный. Без экрана шаг сразу считается выполненным.
             RunAsyncStep(token => ShowScreen(true));
         }
 
@@ -112,7 +119,7 @@ namespace Exerussus.AppCore
 
         private void StartRegisterServicesStep()
         {
-            // Синхронный шаг: только DI-регистрация и инъекции. Попапов ещё нет.
+            // Синхронный шаг: только DI-регистрация и инъекции. Вью ещё нет.
             try
             {
                 RegisterServicesSync();
@@ -126,7 +133,7 @@ namespace Exerussus.AppCore
 
         private void StartInitializeCoreStep()
         {
-            // Синхронный шаг: страницы/попапы и их контроллеры. Идёт ДО async-инициализации сервисов.
+            // Синхронный шаг: контроллеры вью и их инъекции. Идёт ДО async-инициализации сервисов.
             try
             {
                 InitializeCoreSync();
@@ -138,14 +145,13 @@ namespace Exerussus.AppCore
             }
             catch (Exception e)
             {
-                FailBootStep("инициализация страниц/попапов", e);
+                FailBootStep("инициализация вью", e);
             }
         }
 
         /// <summary>
-        /// Асинхронная инициализация сервисов. Выполняется после core, поэтому сервисы уже могут
-        /// открывать System-попапы и показывать скрины. Имя упавшего сервиса попадает в причину.
-        /// Штатный <see cref="BootHaltException"/> из сервиса уводит машину в Halted (не ошибка).
+        /// Асинхронная инициализация сервисов. Идёт после регистрации вью: сервисы уже могут открывать попапы и
+        /// показывать скрины. Имя упавшего сервиса попадает в причину; <see cref="BootHaltException"/> — штатный стоп.
         /// </summary>
         private void StartInitializeServicesStep()
         {
@@ -153,31 +159,21 @@ namespace Exerussus.AppCore
             {
                 foreach (var service in _services)
                 {
-                    try
-                    {
-                        await service.Initialize(token);
-                    }
+                    // Перезапуск между сервисами: следующий уже не инициализируется.
+                    token.ThrowIfCancellationRequested();
+                    try { await service.Initialize(token); }
                     catch (OperationCanceledException) { throw; }
-                    catch (BootHaltException) { throw; }   // штатный стоп — не ошибка сервиса
-                    catch (Exception e)
-                    {
-                        // заворачиваем, чтобы в причине падения был виден конкретный сервис
-                        throw new Exception($"{service.GetType().Name}.Initialize: {e.Message}", e);
-                    }
+                    catch (BootHaltException) { throw; }
+                    catch (Exception e) { throw new Exception($"{service.GetType().Name}.Initialize: {e.Message}", e); }
                 }
 
                 foreach (var service in _services)
                 {
-                    try
-                    {
-                        await service.PostInitialize(token);
-                    }
+                    token.ThrowIfCancellationRequested();
+                    try { await service.PostInitialize(token); }
                     catch (OperationCanceledException) { throw; }
                     catch (BootHaltException) { throw; }
-                    catch (Exception e)
-                    {
-                        throw new Exception($"{service.GetType().Name}.PostInitialize: {e.Message}", e);
-                    }
+                    catch (Exception e) { throw new Exception($"{service.GetType().Name}.PostInitialize: {e.Message}", e); }
                 }
             }, "инициализация сервисов");
         }
@@ -195,60 +191,55 @@ namespace Exerussus.AppCore
 
         private void StartReadyStep()
         {
-            // Финальный стэйт: стартовая навигация → сигнал готовности.
-            // Попапы, отложенные на время бута, открываются подписчиками ПОСЛЕ сигнала —
-            // стартовый NavigateTo их уже не закроет.
+            // Финальный стэйт: стартовая навигация → сигнал готовности. Попапы, отложенные на время бута,
+            // открываются подписчиками ПОСЛЕ сигнала — стартовая навигация их уже не закроет.
             FinishBootAsync().Forget();
         }
 
         /// <summary>
-        /// Завершение бута: стартовая навигация на дефолтную страницу → выставление
-        /// <see cref="IsAppReady"/> и вызов <see cref="OnAppReady"/>. Падение самой навигации
-        /// уводит машину в Failed, а не тихо логируется.
+        /// Завершение бута: стартовая навигация на страницу по умолчанию → <see cref="IsAppReady"/> и
+        /// <see cref="OnAppReady"/>. Падение самой навигации уводит машину в Failed.
         /// </summary>
         private async UniTaskVoid FinishBootAsync()
         {
             try
             {
-                // Прогрев (если включён) идёт здесь, а не в InitializingCore: к этому моменту
-                // сервисы уже подписаны на OnPageMounted, поэтому событие о монтировании
-                // получают все страницы, а не только те, что смонтировались позже.
+                // Прогрев — здесь, а не в InitializingCore: сервисы уже подписаны на OnPageMounted.
                 if (prewarmPages)
-                {
-                    foreach (var page in allPages) MountPage(page);
-                }
+                    for (var slot = 0; slot < _views.PageCount; slot++) MountPage(slot);
 
                 await NavigateTo(_defaultPage);
-                if (_isDestroyed) return;
+                if (IsStopping) return;
 
-                // Стартовая страница могла не открыться (нет вёрстки — ошибка уже в логе):
-                // «готовое» приложение без единой страницы — это тот же провал бута.
-                if (_currentPage == null)
-                    throw new Exception($"страница \"{_defaultPage.PageId}\" не открылась");
+                // Стартовая страница могла не открыться (нет вёрстки — ошибка уже в логе).
+                if (_currentPage < 0)
+                    throw new Exception($"страница \"{_views.Ids[_defaultPage]}\" не открылась");
 
                 IsAppReady = true;
                 _readySource.TrySetResult();
 
                 try { OnAppReady?.Invoke(_container); }
                 catch (Exception e) { Debug.LogException(e); }
+
+                ReportRestartLeaks();
             }
             catch (OperationCanceledException)
             {
-                // приложение выгружается — тихий выход
+                // Приложение выгружается — тихий выход.
             }
             catch (Exception e)
             {
-                if (_isDestroyed) return;
+                if (IsStopping) return;
                 Debug.LogException(e);
                 _bootFailReason = "стартовая навигация: " + e.Message;
+                _bootFailDetails = e.ToString();
                 TransitionTo(BootState.Failed);
             }
         }
 
         /// <summary>
-        /// Запускает асинхронный шаг и по его завершении выставляет <see cref="_bootStepCompleted"/>.
-        /// Само выставление флага происходит на главном потоке (UniTask продолжается в нём),
-        /// поэтому <see cref="TickBootStateMachine"/> увидит его в ближайшем <see cref="Update"/>.
+        /// Запускает асинхронный шаг; по завершении выставляет флаг шага. Шаг, завершившийся синхронно, выставляет
+        /// флаг сразу — тогда машина пройдёт следующий шаг в этом же кадре.
         /// </summary>
         private void RunAsyncStep(Func<CancellationToken, UniTask> stepFactory, string stepName = null)
         {
@@ -262,12 +253,9 @@ namespace Exerussus.AppCore
             {
                 if (stepTimeoutSeconds > 0f)
                 {
-                    // Watchdog: гонка шага против таймаута. Зависший await (сеть не ответила)
-                    // не оставляет юзера на вечном лоадере — он превращается в видимый Failed.
-                    // Шаг получает свой связанный токен: по таймауту он отменяется, а не
-                    // продолжает работать в фоне после ухода машины в Failed. После успеха этот
-                    // токен не трогаем и не освобождаем — сервис вправе держать его как токен
-                    // жизни раннера, он отменится вместе с _bootCts.
+                    // Watchdog: гонка шага против таймаута. Зависший await превращается в видимый Failed.
+                    // Шаг получает свой связанный токен: по таймауту он отменяется. После успеха токен не трогаем —
+                    // сервис вправе держать его как токен жизни, он отменится вместе с _bootCts.
                     var stepCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     using var timerCts = CancellationTokenSource.CreateLinkedTokenSource(token);
 
@@ -282,7 +270,6 @@ namespace Exerussus.AppCore
                         throw new TimeoutException($"шаг завис дольше {stepTimeoutSeconds:0.#}с");
                     }
 
-                    // Шаг успел — таймер больше не нужен.
                     timerCts.Cancel();
                 }
                 else
@@ -290,68 +277,63 @@ namespace Exerussus.AppCore
                     await stepFactory(token);
                 }
 
-                if (_isDestroyed) return;
+                if (IsStopping) return;
                 _bootStepCompleted = true;
             }
-            catch (OperationCanceledException) when (token.IsCancellationRequested || _isDestroyed)
+            catch (OperationCanceledException) when (token.IsCancellationRequested || IsStopping)
             {
-                // OnDestroy дернул CTS — выходим тихо. Отмена по иной причине (свой таймаут
-                // сервиса) — обычная ошибка шага и уходит в Failed ниже.
+                // OnDestroy или перезапуск отменили шаги — тихий выход. Отмена по иной причине — ошибка шага ниже.
             }
             catch (BootHaltException e)
             {
-                if (_isDestroyed) return;
+                if (IsStopping) return;
                 HaltBoot(e.Message);
             }
             catch (Exception e)
             {
-                if (_isDestroyed) return;
+                if (IsStopping) return;
                 FailBootStep(stepName ?? _bootState.ToString(), e);
             }
         }
 
         /// <summary>
-        /// Синхронная регистрация сервисов в DI: shared-объекты, скрины, сборка списка сервисов,
-        /// инъекции и синхронный <see cref="IAppService.PreInitialize"/>. Попапов ещё нет —
-        /// открывать их здесь нельзя (для этого есть async-стейт InitializingServices).
+        /// Синхронная регистрация сервисов в DI: shared-объекты, сборка списка сервисов, инъекции и синхронный
+        /// <see cref="IAppService.PreInitialize"/>. Скринов в контейнере нет: управление ими — через раннер.
         /// </summary>
         private void RegisterServicesSync()
         {
-            if (sharedObjects is { Length: >0 })
+            if (sharedObjects is { Length: > 0 })
             {
-                // AddByRuntimeType, а не Add: поле объявлено как Object[], поэтому Add<T>
-                // вывел бы T = UnityEngine.Object и сложил бы все объекты в один ключ.
-                foreach (var sharedObject in sharedObjects) _container.AddByRuntimeType(sharedObject);
+                // AddByRuntimeType: поле объявлено как Object[], Add<T> сложил бы всё в один ключ.
+                foreach (var sharedObject in sharedObjects)
+                    if (sharedObject != null) _container.AddByRuntimeType(sharedObject);
             }
-
-            // Скрины кладём в контейнер, чтобы сервисы могли [Inject] их и показать гейт/крит.
-            // Сами скрины контейнер не читают — инвариант «Screen не касается DI» сохраняется.
-            if (_hasErrorScreen) _container.Add(errorScreen);
-            if (_hasCriticalScreen) _container.Add(criticalScreen);
 
             var internalServices = InternalServiceRegistry.GetAllServices();
-            if (appServiceRegistry != null)
+            var externalServices = appServiceRegistry?.GetAllServices();
+            var externalCount = externalServices?.Length ?? 0;
+
+            _services = new IAppService[internalServices.Length + externalCount];
+            Array.Copy(internalServices, _services, internalServices.Length);
+            if (externalCount > 0) Array.Copy(externalServices, 0, _services, internalServices.Length, externalCount);
+
+            var updatable = new List<IAppServiceUpdate>();
+            var ticking = new List<IAppServiceTick>();
+            var builders = new List<IAppManipulatorBuilder>();
+            foreach (var service in _services)
             {
-                var externalServices = appServiceRegistry.GetAllServices();
-                _services = new IAppService[internalServices.Length + externalServices.Length];
-
-                var index = 0;
-                for (; index < internalServices.Length; index++) _services[index] = internalServices[index];
-                for (var i = 0; i < externalServices.Length; i++) _services[index++] = externalServices[i];
-            }
-            else
-            {
-                _services = internalServices;
+                if (service is IAppServiceUpdate u) updatable.Add(u);
+                if (service is IAppServiceTick t) ticking.Add(t);
+                if (service is IAppManipulatorBuilder b) builders.Add(b);
             }
 
-            _updatableServices = _services.OfType<IAppServiceUpdate>().ToArray();
-            _appManipulatorBuilders = _services.OfType<IAppManipulatorBuilder>().ToArray();
-            _hasUpdatable = _updatableServices.Length > 0;
+            _updatableServices = updatable.ToArray();
+            _updatableCount = _updatableServices.Length;
+            _tickingServices = ticking.ToArray();
+            _tickingCount = _tickingServices.Length;
+            _appManipulatorBuilders = builders.ToArray();
 
-            // AddByRuntimeType, а не Add: элемент массива статически типизирован как IAppService,
-            // и Add<T> зарегистрировал бы ВСЕ сервисы под одним ключом typeof(IAppService),
-            // затирая друг друга. Резолв нужен по конкретному типу сервиса.
-            // Инъекция по интерфейсу — через [Provide] у сервиса или явный Add(typeof(IFoo), svc).
+            // AddByRuntimeType: резолв нужен по конкретному типу сервиса, а не по IAppService.
             foreach (var service in _services) _container.AddByRuntimeType(service);
             foreach (var service in _services) _container.Provide(service);
             foreach (var service in _services) service.OnInject(_container);
@@ -360,70 +342,31 @@ namespace Exerussus.AppCore
         }
 
         /// <summary>
-        /// Синхронная инициализация core: страницы, попапы, их контроллеры.
-        /// Выполняется ДО асинхронной инициализации сервисов, поэтому к моменту, когда сервис
-        /// в своём Initialize захочет открыть попап, тот уже в реестре.
+        /// Синхронная инициализация вью: контроллеры из сгенерированной фабрики и их инъекции. Вёрстки ещё нет —
+        /// она появится при монтировании, тогда же вызовется Initialize контроллера.
         /// </summary>
         private void InitializeCoreSync()
         {
-            foreach (var page in allPages) page.gameObject.SetActive(false);
-            foreach (var page in allPages) page.AppRunner = this;
-            foreach (var popup in allPopups) popup.AppRunner = this;
+            CreateControllers();
 
-            // Идентификаторы: PageUid/PopupUid считаются здесь, до заполнения реестров.
-            // Здесь же вью собирают свои фрагменты (includeInactive: объекты уже погашены).
-            foreach (var page in allPages) page.PreInitialize();
-            foreach (var popup in allPopups) popup.PreInitialize();
-
-            // Явная проверка на дубликаты: Add бросил бы «An item with the same key has already
-            // been added», по которому невозможно понять, какие именно объекты виноваты.
-            foreach (var page in allPages)
+            for (var slot = 0; slot < _views.Count; slot++)
             {
-                if (_pagesDict.TryGetValue(page.PageUid, out var clash))
-                    throw new Exception($"Дублирующийся id страницы \"{page.PageId}\": объекты '{clash.name}' и '{page.name}'.");
-
-                _pagesDict.Add(page.PageUid, page);
+                var controller = _controllers[slot];
+                if (controller != null) _container.Inject(controller);
             }
-
-            foreach (var popup in allPopups)
-            {
-                if (_popupsDict.TryGetValue(popup.PopupUid, out var clash))
-                    throw new Exception($"Дублирующийся id попапа \"{popup.PopupId}\": объекты '{clash.name}' и '{popup.name}'.");
-
-                _popupsDict.Add(popup.PopupUid, popup);
-            }
-
-            // Инъекции до монтирования: контроллеру для них не нужен Root, а вот
-            // Initialize уже обязан видеть и зависимости, и готовую вёрстку — поэтому
-            // Initialize вызывается при монтировании (MountPage/MountPopup), а не здесь.
-            foreach (var page in allPages) _container.Inject(page);
-            foreach (var page in allPages) if (page.HasController) _container.Inject(page.Controller);
-            foreach (var popup in allPopups) _container.Inject(popup);
-            foreach (var popup in allPopups) if (popup.HasController) _container.Inject(popup.Controller);
-
-            // Фрагменты ищем от раннера: так один проход накрывает и страницы, и попапы,
-            // и не приходится спрашивать у каждого вью его список.
-            var allFragments = GetComponentsInChildren<AppFragment>(true);
-            foreach (var fragment in allFragments) _container.Inject(fragment);
-            foreach (var fragment in allFragments) if (fragment.HasController) _container.Inject(fragment.Controller);
         }
 
-        /// <summary>
-        /// Единая точка провала шага: лог, фиксация причины и флагов.
-        /// Машина увидит флаги в ближайшем Update и уйдёт в <see cref="BootState.Failed"/>.
-        /// </summary>
+        /// <summary>Единая точка провала шага: лог, причина и флаги. Машина уйдёт в Failed в ближайшем тике.</summary>
         private void FailBootStep(string stepName, Exception e)
         {
             Debug.LogException(e);
             _bootFailReason = $"{stepName}: {e.Message}";
+            _bootFailDetails = e.ToString();
             _bootStepFailed = true;
             _bootStepCompleted = true;
         }
 
-        /// <summary>
-        /// Штатная остановка бута по запросу сервиса. В отличие от <see cref="FailBootStep"/>
-        /// не является ошибкой: скрин инициатора уже на экране.
-        /// </summary>
+        /// <summary>Штатная остановка бута по запросу сервиса. Не ошибка: скрин инициатора уже на экране.</summary>
         private void HaltBoot(string reason)
         {
             _bootHaltReason = reason;
@@ -431,65 +374,37 @@ namespace Exerussus.AppCore
             _bootStepCompleted = true;
         }
 
-        /// <summary>
-        /// Терминальное состояние ошибки: лог, показ <see cref="CriticalScreen"/> (reboot/quit)
-        /// и событие <see cref="OnBootFailed"/>. Машина дальше не двигается.
-        /// </summary>
+        /// <summary>Терминальное состояние ошибки: лог, критический скрин и <see cref="OnBootFailed"/>.</summary>
         private void StartFailedStep()
         {
             var reason = string.IsNullOrEmpty(_bootFailReason) ? "Неизвестная ошибка загрузки" : _bootFailReason;
             Debug.LogError($"[BOOT] Загрузка остановлена: {reason}");
 
-            // готовности уже не будет — снимаем ожидающих WaitUntilReadyAsync
             _readySource.TrySetCanceled();
 
             ShowBootError(reason);
 
             try { OnBootFailed?.Invoke(reason); }
             catch (Exception e) { Debug.LogException(e); }
+
+            // Бут после перезапуска упал — что пережило разборку, всё равно в лог.
+            ReportRestartLeaks();
         }
 
-        /// <summary>
-        /// Терминальное состояние штатной остановки. Экран/скрин инициатора оставляем как есть:
-        /// аварийный оверлей ядра НЕ показываем.
-        /// </summary>
+        /// <summary>Терминальное состояние штатной остановки. Аварийный оверлей ядра не показывается.</summary>
         private void StartHaltedStep()
         {
             Debug.Log($"[BOOT] Загрузка остановлена штатно: {_bootHaltReason}");
             _readySource.TrySetCanceled();
+            ReportRestartLeaks();
         }
 
         /// <summary>
-        /// Показывает критическую ошибку бута: критический скрин (reboot/quit), а при его
-        /// отсутствии/сбое — голый код-оверлей на слое скринов как последний рубеж.
-        /// </summary>
-        private void ShowBootError(string reason)
-        {
-            if (_hasCriticalScreen)
-            {
-                try
-                {
-                    criticalScreen.Show(reason, allowRebootOnFail, RestartBoot, CriticalQuit);
-                    return;
-                }
-                catch (Exception e)
-                {
-                    // напр. скрин ещё не смонтирован — не даём аварийному пути упасть молча
-                    Debug.LogException(e);
-                }
-            }
-
-            ShowBootErrorOverlay(reason);
-        }
-
-        /// <summary>
-        /// Фолбэк-оверлей на слое скринов — виден даже когда критический скрин не задан
-        /// или его показ упал. Собирается кодом сознательно: это последний рубеж,
-        /// он не должен зависеть от uxml/стилей/страниц/контейнера.
+        /// Фолбэк-оверлей на слое скринов — виден, даже когда критического скрина нет или его показ упал. Собирается
+        /// кодом сознательно: последний рубеж не зависит от uxml, стилей, страниц и контейнера.
         /// </summary>
         private void ShowBootErrorOverlay(string message)
         {
-            // Повторный показ заменяет прошлый оверлей, а не наслаивается.
             _screensLayer.Q("bootErrorOverlay")?.RemoveFromHierarchy();
 
             var overlay = new VisualElement { name = "bootErrorOverlay" };
@@ -533,18 +448,10 @@ namespace Exerussus.AppCore
             overlay.BringToFront();
         }
 
-        /// <summary>
-        /// Перезапуск приложения после критического сбоя: чистая перезагрузка активной сцены.
-        /// AppRunner пересоздастся и заново прогонит Awake → boot-машину. Гарантированно
-        /// снимает любое частично-инициализированное состояние. Сцена вне Build Settings
-        /// перезагружается по пути.
-        /// </summary>
-        public void RestartBoot() => SceneReload.ReloadActive();
 
         /// <summary>
-        /// Ожидание полной готовности приложения (бут завершён, стартовая навигация выполнена).
-        /// Безопасная точка для открытия попапов, инициированных во время бута.
-        /// Если приложение уже готово — завершается сразу; при падении/остановке/уничтожении — отменой.
+        /// Ожидание полной готовности приложения (бут завершён, стартовая навигация выполнена). Если приложение уже
+        /// готово — завершается сразу; при падении, остановке или уничтожении — отменой.
         /// </summary>
         public UniTask WaitUntilReadyAsync(CancellationToken token = default)
         {
@@ -553,32 +460,15 @@ namespace Exerussus.AppCore
             return _readySource.Task.AttachExternalCancellation(token);
         }
 
-        /// <summary>Число шагов до Ready — для нормализации прогресса.</summary>
         private const int BootStepCount = (int)BootState.Ready - (int)BootState.CoveringScreen + 1;
 
-        /// <summary>Текущий этап загрузки.</summary>
         private BootState _bootState = BootState.NotStarted;
-
-        /// <summary>
-        /// Флаг завершения текущего шага. Выставляется в <c>true</c> асинхронной операцией
-        /// (или сразу для синхронных шагов) и опрашивается в <see cref="Update"/>.
-        /// Сбрасывается при входе в следующий стэйт.
-        /// </summary>
         private bool _bootStepCompleted;
-
-        /// <summary>Признак ошибки в текущем шаге; переводит машину в <see cref="BootState.Failed"/>.</summary>
         private bool _bootStepFailed;
-
-        /// <summary>Человекочитаемая причина падения бута (заполняется в <see cref="FailBootStep"/>).</summary>
         private string _bootFailReason;
-
-        /// <summary>Признак штатной остановки бута (см. <see cref="BootHaltException"/>).</summary>
+        private string _bootFailDetails;
         private bool _bootHalted;
-
-        /// <summary>Причина штатной остановки — только для лога.</summary>
         private string _bootHaltReason;
-
-        /// <summary>Источник токена отмены для асинхронных шагов; отменяется в <see cref="OnDestroy"/>.</summary>
         private CancellationTokenSource _bootCts;
 
         /// <summary>Полностью ли готово приложение: бут завершён, стартовая навигация выполнена.</summary>
@@ -589,10 +479,10 @@ namespace Exerussus.AppCore
         /// <summary>Приложение полностью готово (после стартовой навигации). Безопасная точка для отложенных попапов.</summary>
         public event Action<DependenciesContainer> OnAppReady;
 
-        /// <summary>Бут упал терминально. Аргумент — причина. Показан <see cref="CriticalScreen"/>.</summary>
+        /// <summary>Бут упал терминально. Аргумент — причина. Показан критический скрин.</summary>
         public event Action<string> OnBootFailed;
 
-        /// <summary>Прогресс бута для отрисовки на LoadingScreen: нормализованное значение 0..1 и человекочитаемая стадия.</summary>
+        /// <summary>Прогресс бута для экрана загрузки: 0..1 и стадия.</summary>
         public event Action<BootProgress> OnBootProgress;
     }
 }

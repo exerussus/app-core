@@ -54,6 +54,7 @@ namespace Exerussus.AppCore.Deck
             var go = new GameObject("[AppDeck]");
             go.SetActive(false);
             DontDestroyOnLoad(go);
+            AppRunner.IgnoreOnRestart(go);   // консоль живёт через перезапуск приложения
 
             var host = go.AddComponent<DeckHost>();
             host._settings = settings;
@@ -69,6 +70,7 @@ namespace Exerussus.AppCore.Deck
             DeckBuiltinTabs.Register(settings);
 
             AppDeck.TargetChanged += host.OnTargetChanged;
+            AppRunner.GlobalsReset += host.ForgetCursor;
 
             host._builtinMetrics = new DeckBuiltinMetrics(AppDeck.BuiltinOwner);
             host._builtinMetrics.Register();
@@ -254,6 +256,13 @@ namespace Exerussus.AppCore.Deck
             }
         }
 
+        /// <summary>Курсор, который вернётся при закрытии, — свободный: прошлая сессия разобрана перезапуском.</summary>
+        private void ForgetCursor()
+        {
+            _restoreLock = CursorLockMode.None;
+            _restoreVisible = true;
+        }
+
         private void ReleaseCursor()
         {
             if (!_cursorCaptured) return;
@@ -403,6 +412,7 @@ namespace Exerussus.AppCore.Deck
         private void OnDestroy()
         {
             AppDeck.TargetChanged -= OnTargetChanged;
+            AppRunner.GlobalsReset -= ForgetCursor;
             _builtinMetrics?.Dispose();
             if (_renderer != null) _renderer.UnregisterUIReloadCallback(OnUIReload);
 

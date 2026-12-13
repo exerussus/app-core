@@ -1,0 +1,6 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <Style src="toast.uss"/>
+    <ui:VisualElement name="body" class="ui-toast__body">
+        <ui:Label name="text" class="ui-toast__text"/>
+    </ui:VisualElement>
+</ui:UXML>

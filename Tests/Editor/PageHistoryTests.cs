@@ -10,10 +10,10 @@ namespace Exerussus.AppCore.Tests
     /// </summary>
     public sealed class PageHistoryTests
     {
-        private static readonly PageId A = new("history_a");
-        private static readonly PageId B = new("history_b");
-        private static readonly PageId C = new("history_c");
-        private static readonly PageId D = new("history_d");
+        private static readonly PageId A = new(1);
+        private static readonly PageId B = new(2);
+        private static readonly PageId C = new(3);
+        private static readonly PageId D = new(4);
 
         /// <summary>
         /// Проигрывает переход так, как это делает навигация: для возврата цель берётся

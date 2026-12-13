@@ -1,0 +1,12 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:ac="Exerussus.AppCore.Views" xmlns:aui="Exerussus.AppCore.UI" editor-extension-mode="False">
+    <Style src="loading.uss"/>
+    <ac:FullLayer>
+        <ui:VisualElement class="app-screen__backdrop" picking-mode="Ignore"/>
+    </ac:FullLayer>
+    <ac:SafeLayer>
+        <ui:VisualElement class="app-screen__center" picking-mode="Ignore">
+            <aui:UiRing name="progress" class="app-screen__ring" picking-mode="Ignore"/>
+            <ui:Label name="status" class="app-screen__status" picking-mode="Ignore"/>
+        </ui:VisualElement>
+    </ac:SafeLayer>
+</ui:UXML>

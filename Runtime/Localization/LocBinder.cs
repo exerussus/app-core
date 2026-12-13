@@ -43,274 +43,66 @@ namespace Exerussus.AppCore.Localization
         void Relocalize();
     }
 
-    /// <summary>Привязка одного элемента: шаблон, аргументы, состояние процессора, подписки.</summary>
-    public sealed class LocBinding
+    /// <summary>
+    /// Привязка одного элемента — лёгкий хэндл записи биндера. Её получает процессор строк: подписки на данные —
+    /// <see cref="Track"/>, изменение — <see cref="Invalidate"/>. Хэндл можно хранить: после отвязки элемента он
+    /// устаревает и молча ничего не делает.
+    /// </summary>
+    public readonly struct LocBinding : IEquatable<LocBinding>
     {
         private readonly LocBinder _owner;
-        private readonly List<IDisposable> _tracked = new();
+        private readonly int _index;
+        private readonly int _version;
 
-        private Func<string, string> _decorate;
-        private string _decorateIn;
-        private string _decorateOut;
-
-        private object[] _args;
-        private (string name, object value)[] _named;
-        private bool _plural;
-        private double _count;
-
-        private object _state;
-        private string _source;
-        private string _written;
-        private bool _foreignReported;
-
-        internal bool Released;
-        internal bool Sleeping;
-        internal bool Dirty;
-        internal int SleptAtFrame;
-
-        /// <summary>Элемент, которому пишется текст.</summary>
-        public TextElement Element { get; }
-
-        /// <summary>Исходная строка (ключ или текст с токенами) — источник каждой сборки.</summary>
-        public string Template { get; }
-
-        /// <summary>Ключ без <c>^</c>; <c>null</c> — шаблон не ключ.</summary>
-        internal string Key { get; }
-
-        /// <summary>Идёт разбор (<see cref="ILocTextProcessor.Prepare"/>): подписки можно ставить.</summary>
-        public bool IsTracking { get; private set; }
-
-        /// <summary>Контекст для логов (владелец биндера).</summary>
-        public Object Context => _owner.Context;
-
-        internal LocBinding(LocBinder owner, TextElement element, string template)
+        internal LocBinding(LocBinder owner, int index, int version)
         {
             _owner = owner;
-            Element = element;
-            Template = template;
-            Key = Loc.IsKey(template) ? template.Substring(1) : null;
+            _index = index;
+            _version = version;
         }
 
-        /// <summary>Подписка процессора. Снимается на смене языка, при сне и при отвязке элемента.</summary>
+        /// <summary>Привязка ещё жива: элемент не отвязан.</summary>
+        public bool IsValid => _owner != null && _owner.IsLive(_index, _version);
+
+        /// <summary>Элемент, которому пишется текст. <c>null</c> — привязка устарела.</summary>
+        public TextElement Element => _owner?.ElementOf(_index, _version);
+
+        /// <summary>Исходная строка (ключ или текст с токенами) — источник каждой сборки.</summary>
+        public string Template => _owner?.TemplateOf(_index, _version);
+
+        /// <summary>Идёт разбор (<see cref="ILocTextProcessor.Prepare"/>): подписки можно ставить.</summary>
+        public bool IsTracking => _owner != null && _owner.IsTrackingEntry(_index, _version);
+
+        /// <summary>Контекст для логов (владелец биндера).</summary>
+        public Object Context => _owner?.Context;
+
+        /// <summary>Подписка процессора. Снимается на смене языка, при уходе элемента с панели и при отвязке.</summary>
         public void Track(IDisposable subscription)
         {
             if (subscription == null) return;
-
-            if (Released || !IsTracking)
-            {
-                subscription.Dispose();
-                return;
-            }
-
-            _tracked.Add(subscription);
+            if (_owner == null) subscription.Dispose();
+            else _owner.TrackEntry(_index, _version, subscription);
         }
 
         /// <summary>
         /// Данные изменились — пересобрать текст. Сборка откладывается и склеивается: одна на биндер
         /// за кадр, сколько бы значений ни поменялось. Скрытый (приостановленный) биндер копит.
         /// </summary>
-        public void Invalidate()
+        public void Invalidate() => _owner?.InvalidateEntry(_index, _version);
+
+        /// <summary>Та же запись того же биндера: хэндл годится ключом словаря и для <c>List.Remove</c> без упаковки.</summary>
+        public bool Equals(LocBinding other) =>
+            ReferenceEquals(_owner, other._owner) && _index == other._index && _version == other._version;
+
+        public override bool Equals(object obj) => obj is LocBinding other && Equals(other);
+
+        public override int GetHashCode()
         {
-            if (Released || Sleeping || Dirty) return;
-
-            Dirty = true;
-            _owner.EnqueueDirty(this);
-        }
-
-        // ---------- настройка ----------
-
-        internal bool SameAs(Func<string, string> decorate, object[] args, (string name, object value)[] named, bool plural, double count) =>
-            Equals(_decorate, decorate) && SameExceptDecorate(args, named, plural, count);
-
-        /// <summary>Те же шаблон и аргументы, другое оформление: подписки не трогаем.</summary>
-        internal bool SameExceptDecorate(object[] args, (string name, object value)[] named, bool plural, double count) =>
-            _plural == plural && (!plural || _count.Equals(count)) && SameArgs(_args, args) && SameNamed(_named, named);
-
-        /// <summary>
-        /// Один именованный аргумент того же значения — без упаковки: повторный <c>Set</c> с тем же числом
-        /// каждый кадр ничего не стоит.
-        /// </summary>
-        internal bool SameSingle<T0>(Func<string, string> decorate, (string name, T0 value) a0, bool plural, double count) =>
-            _decorate == null && decorate == null && _args == null && _plural == plural && (!plural || _count.Equals(count)) &&
-            _named != null && _named.Length == 1 && Same(_named[0], a0);
-
-        internal bool SameDouble<T0, T1>((string name, T0 value) a0, (string name, T1 value) a1) =>
-            _decorate == null && _args == null && !_plural && _named != null && _named.Length == 2 &&
-            Same(_named[0], a0) && Same(_named[1], a1);
-
-        internal bool SameTriple<T0, T1, T2>((string name, T0 value) a0, (string name, T1 value) a1, (string name, T2 value) a2) =>
-            _decorate == null && _args == null && !_plural && _named != null && _named.Length == 3 &&
-            Same(_named[0], a0) && Same(_named[1], a1) && Same(_named[2], a2);
-
-        private static bool Same<T>((string name, object value) stored, (string name, T value) given) =>
-            string.Equals(stored.name, given.name, StringComparison.Ordinal) &&
-            stored.value is T previous && EqualityComparer<T>.Default.Equals(previous, given.value);
-
-        internal void Configure(Func<string, string> decorate, object[] args, (string name, object value)[] named, bool plural, double count)
-        {
-            _decorate = decorate;
-            _decorateIn = null;
-            _decorateOut = null;
-            _args = args != null && args.Length > 0 ? args : null;
-            _named = named != null && named.Length > 0 ? named : null;
-            _plural = plural;
-            _count = count;
-        }
-
-        internal void SetDecorate(Func<string, string> decorate)
-        {
-            _decorate = decorate;
-            _decorateIn = null;
-            _decorateOut = null;
-        }
-
-        private static bool SameNamed((string name, object value)[] a, (string name, object value)[] b)
-        {
-            var la = a?.Length ?? 0;
-            var lb = b?.Length ?? 0;
-            if (la != lb) return false;
-            for (var i = 0; i < la; i++)
-                if (!string.Equals(a[i].name, b[i].name, StringComparison.Ordinal) || !Equals(a[i].value, b[i].value)) return false;
-            return true;
-        }
-
-        private static bool SameArgs(object[] a, object[] b)
-        {
-            var la = a?.Length ?? 0;
-            var lb = b?.Length ?? 0;
-            if (la != lb) return false;
-            for (var i = 0; i < la; i++)
-                if (!Equals(a[i], b[i])) return false;
-            return true;
-        }
-
-        // ---------- сборка ----------
-
-        /// <summary>Полная сборка: перевод, аргументы, разбор процессором, подписки заново.</summary>
-        internal void Refresh()
-        {
-            if (Released) return;
-
-            DisposeTracked();
-            Sleeping = false;
-            Dirty = false;
-
-            _source = Resolve();
-            _state = null;
-
-            var processor = _owner.Processor;
-            if (processor != null)
+            unchecked
             {
-                IsTracking = true;
-                try { _state = processor.Prepare(_source, this); }
-                catch (Exception e) { Debug.LogException(e, _owner.Context); }
-                finally { IsTracking = false; }
+                var hash = _owner != null ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(_owner) : 0;
+                return (hash * 397 ^ _index) * 397 ^ _version;
             }
-
-            Write();
-        }
-
-        /// <summary>Частичная сборка: только склейка из готового разбора. Перевод не перечитывается.</summary>
-        internal void Rebuild()
-        {
-            Dirty = false;
-            if (Released || Sleeping) return;
-            Write();
-        }
-
-        // Перевод → проходы Pattern → аргументы → проходы Text (с владельцем биндера).
-        private string Resolve() => Loc.ComposeBinding(Template, _args, _named, _plural, _count, _owner.Context);
-
-        private void Write()
-        {
-            var text = _source;
-
-            if (_state != null)
-            {
-                try { text = _owner.Processor.Build(_state, this); }
-                catch (Exception e) { Debug.LogException(e, _owner.Context); }
-            }
-
-            if (_decorate != null)
-            {
-                // Оформление дорогое (регулярки), а вход часто тот же — кэш последней пары.
-                if (!ReferenceEquals(text, _decorateIn) && text != _decorateIn)
-                {
-                    _decorateIn = text;
-                    try { _decorateOut = _decorate(text); }
-                    catch (Exception e)
-                    {
-                        Debug.LogException(e, _owner.Context);
-                        _decorateOut = text;
-                    }
-                }
-
-                text = _decorateOut;
-            }
-
-            if (Debug.isDebugBuild && _written != null && !_foreignReported && Element.text != _written)
-            {
-                // Кто-то пишет в элемент мимо биндера: следующая сборка его перетрёт.
-                _foreignReported = true;
-                Debug.LogWarning($"[Loc] Текст элемента «{Element.name}» (шаблон «{Template}») изменён в обход биндера — " +
-                                 "ставьте его через Set/SetRaw, иначе смена языка вернёт шаблон.", _owner.Context);
-            }
-
-            if (text == _written) return;
-
-            _written = text;
-            Element.text = text;
-        }
-
-        // ---------- жизненный цикл элемента ----------
-
-        internal void Attach()
-        {
-            Element.RegisterCallback<DetachFromPanelEvent>(OnDetach);
-            Element.RegisterCallback<AttachToPanelEvent>(OnAttach);
-        }
-
-        /// <summary>
-        /// Элемент ушёл с панели: засыпаем — подписки снимаются, шаблон остаётся. Вернётся
-        /// (переприцепили, включили панель) — проснётся полной сборкой.
-        /// </summary>
-        private void OnDetach(DetachFromPanelEvent evt) => Sleep();
-
-        internal void Sleep()
-        {
-            if (Released) return;
-
-            Sleeping = true;
-            SleptAtFrame = Time.frameCount;
-            DisposeTracked();
-        }
-
-        private void OnAttach(AttachToPanelEvent evt)
-        {
-            if (Released || !Sleeping) return;
-            Refresh();
-        }
-
-        internal void Release()
-        {
-            if (Released) return;
-            Released = true;
-
-            Element.UnregisterCallback<DetachFromPanelEvent>(OnDetach);
-            Element.UnregisterCallback<AttachToPanelEvent>(OnAttach);
-            DisposeTracked();
-            _state = null;
-        }
-
-        private void DisposeTracked()
-        {
-            for (var i = 0; i < _tracked.Count; i++)
-            {
-                try { _tracked[i].Dispose(); }
-                catch (Exception e) { Debug.LogException(e, _owner.Context); }
-            }
-
-            _tracked.Clear();
         }
     }
 
@@ -322,6 +114,13 @@ namespace Exerussus.AppCore.Localization
     /// <para>
     /// Показанный текст никогда не служит исходником: у каждого элемента хранится шаблон, и любая
     /// пересборка идёт от него. Иначе смена языка не нашла бы ключ — он уже заменён текстом.
+    /// </para>
+    /// <para>
+    /// Хранение плоское: запись текста — структура в массиве биндера, редкое (аргументы, оформление, состояние
+    /// процессора) — в отдельном объекте только у тех, кому нужно. До 32 записей элемент ищется проходом по массиву,
+    /// словарь появляется у больших биндеров. На прицепление к панели подписан только текст, на данные которого
+    /// подписан процессор: ему подписки нужно снимать, пока элемент снят с панели. Обычные тексты на смене языка
+    /// пересобираются все, снятые с панели надолго — убираются.
     /// </para>
     /// <para>
     /// Стоимость: перевод и разбор строки — раз на язык; изменение данных — одна склейка готовых
@@ -338,15 +137,68 @@ namespace Exerussus.AppCore.Localization
     /// </remarks>
     public sealed class LocBinder : IDisposable
     {
-        // Спящие (оторванные от панели) привязки старше этого — мусор: элемент выбросили, не отвязав.
+        // Снятые с панели и не возвращённые дольше этого — мусор: элемент выбросили, не отвязав.
         private const int SleepPruneFrames = 300;
 
-        private readonly Dictionary<TextElement, LocBinding> _bindings = new();
-        private readonly List<LocBinding> _buffer = new();
-        private readonly List<LocBinding> _dirty = new();
-        private readonly List<LocBinding> _flushing = new();
-        private readonly HashSet<ILocalizedElement> _composites = new();
-        private readonly List<ILocalizedElement> _compositeBuffer = new();
+        // До стольких записей элемент ищется проходом по массиву, дальше — словарь.
+        private const int LinearLimit = 32;
+
+        private const byte FlagSleeping = 1;   // снят с панели, подписки процессора сняты (только у Watching)
+        private const byte FlagDirty = 2;      // в очереди пересборки
+        private const byte FlagWatching = 4;   // подписан на прицепление к панели
+        private const byte FlagForeign = 8;    // о записи мимо биндера уже предупредили
+
+        /// <summary>Редкое у записи: аргументы, оформление, разбор процессора, подписки.</summary>
+        private sealed class Extra
+        {
+            public Func<string, string> Decorate;
+            public string DecorateIn;
+            public string DecorateOut;
+            public object[] Args;
+            public (string name, object value)[] Named;
+            public bool Plural;
+            public double Count;
+            public object State;
+            public string Source;
+            public List<IDisposable> Tracked;
+        }
+
+        private struct Entry
+        {
+            public TextElement Element;   // null — запись свободна
+            public string Template;
+            public string Key;            // ключ без «^»; null — шаблон не ключ
+            public string Written;
+            public Extra Extra;
+            public int Version;
+            // Кадр, с которого элемент видели снятым с панели (уход с панели или первая уборка, заставшая его
+            // снятым); −1 — на панели или ещё не видели снятым. У свободной записи — следующая свободная.
+            public int OffFrame;
+            public byte Flags;
+        }
+
+        private static readonly Entry[] NoEntries = new Entry[0];
+
+        private Entry[] _entries = NoEntries;
+        private int _top;                       // записи [0, _top) — живые и свободные
+        private int _live;
+        private int _freeHead = -1;             // свободные связаны через OffFrame
+        private int _pruneAt = 64;
+        private Dictionary<TextElement, int> _index;
+
+        private int _trackingIndex = -1;
+        private List<long> _dirtyList;          // индекс и версия в одном long
+        private List<long> _flushingList;
+        private List<long> _bufferList;         // снимок записей для пересборки: индекс и версия
+        private HashSet<ILocalizedElement> _compositeSet;
+        private List<ILocalizedElement> _compositeBufferList;
+        private bool _bindEnabled;
+
+        private List<long> _dirty => _dirtyList ??= new List<long>();
+        private List<long> _flushing => _flushingList ??= new List<long>();
+        private List<long> _buffer => _bufferList ??= new List<long>();
+        private HashSet<ILocalizedElement> _composites => _compositeSet ??= new HashSet<ILocalizedElement>();
+        private List<ILocalizedElement> _compositeBuffer => _compositeBufferList ??= new List<ILocalizedElement>();
         private readonly bool _hasContext;
 
         private IVisualElementScheduledItem _flush;
@@ -354,6 +206,12 @@ namespace Exerussus.AppCore.Localization
         private bool _subscribed;
         private bool _disposed;
         private bool _suspended;
+
+        // Обработчики на биндер, а не общие: регистрация того же делегата на элементе заменяет прежнюю, и два
+        // биндера на одном элементе перехватывали бы события друг друга. Создаются при первой подписке.
+        private EventCallback<DetachFromPanelEvent> _onDetach;
+        private EventCallback<AttachToPanelEvent> _onAttach;
+        private EventCallback<DetachFromPanelEvent> _onHostDetach;
 
         /// <summary>Пустышка для выключенной локализации и вью без дерева: ставит текст как есть.</summary>
         public static LocBinder Passthrough { get; } = new(null, null, false);
@@ -365,7 +223,10 @@ namespace Exerussus.AppCore.Localization
         public ILocTextProcessor Processor { get; }
 
         /// <summary>Сколько элементов на руках — в отладке течь видно отсюда.</summary>
-        public int BoundCount => _bindings.Count;
+        public int BoundCount => _live;
+
+        // Записей в массиве, живых и свободных: тесты видят, что освобождённое место переиспользуется.
+        internal int SlotCount => _top;
 
         /// <summary>Приостановлен: изменения данных копятся, текст не пересобирается.</summary>
         public bool Suspended => _suspended;
@@ -374,7 +235,34 @@ namespace Exerussus.AppCore.Localization
         /// Тексты пересобраны на новом языке. Подписываются те, кто собирает строки в коде
         /// и держит их сам (у контроллеров — <c>OnLanguageChanged</c>).
         /// </summary>
-        public event Action LanguageChanged;
+        public event Action LanguageChanged
+        {
+            add => _languageChanged.Add(value);
+            remove => _languageChanged.Remove(value);
+        }
+
+        private readonly Internal.ListenerList _languageChanged = new();
+
+        // Вью скрыто: смена языка только помечается, пересборка — при показе (SetHidden(false)).
+        private bool _hidden;
+        private bool _staleLanguage;
+
+        /// <summary>Скрыто ли вью этого биндера (ставит раннер). Скрытые тексты пересобираются при показе.</summary>
+        public bool Hidden => _hidden;
+
+        /// <summary>
+        /// Вью скрыто или показано. Пока скрыто, смена языка и пересборка таблицы только помечаются; при показе
+        /// тексты пересобираются один раз.
+        /// </summary>
+        public void SetHidden(bool hidden)
+        {
+            if (_hidden == hidden) return;
+            _hidden = hidden;
+            if (hidden || !_staleLanguage) return;
+
+            _staleLanguage = false;
+            OnChanged();
+        }
 
         public LocBinder(Object context = null, ILocTextProcessor processor = null) : this(context, processor, true) { }
 
@@ -410,8 +298,42 @@ namespace Exerussus.AppCore.Localization
             if (!enabled && Processor == null) return;
 
             EnsureSubscribed();
-            PruneSleeping();
+            Prune();
             Walk(root, enabled);
+        }
+
+        /// <summary>
+        /// Подготовка к обходу, который ведёт вызывающий (монтирование вью одним проходом).
+        /// <c>false</c> — привязывать нечего: локализация выключена и процессора нет.
+        /// </summary>
+        internal bool BeginBind()
+        {
+            if (_disposed) return false;
+
+            _bindEnabled = Loc.Enabled;
+            if (!_bindEnabled && Processor == null) return false;
+
+            EnsureSubscribed();
+            Prune();
+            return true;
+        }
+
+        /// <summary>
+        /// Один элемент обхода без спуска к детям. <c>false</c> — детей элемента не привязывать (поле ввода:
+        /// переводится только подпись, она обработана здесь же).
+        /// </summary>
+        internal bool VisitForBind(VisualElement element)
+        {
+            if (element is ILocalizedElement composite) _composites.Add(composite);
+
+            if (element is TextField field)
+            {
+                if (field.labelElement != null) Walk(field.labelElement, _bindEnabled);
+                return false;
+            }
+
+            if (element is TextElement text) VisitText(text, _bindEnabled);
+            return true;
         }
 
         // Обход — по hierarchy, а не по contentContainer: надписи внутри компонентов
@@ -427,15 +349,20 @@ namespace Exerussus.AppCore.Localization
                 return;
             }
 
-            if (element is TextElement text)
-            {
-                if (_bindings.TryGetValue(text, out var bound)) bound.Refresh();
-                else if (NeedsBinding(text.text, enabled)) Bind(text, text.text, null, null, null, false, 0);
-            }
+            if (element is TextElement text) VisitText(text, enabled);
 
             var children = element.hierarchy;
             for (var i = 0; i < children.childCount; i++) Walk(children[i], enabled);
         }
+
+        private void VisitText(TextElement text, bool enabled)
+        {
+            var i = Find(text);
+            if (i >= 0) Refresh(i);
+            else if (NeedsBinding(text.text, enabled)) Bind(text, text.text, null, null, null, false, 0);
+        }
+
+        // ---------- установка из кода ----------
 
         /// <summary>
         /// Ставит текст элементу, созданному в коде. Запоминается шаблон, а не результат, поэтому
@@ -458,24 +385,48 @@ namespace Exerussus.AppCore.Localization
             SetCore(element, template, null, args, null, false, 0);
 
         /// <summary>
+        /// Один позиционный аргумент (<c>{0}</c>). Тот же шаблон и то же значение — ничего не стоит (без массива
+        /// и упаковки), можно звать каждый кадр из <c>Tick</c>.
+        /// </summary>
+        public void Set<T0>(TextElement element, string template, T0 a0)
+        {
+            if (Unchanged(element, template, out var x) && SamePositional(x, a0, false, 0)) return;
+            SetCore(element, template, null, new object[] { a0 }, null, false, 0);
+        }
+
+        /// <summary>Два позиционных аргумента — без аллокаций при тех же значениях.</summary>
+        public void Set<T0, T1>(TextElement element, string template, T0 a0, T1 a1)
+        {
+            if (Unchanged(element, template, out var x) && SamePositional(x, a0, a1)) return;
+            SetCore(element, template, null, new object[] { a0, a1 }, null, false, 0);
+        }
+
+        /// <summary>Три позиционных аргумента — без аллокаций при тех же значениях.</summary>
+        public void Set<T0, T1, T2>(TextElement element, string template, T0 a0, T1 a1, T2 a2)
+        {
+            if (Unchanged(element, template, out var x) && SamePositional(x, a0, a1, a2)) return;
+            SetCore(element, template, null, new object[] { a0, a1, a2 }, null, false, 0);
+        }
+
+        /// <summary>
         /// Ставит текст с именованным аргументом: <c>Set(label, "^POINTS_LEFT", ("count", left))</c>.
         /// Тот же шаблон и то же значение — ничего не стоит (без упаковки), можно звать каждый кадр.
         /// </summary>
         public void Set<T0>(TextElement element, string template, (string name, T0 value) a0)
         {
-            if (Unchanged(element, template, out var existing) && existing.SameSingle(null, a0, false, 0)) return;
+            if (Unchanged(element, template, out var x) && SameSingle(x, a0, false, 0)) return;
             SetCore(element, template, null, null, new (string, object)[] { (a0.name, a0.value) }, false, 0);
         }
 
         public void Set<T0, T1>(TextElement element, string template, (string name, T0 value) a0, (string name, T1 value) a1)
         {
-            if (Unchanged(element, template, out var existing) && existing.SameDouble(a0, a1)) return;
+            if (Unchanged(element, template, out var x) && SameDouble(x, a0, a1)) return;
             SetCore(element, template, null, null, new (string, object)[] { (a0.name, a0.value), (a1.name, a1.value) }, false, 0);
         }
 
         public void Set<T0, T1, T2>(TextElement element, string template, (string name, T0 value) a0, (string name, T1 value) a1, (string name, T2 value) a2)
         {
-            if (Unchanged(element, template, out var existing) && existing.SameTriple(a0, a1, a2)) return;
+            if (Unchanged(element, template, out var x) && SameTriple(x, a0, a1, a2)) return;
             SetCore(element, template, null, null,
                     new (string, object)[] { (a0.name, a0.value), (a1.name, a1.value), (a2.name, a2.value) }, false, 0);
         }
@@ -492,6 +443,13 @@ namespace Exerussus.AppCore.Localization
         public void SetPlural(TextElement element, string template, double count, params object[] args) =>
             SetCore(element, template, null, args, null, true, count);
 
+        /// <summary>Окончание по числу и один позиционный аргумент — без аллокаций при тех же значениях.</summary>
+        public void SetPlural<T0>(TextElement element, string template, double count, T0 a0)
+        {
+            if (Unchanged(element, template, out var x) && SamePositional(x, a0, true, count)) return;
+            SetCore(element, template, null, new object[] { a0 }, null, true, count);
+        }
+
         /// <summary>Окончание по числу (<c>{0}</c>) и именованные аргументы.</summary>
         public void SetPlural(TextElement element, string template, double count, params (string name, object value)[] named) =>
             SetCore(element, template, null, null, named, true, count);
@@ -499,15 +457,8 @@ namespace Exerussus.AppCore.Localization
         /// <summary>Окончание по числу и один именованный аргумент — без упаковки при том же значении.</summary>
         public void SetPlural<T0>(TextElement element, string template, double count, (string name, T0 value) a0)
         {
-            if (Unchanged(element, template, out var existing) && existing.SameSingle(null, a0, true, count)) return;
+            if (Unchanged(element, template, out var x) && SameSingle(x, a0, true, count)) return;
             SetCore(element, template, null, null, new (string, object)[] { (a0.name, a0.value) }, true, count);
-        }
-
-        private bool Unchanged(TextElement element, string template, out LocBinding existing)
-        {
-            existing = null;
-            return element != null && !_disposed && _bindings.TryGetValue(element, out existing) && !existing.Released &&
-                   existing.Template == template;
         }
 
         /// <summary>Ставит строку как есть и снимает привязку: ключ в ней не переводится.</summary>
@@ -518,28 +469,44 @@ namespace Exerussus.AppCore.Localization
             element.text = text;
         }
 
+        // Тот же шаблон у живой записи; x — её редкая часть (null — ни аргументов, ни оформления).
+        private bool Unchanged(TextElement element, string template, out Extra x)
+        {
+            x = null;
+            if (element == null || _disposed) return false;
+            var i = Find(element);
+            if (i < 0 || _entries[i].Template != template) return false;
+            x = _entries[i].Extra;
+            return true;
+        }
+
         private void SetCore(TextElement element, string template, Func<string, string> decorate, object[] args,
                              (string name, object value)[] named, bool plural, double count)
         {
             if (element == null) return;
 
-            if (!_disposed && _bindings.TryGetValue(element, out var existing) && !existing.Released && existing.Template == template)
+            if (!_disposed)
             {
-                if (existing.SameAs(decorate, args, named, plural, count)) return;
-
-                if (existing.SameExceptDecorate(args, named, plural, count))
+                var i = Find(element);
+                if (i >= 0 && _entries[i].Template == template)
                 {
-                    existing.SetDecorate(decorate);
-                    existing.Rebuild();
+                    var x = _entries[i].Extra;
+                    if (SameAs(x, decorate, args, named, plural, count)) return;
+
+                    if (SameExceptDecorate(x, args, named, plural, count))
+                    {
+                        SetDecorate(i, decorate);
+                        Rebuild(i);
+                        return;
+                    }
+
+                    Configure(i, decorate, args, named, plural, count);
+                    Refresh(i);
                     return;
                 }
 
-                existing.Configure(decorate, args, named, plural, count);
-                existing.Refresh();
-                return;
+                if (i >= 0) Release(i);
             }
-
-            if (!_disposed) ReleaseElement(element);
 
             var enabled = Loc.Enabled;
             if (_disposed || !NeedsBinding(template, enabled))
@@ -563,7 +530,7 @@ namespace Exerussus.AppCore.Localization
             if (element == null || _disposed) return;
 
             if (element is TextElement text) ReleaseElement(text);
-            if (element is ILocalizedElement composite) _composites.Remove(composite);
+            if (element is ILocalizedElement composite) _compositeSet?.Remove(composite);
 
             var children = element.hierarchy;
             for (var i = 0; i < children.childCount; i++) Release(children[i]);
@@ -572,10 +539,21 @@ namespace Exerussus.AppCore.Localization
         /// <summary>Снимает все привязки. Подписка на смену языка остаётся.</summary>
         public void Clear()
         {
-            foreach (var binding in _bindings.Values) binding.Release();
-            _bindings.Clear();
-            _composites.Clear();
-            _dirty.Clear();
+            // Версии растут и при очистке: старый хэндл не попадёт в новую запись на том же месте.
+            for (var i = 0; i < _top; i++)
+            {
+                if (_entries[i].Element != null) Unhook(i);
+                var version = _entries[i].Version + 1;
+                _entries[i] = default;
+                _entries[i].Version = version;
+            }
+
+            _top = 0;
+            _live = 0;
+            _freeHead = -1;
+            _index?.Clear();
+            _compositeSet?.Clear();
+            _dirtyList?.Clear();
         }
 
         /// <summary>
@@ -588,7 +566,7 @@ namespace Exerussus.AppCore.Localization
         {
             if (!_suspended) return;
             _suspended = false;
-            if (_dirty.Count > 0) ScheduleFlush(null);
+            if (_dirtyList != null && _dirtyList.Count > 0) ScheduleFlush(null);
         }
 
         public void Dispose()
@@ -604,12 +582,441 @@ namespace Exerussus.AppCore.Localization
 
             _subscribed = false;
 
-            _flush?.Pause();
-            _flush = null;
-            _flushHost = null;
+            SetFlushHost(null);
 
             Clear();
-            LanguageChanged = null;
+            _languageChanged.Clear();
+        }
+
+        // ---------- записи ----------
+
+        private int Find(TextElement element)
+        {
+            if (_index != null) return _index.TryGetValue(element, out var found) ? found : -1;
+
+            for (var i = 0; i < _top; i++)
+                if (ReferenceEquals(_entries[i].Element, element)) return i;
+            return -1;
+        }
+
+        private int Allocate()
+        {
+            int i;
+            if (_freeHead >= 0)
+            {
+                i = _freeHead;
+                _freeHead = _entries[i].OffFrame;
+            }
+            else
+            {
+                if (_top == _entries.Length) Array.Resize(ref _entries, _entries.Length == 0 ? 8 : _entries.Length * 2);
+                i = _top++;
+            }
+
+            _live++;
+            return i;
+        }
+
+        private void Bind(TextElement element, string template, Func<string, string> decorate, object[] args,
+                          (string name, object value)[] named, bool plural, double count)
+        {
+            // Снятые с панели и забытые записи не копятся: уборка, когда записей стало вдвое больше прошлой.
+            if (_live >= _pruneAt)
+            {
+                Prune();
+                _pruneAt = Math.Max(64, _live * 2);
+            }
+
+            var i = Allocate();
+            ref var e = ref _entries[i];
+            var version = e.Version;
+            e = default;
+            e.Version = version;
+            e.Element = element;
+            e.Template = template;
+            e.Key = Loc.IsKey(template) ? Loc.KeyOfTemplate(template) : null;
+            e.OffFrame = -1;
+
+            if (_index != null) _index.Add(element, i);
+            else if (_live > LinearLimit)
+            {
+                _index = new Dictionary<TextElement, int>(_live * 2);
+                for (var k = 0; k < _top; k++)
+                    if (_entries[k].Element != null) _index.Add(_entries[k].Element, k);
+            }
+
+            Configure(i, decorate, args, named, plural, count);
+            Refresh(i);
+        }
+
+        internal void ReleaseElement(TextElement element)
+        {
+            var i = Find(element);
+            if (i >= 0) Release(i);
+        }
+
+        private void Release(int i)
+        {
+            var version = _entries[i].Version;
+            Unhook(i);
+
+            // Подписка процессора могла сама освободить запись (Dispose → Release): второй раз не освобождаем.
+            if (_entries[i].Version != version || _entries[i].Element == null) return;
+
+            ref var e = ref _entries[i];
+            _index?.Remove(e.Element);
+            e = default;
+            e.Version = version + 1;
+            e.OffFrame = _freeHead;
+            _freeHead = i;
+            _live--;
+        }
+
+        // Подписки записи: на прицепление и процессорные.
+        private void Unhook(int i)
+        {
+            ref var e = ref _entries[i];
+            if ((e.Flags & FlagWatching) != 0)
+            {
+                e.Element.UnregisterCallback(_onDetach);
+                e.Element.UnregisterCallback(_onAttach);
+                e.Flags &= unchecked((byte)~FlagWatching);
+            }
+
+            // Снятие подписок — код процессора: массив записей мог вырасти, ссылка на запись берётся заново.
+            DisposeTracked(i);
+            var x = _entries[i].Extra;
+            if (x != null) x.State = null;
+        }
+
+        // Запись слушает прицепление: подписки процессора снимаются на время, пока элемент снят с панели, а сборка,
+        // пропущенная вне панели, догоняется при возвращении.
+        private void Watch(int i)
+        {
+            ref var e = ref _entries[i];
+            if ((e.Flags & FlagWatching) != 0) return;
+
+            e.Flags |= FlagWatching;
+            e.Element.RegisterCallback(_onDetach ??= evt => OnDetach(evt.target as TextElement));
+            e.Element.RegisterCallback(_onAttach ??= evt => OnAttach(evt.target as TextElement));
+        }
+
+        internal bool IsLive(int i, int version) =>
+            i >= 0 && i < _top && _entries[i].Version == version && _entries[i].Element != null;
+
+        internal TextElement ElementOf(int i, int version) => IsLive(i, version) ? _entries[i].Element : null;
+
+        internal string TemplateOf(int i, int version) => IsLive(i, version) ? _entries[i].Template : null;
+
+        internal bool IsTrackingEntry(int i, int version) => _trackingIndex == i && IsLive(i, version);
+
+        internal void TrackEntry(int i, int version, IDisposable subscription)
+        {
+            if (!IsTrackingEntry(i, version))
+            {
+                subscription.Dispose();
+                return;
+            }
+
+            var x = _entries[i].Extra ??= new Extra();
+            (x.Tracked ??= new List<IDisposable>(2)).Add(subscription);
+
+            // Подписки на данные нужно снимать, пока элемент снят с панели: только такие тексты слушают прицепление.
+            Watch(i);
+        }
+
+        internal void InvalidateEntry(int i, int version)
+        {
+            if (!IsLive(i, version)) return;
+
+            ref var e = ref _entries[i];
+            if ((e.Flags & FlagSleeping) != 0) return;
+
+            if (e.Element.panel == null)
+            {
+                // Снятый с панели текст ждёт прицепления (процессор мог и не звать Track): там соберётся полностью.
+                Watch(i);
+                Sleep(i);
+                return;
+            }
+
+            if ((e.Flags & FlagDirty) == 0)
+            {
+                e.Flags |= FlagDirty;
+                _dirty.Add(Pack(i, version));
+            }
+
+            // И у уже грязной записи: задача могла пропасть вместе с хостом — ScheduleFlush поставит новую.
+            if (!_suspended) ScheduleFlush(e.Element);
+        }
+
+        private static long Pack(int index, int version) => ((long)version << 32) | (uint)index;
+
+        // ---------- настройка записи ----------
+
+        private void Configure(int i, Func<string, string> decorate, object[] args, (string name, object value)[] named, bool plural, double count)
+        {
+            args = args != null && args.Length > 0 ? args : null;
+            named = named != null && named.Length > 0 ? named : null;
+
+            ref var e = ref _entries[i];
+            var x = e.Extra;
+            if (x == null)
+            {
+                if (decorate == null && args == null && named == null && !plural) return;
+                x = e.Extra = new Extra();
+            }
+
+            x.Decorate = decorate;
+            x.DecorateIn = null;
+            x.DecorateOut = null;
+            x.Args = args;
+            x.Named = named;
+            x.Plural = plural;
+            x.Count = count;
+        }
+
+        private void SetDecorate(int i, Func<string, string> decorate)
+        {
+            ref var e = ref _entries[i];
+            if (e.Extra == null && decorate == null) return;
+
+            var x = e.Extra ??= new Extra();
+            x.Decorate = decorate;
+            x.DecorateIn = null;
+            x.DecorateOut = null;
+        }
+
+        private static bool SameAs(Extra x, Func<string, string> decorate, object[] args, (string name, object value)[] named, bool plural, double count) =>
+            Equals(x?.Decorate, decorate) && SameExceptDecorate(x, args, named, plural, count);
+
+        /// <summary>Те же шаблон и аргументы, другое оформление: подписки не трогаем.</summary>
+        private static bool SameExceptDecorate(Extra x, object[] args, (string name, object value)[] named, bool plural, double count)
+        {
+            var xp = x != null && x.Plural;
+            return xp == plural && (!plural || x.Count.Equals(count)) && SameArgs(x?.Args, args) && SameNamed(x?.Named, named);
+        }
+
+        /// <summary>
+        /// Один именованный аргумент того же значения — без упаковки: повторный <c>Set</c> с тем же числом
+        /// каждый кадр ничего не стоит.
+        /// </summary>
+        private static bool SameSingle<T0>(Extra x, (string name, T0 value) a0, bool plural, double count) =>
+            x != null && x.Decorate == null && x.Args == null && x.Plural == plural && (!plural || x.Count.Equals(count)) &&
+            x.Named != null && x.Named.Length == 1 && Same(x.Named[0], a0);
+
+        private static bool SameDouble<T0, T1>(Extra x, (string name, T0 value) a0, (string name, T1 value) a1) =>
+            x != null && x.Decorate == null && x.Args == null && !x.Plural && x.Named != null && x.Named.Length == 2 &&
+            Same(x.Named[0], a0) && Same(x.Named[1], a1);
+
+        private static bool SameTriple<T0, T1, T2>(Extra x, (string name, T0 value) a0, (string name, T1 value) a1, (string name, T2 value) a2) =>
+            x != null && x.Decorate == null && x.Args == null && !x.Plural && x.Named != null && x.Named.Length == 3 &&
+            Same(x.Named[0], a0) && Same(x.Named[1], a1) && Same(x.Named[2], a2);
+
+        /// <summary>Позиционные аргументы того же значения — без упаковки и без массива.</summary>
+        private static bool SamePositional<T0>(Extra x, T0 a0, bool plural, double count) =>
+            x != null && x.Decorate == null && x.Named == null && x.Plural == plural && (!plural || x.Count.Equals(count)) &&
+            x.Args != null && x.Args.Length == 1 && SameValue(x.Args[0], a0);
+
+        private static bool SamePositional<T0, T1>(Extra x, T0 a0, T1 a1) =>
+            x != null && x.Decorate == null && x.Named == null && !x.Plural && x.Args != null && x.Args.Length == 2 &&
+            SameValue(x.Args[0], a0) && SameValue(x.Args[1], a1);
+
+        private static bool SamePositional<T0, T1, T2>(Extra x, T0 a0, T1 a1, T2 a2) =>
+            x != null && x.Decorate == null && x.Named == null && !x.Plural && x.Args != null && x.Args.Length == 3 &&
+            SameValue(x.Args[0], a0) && SameValue(x.Args[1], a1) && SameValue(x.Args[2], a2);
+
+        private static bool SameValue<T>(object stored, T given) =>
+            stored is T previous ? EqualityComparer<T>.Default.Equals(previous, given) : stored == null && given == null;
+
+        private static bool Same<T>((string name, object value) stored, (string name, T value) given) =>
+            string.Equals(stored.name, given.name, StringComparison.Ordinal) &&
+            stored.value is T previous && EqualityComparer<T>.Default.Equals(previous, given.value);
+
+        private static bool SameNamed((string name, object value)[] a, (string name, object value)[] b)
+        {
+            var la = a?.Length ?? 0;
+            var lb = b?.Length ?? 0;
+            if (la != lb) return false;
+            for (var i = 0; i < la; i++)
+                if (!string.Equals(a[i].name, b[i].name, StringComparison.Ordinal) || !Equals(a[i].value, b[i].value)) return false;
+            return true;
+        }
+
+        private static bool SameArgs(object[] a, object[] b)
+        {
+            var la = a?.Length ?? 0;
+            var lb = b?.Length ?? 0;
+            if (la != lb) return false;
+            for (var i = 0; i < la; i++)
+                if (!Equals(a[i], b[i])) return false;
+            return true;
+        }
+
+        // ---------- сборка записи ----------
+
+        /// <summary>Полная сборка: перевод, аргументы, разбор процессором, подписки заново.</summary>
+        private void Refresh(int i)
+        {
+            if (_entries[i].Element == null) return;
+
+            DisposeTracked(i);
+            _entries[i].Flags &= unchecked((byte)~(FlagSleeping | FlagDirty));
+
+            var x = _entries[i].Extra;
+            var version = _entries[i].Version;
+
+            // Перевод → проходы Pattern → аргументы → проходы Text (с владельцем биндера).
+            var source = x == null
+                ? Loc.ComposeBinding(_entries[i].Template, null, null, false, 0, Context)
+                : Loc.ComposeBinding(_entries[i].Template, x.Args, x.Named, x.Plural, x.Count, Context);
+
+            object state = null;
+            var processor = Processor;
+            if (processor != null)
+            {
+                var previous = _trackingIndex;
+                _trackingIndex = i;
+                try { state = processor.Prepare(source, new LocBinding(this, i, version)); }
+                catch (Exception e) { Debug.LogException(e, Context); }
+                finally { _trackingIndex = previous; }
+
+                // Процессор мог отвязать элемент (перестроил надписи).
+                if (!IsLive(i, version)) return;
+            }
+
+            x = _entries[i].Extra;
+            if (state != null || x != null)
+            {
+                x ??= _entries[i].Extra = new Extra();
+                x.State = state;
+                x.Source = source;
+            }
+
+            Write(i, source);
+            if (!IsLive(i, version)) return;
+
+            // Подписанный на данные текст вне панели: подписки ждут прицепления (и после Refresh по Set или BindTree).
+            ref var entry = ref _entries[i];
+            if (entry.Element.panel != null) entry.OffFrame = -1;
+            else if ((entry.Flags & FlagWatching) != 0) Sleep(i);
+        }
+
+        /// <summary>Частичная сборка: только склейка из готового разбора. Перевод не перечитывается.</summary>
+        private void Rebuild(int i)
+        {
+            ref var e = ref _entries[i];
+            e.Flags &= unchecked((byte)~FlagDirty);
+            if (e.Element == null || (e.Flags & FlagSleeping) != 0) return;
+
+            var x = e.Extra;
+            if (x?.Source == null)
+            {
+                Refresh(i);
+                return;
+            }
+
+            Write(i, x.Source);
+        }
+
+        private void Write(int i, string text)
+        {
+            var version = _entries[i].Version;
+            var x = _entries[i].Extra;
+
+            if (x?.State != null)
+            {
+                try { text = Processor.Build(x.State, new LocBinding(this, i, version)); }
+                catch (Exception e) { Debug.LogException(e, Context); }
+
+                if (!IsLive(i, version)) return;
+            }
+
+            if (x?.Decorate != null)
+            {
+                // Оформление дорогое (регулярки), а вход часто тот же — кэш последней пары.
+                if (!ReferenceEquals(text, x.DecorateIn) && text != x.DecorateIn)
+                {
+                    x.DecorateIn = text;
+                    try { x.DecorateOut = x.Decorate(text); }
+                    catch (Exception e)
+                    {
+                        Debug.LogException(e, Context);
+                        x.DecorateOut = text;
+                    }
+
+                    // Оформление — код игры: могло отвязать или перепривязать элемент.
+                    if (!IsLive(i, version)) return;
+                }
+
+                text = x.DecorateOut;
+            }
+
+            ref var entry = ref _entries[i];
+            var element = entry.Element;
+
+            if (Debug.isDebugBuild && entry.Written != null && (entry.Flags & FlagForeign) == 0 && element.text != entry.Written)
+            {
+                // Кто-то пишет в элемент мимо биндера: следующая сборка его перетрёт.
+                entry.Flags |= FlagForeign;
+                Debug.LogWarning($"[Loc] Текст элемента «{element.name}» (шаблон «{entry.Template}») изменён в обход биндера — " +
+                                 "ставьте его через Set/SetRaw, иначе смена языка вернёт шаблон.", Context);
+            }
+
+            if (text == entry.Written) return;
+
+            entry.Written = text;
+            element.text = text;
+        }
+
+        // ---------- панель ----------
+
+        /// <summary>
+        /// Элемент ушёл с панели: засыпаем — подписки процессора снимаются, шаблон остаётся. Вернётся
+        /// (переприцепили, включили панель) — проснётся полной сборкой.
+        /// </summary>
+        private void OnDetach(TextElement element)
+        {
+            if (element == null || _disposed) return;
+            var i = Find(element);
+            if (i >= 0) Sleep(i);
+        }
+
+        private void OnAttach(TextElement element)
+        {
+            if (element == null || _disposed) return;
+            var i = Find(element);
+            if (i < 0 || (_entries[i].Flags & FlagSleeping) == 0) return;
+            Refresh(i);
+        }
+
+        private void Sleep(int i)
+        {
+            ref var e = ref _entries[i];
+            if (e.Element == null) return;
+
+            e.Flags |= FlagSleeping;
+            e.OffFrame = Time.frameCount;
+            DisposeTracked(i);
+        }
+
+        private void DisposeTracked(int i)
+        {
+            var x = _entries[i].Extra;
+            var tracked = x?.Tracked;
+            if (tracked == null || tracked.Count == 0) return;
+
+            // Список забирается до вызовов: Dispose подписки может снова зайти сюда (освободить запись) — тогда
+            // повторный вход ничего не делает, а каждая подписка снимается один раз.
+            x.Tracked = null;
+            for (var k = 0; k < tracked.Count; k++)
+            {
+                try { tracked[k].Dispose(); }
+                catch (Exception e) { Debug.LogException(e, Context); }
+            }
+
+            tracked.Clear();
+            x.Tracked ??= tracked;
         }
 
         // ---------- внутреннее ----------
@@ -619,33 +1026,6 @@ namespace Exerussus.AppCore.Localization
             if (string.IsNullOrEmpty(template)) return false;
             if (enabled && Loc.IsKey(template)) return true;
             return Processor != null && Processor.Wants(template);
-        }
-
-        private void Bind(TextElement element, string template, Func<string, string> decorate, object[] args,
-                          (string name, object value)[] named, bool plural, double count)
-        {
-            var binding = new LocBinding(this, element, template);
-            binding.Configure(decorate, args, named, plural, count);
-            _bindings.Add(element, binding);
-            binding.Attach();
-            binding.Refresh();
-
-            // Привязали элемент, ещё не стоящий на панели: текст поставлен, а подписки ждут прицепления.
-            if (element.panel == null) binding.Sleep();
-        }
-
-        internal void ReleaseElement(TextElement element)
-        {
-            if (!_bindings.TryGetValue(element, out var binding)) return;
-
-            binding.Release();
-            _bindings.Remove(element);
-        }
-
-        internal void EnqueueDirty(LocBinding binding)
-        {
-            _dirty.Add(binding);
-            if (!_suspended) ScheduleFlush(binding.Element);
         }
 
         /// <summary>
@@ -661,17 +1041,68 @@ namespace Exerussus.AppCore.Localization
             }
 
             var host = candidate != null && candidate.panel != null ? candidate : FindLiveHost();
-            if (host == null) return;   // всё оторвано — соберутся при пробуждении
+            SetFlushHost(host);         // нет хоста — всё оторвано: соберутся при прицеплении
+        }
 
+        /// <summary>Задача пересборки на новом хосте (или ни на каком). Уход хоста с панели слушаем сами.</summary>
+        private void SetFlushHost(VisualElement host)
+        {
             _flush?.Pause();
+            _flush = null;
+            if (_flushHost != null) _flushHost.UnregisterCallback(_onHostDetach);
             _flushHost = host;
+            if (host == null) return;
+
+            host.RegisterCallback(_onHostDetach ??= OnFlushHostDetach);
             _flush = host.schedule.Execute(Flush);
+        }
+
+        /// <summary>
+        /// Хост задачи уходит с панели — задача пропадёт с ним. Тексты из уходящего поддерева засыпают до
+        /// прицепления, остальным ставится новая задача на живом элементе.
+        /// </summary>
+        private void OnFlushHostDetach(DetachFromPanelEvent evt)
+        {
+            var host = _flushHost;
+            if (host == null || !ReferenceEquals(evt.target, host)) return;
+
+            SetFlushHost(null);
+            if (_disposed || _dirty.Count == 0) return;
+
+            for (var k = 0; k < _dirty.Count; k++)
+            {
+                var packed = _dirty[k];
+                var i = (int)(packed & 0xFFFFFFFF);
+                if (!IsLive(i, (int)(packed >> 32)) || (_entries[i].Flags & FlagSleeping) != 0) continue;
+
+                var element = _entries[i].Element;
+                if (element.panel != null && !IsWithin(element, host)) continue;
+                Watch(i);
+                Sleep(i);
+            }
+
+            if (!_suspended) ScheduleFlush(null);
+        }
+
+        private static bool IsWithin(VisualElement element, VisualElement ancestor)
+        {
+            for (var e = element; e != null; e = e.hierarchy.parent)
+                if (ReferenceEquals(e, ancestor)) return true;
+            return false;
         }
 
         private VisualElement FindLiveHost()
         {
-            for (var i = 0; i < _dirty.Count; i++)
-                if (_dirty[i].Element.panel != null) return _dirty[i].Element;
+            for (var k = 0; k < _dirty.Count; k++)
+            {
+                var packed = _dirty[k];
+                var i = (int)(packed & 0xFFFFFFFF);
+                if (!IsLive(i, (int)(packed >> 32)) || (_entries[i].Flags & FlagSleeping) != 0) continue;
+
+                var element = _entries[i].Element;
+                if (element.panel != null) return element;
+            }
+
             return null;
         }
 
@@ -684,28 +1115,52 @@ namespace Exerussus.AppCore.Localization
             _flushing.AddRange(_dirty);
             _dirty.Clear();
 
-            for (var i = 0; i < _flushing.Count; i++) _flushing[i].Rebuild();
+            for (var k = 0; k < _flushing.Count; k++)
+            {
+                var packed = _flushing[k];
+                var i = (int)(packed & 0xFFFFFFFF);
+                if (IsLive(i, (int)(packed >> 32))) Rebuild(i);
+            }
+
             _flushing.Clear();
+
+            // Поставленные в очередь во время сборки: текущая задача ещё активна и после колбэка снимется, поэтому
+            // повторный запуск — новой задачей.
+            if (_dirty.Count > 0 && !_disposed && !_suspended)
+            {
+                var host = _flushHost != null && _flushHost.panel != null ? _flushHost : FindLiveHost();
+                _flush = null;
+                if (_flushHost != null) _flushHost.UnregisterCallback(_onHostDetach);
+                _flushHost = null;
+                SetFlushHost(host);
+            }
         }
 
-        private void PruneSleeping()
+        /// <summary>
+        /// Уборка: записи элементов, снятых с панели и не возвращённых дольше <see cref="SleepPruneFrames"/>
+        /// кадров. Срок идёт с ухода с панели, а у текстов, которые прицепление не слушают, — с первой уборки,
+        /// заставшей их снятыми: элемент, вынутый на миг (пул шаблонов, вкладки), не отпускается.
+        /// </summary>
+        private void Prune()
         {
-            if (_bindings.Count == 0) return;
+            if (_live == 0) return;
 
             var frame = Time.frameCount;
-            _buffer.Clear();
-            foreach (var binding in _bindings.Values)
-                if (binding.Sleeping && binding.Element.panel == null && frame - binding.SleptAtFrame > SleepPruneFrames)
-                    _buffer.Add(binding);
+            for (var i = 0; i < _top; i++)
+            {
+                ref var e = ref _entries[i];
+                if (e.Element == null) continue;
 
-            for (var i = 0; i < _buffer.Count; i++) ReleaseElement(_buffer[i].Element);
-            _buffer.Clear();
+                if (e.Element.panel != null) e.OffFrame = -1;
+                else if (e.OffFrame < 0) e.OffFrame = frame;
+                else if (frame - e.OffFrame > SleepPruneFrames) Release(i);
+            }
         }
 
         /// <summary>Проход пересчитал ключи (<see cref="Loc.RefreshPass(string,string)"/>): пересобрать только их.</summary>
         private void OnKeysRefreshed(IReadOnlyCollection<string> keys)
         {
-            if (_disposed || _bindings.Count == 0) return;
+            if (_disposed || _live == 0) return;
 
             if (_hasContext && Context == null)
             {
@@ -715,14 +1170,14 @@ namespace Exerussus.AppCore.Localization
 
             var set = keys as ICollection<string>;
             _buffer.Clear();
-            foreach (var binding in _bindings.Values)
+            for (var i = 0; i < _top; i++)
             {
-                if (binding.Sleeping || binding.Key == null) continue;
-                if (set != null ? set.Contains(binding.Key) : Contains(keys, binding.Key)) _buffer.Add(binding);
+                ref var e = ref _entries[i];
+                if (e.Element == null || e.Key == null || (e.Flags & FlagSleeping) != 0) continue;
+                if (set != null ? set.Contains(e.Key) : Contains(keys, e.Key)) _buffer.Add(Pack(i, e.Version));
             }
 
-            for (var i = 0; i < _buffer.Count; i++) _buffer[i].Refresh();
-            _buffer.Clear();
+            RefreshBuffered();
         }
 
         private static bool Contains(IReadOnlyCollection<string> keys, string key)
@@ -730,6 +1185,20 @@ namespace Exerussus.AppCore.Localization
             foreach (var k in keys)
                 if (string.Equals(k, key, StringComparison.Ordinal)) return true;
             return false;
+        }
+
+        // Снимок индексов с версиями: пересборка может отвязать элементы (компонент перестроил надписи).
+        private void RefreshBuffered()
+        {
+            var buffer = _buffer;
+            for (var k = 0; k < buffer.Count; k++)
+            {
+                var packed = buffer[k];
+                var i = (int)(packed & 0xFFFFFFFF);
+                if (IsLive(i, (int)(packed >> 32))) Refresh(i);
+            }
+
+            buffer.Clear();
         }
 
         private void OnChanged()
@@ -743,45 +1212,46 @@ namespace Exerussus.AppCore.Localization
                 return;
             }
 
-            PruneSleeping();
-
-            // Снимок: пересборка может отвязать элементы (компонент перестроил надписи).
-            _buffer.Clear();
-            _buffer.AddRange(_bindings.Values);
-            for (var i = 0; i < _buffer.Count; i++)
+            if (_hidden)
             {
-                var binding = _buffer[i];
-                if (binding.Sleeping) continue;   // проснётся полной сборкой при прицеплении
-                binding.Refresh();
+                _staleLanguage = true;
+                return;
             }
 
-            _buffer.Clear();
+            Prune();
 
-            _compositeBuffer.Clear();
-            _compositeBuffer.AddRange(_composites);
-            for (var i = 0; i < _compositeBuffer.Count; i++)
+            // Обычные тексты пересобираются все, и снятые с панели: вернувшись, они уже на новом языке.
+            // Подписанные на данные спят до прицепления — там проснутся полной сборкой.
+            _buffer.Clear();
+            for (var i = 0; i < _top; i++)
             {
-                var composite = _compositeBuffer[i];
-                if (composite is VisualElement ve && ve.panel == null)
+                ref var e = ref _entries[i];
+                if (e.Element != null && (e.Flags & FlagSleeping) == 0) _buffer.Add(Pack(i, e.Version));
+            }
+
+            RefreshBuffered();
+
+            if (_compositeSet != null && _compositeSet.Count > 0)
+            {
+                _compositeBuffer.Clear();
+                _compositeBuffer.AddRange(_compositeSet);
+                for (var i = 0; i < _compositeBuffer.Count; i++)
                 {
-                    _composites.Remove(composite);
-                    continue;
+                    var composite = _compositeBuffer[i];
+                    if (composite is VisualElement ve && ve.panel == null)
+                    {
+                        _compositeSet.Remove(composite);
+                        continue;
+                    }
+
+                    try { composite.Relocalize(); }
+                    catch (Exception e) { Debug.LogException(e, Context); }
                 }
 
-                try { composite.Relocalize(); }
-                catch (Exception e) { Debug.LogException(e, Context); }
+                _compositeBuffer.Clear();
             }
 
-            _compositeBuffer.Clear();
-
-            var handler = LanguageChanged;
-            if (handler == null) return;
-
-            foreach (var listener in handler.GetInvocationList())
-            {
-                try { ((Action)listener)(); }
-                catch (Exception e) { Debug.LogException(e, Context); }
-            }
+            _languageChanged.Invoke();
         }
     }
 }

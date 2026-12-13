@@ -14,11 +14,14 @@ namespace Exerussus.AppCore.Localization
         // ================================================================ кэш переводов
 
         // Готовый перевод ключа на текущем языке: текст после проходов Pattern, разобранный шаблон
-        // и список проходов Text, которым строка нужна. Сбрасывается при пересборке таблицы, смене языка,
-        // изменении проходов или резолверов.
+        // и список проходов Text, которым строка нужна. Сбрасывается при пересборке таблицы, изменении проходов
+        // или резолверов. Смена языка только поднимает эпоху: слот остаётся в словарях и перезаполняется
+        // на месте при первом обращении — без новых объектов и без подстроки ключа.
         private sealed class Slot
         {
             public string Key;
+            public string Form;
+            public int Epoch;
             public string Text;
             public string Language;
             public bool Missing;
@@ -35,6 +38,7 @@ namespace Exerussus.AppCore.Localization
         {
             public string Key;
             public string Rule;
+            public int Epoch;
             public readonly Slot[] Slots = new Slot[(int)PluralCategory.Other + 1];
         }
 
@@ -59,9 +63,39 @@ namespace Exerussus.AppCore.Localization
         /// </summary>
         public static event Action<IReadOnlyCollection<string>> KeysRefreshed;
 
+        /// <summary>Подписчиков <see cref="KeysRefreshed"/> — для проверки утечек после перезапуска.</summary>
+        internal static int KeysRefreshedListenerCount => KeysRefreshed?.GetInvocationList().Length ?? 0;
+
+        // Тот же слот по индексу ключа: Get(LocKey) — без словаря и без хэша строки.
+        private static Slot[] _slotsById = new Slot[256];
+
+        // Эпоха кэша: слот другой эпохи перезаполняется при обращении.
+        private static int _epoch = 1;
+
+        /// <summary>
+        /// Сброс кэша при смене языка: слоты и разобранные шаблоны остаются (шаблон зависит только от текста),
+        /// переводы перезаполняются лениво. Аллокаций с нашей стороны нет — кроме текстов, которых раньше не было.
+        /// </summary>
+        private static void ExpireResolved()
+        {
+            _culture = null;
+            _epoch++;
+            ReportedFormat.Clear();
+            ReportedTokens.Clear();
+            ResolverMisses.Clear();
+            TryMisses.Clear();
+            ResolvedBy.Clear();
+            TracedPasses.Clear();
+            for (var i = 0; i < PatternPasses.Count; i++) PatternPasses[i].Index.Clear();
+            for (var i = 0; i < TextPasses.Count; i++) TextPasses[i].Index.Clear();
+        }
+
         private static void ClearResolved()
         {
             _culture = null;
+            Array.Clear(_slotsById, 0, _slotsById.Length);
+            Array.Clear(RefKeys, 0, RefKeys.Length);
+            Array.Clear(RefSlots, 0, RefSlots.Length);
             ByPrefixed.Clear();
             ByKey.Clear();
             PluralByPrefixed.Clear();
@@ -84,23 +118,35 @@ namespace Exerussus.AppCore.Localization
         private static int _mainThreadId;
         private static bool _threadReported;
 
+        // Главный поток помечен своим флагом: проверка в каждом Get — одно чтение, без запроса текущего потока.
+        [ThreadStatic] private static bool _onMainThread;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void CaptureMainThread()
         {
             _mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            _onMainThread = true;
             _threadReported = false;
         }
 
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
-        private static void CaptureMainThreadInEditor() => _mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+        private static void CaptureMainThreadInEditor()
+        {
+            _mainThreadId = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            _onMainThread = true;
+        }
 #endif
 
         [System.Diagnostics.Conditional("UNITY_EDITOR"), System.Diagnostics.Conditional("DEVELOPMENT_BUILD")]
         private static void CheckThread()
         {
-            if (_mainThreadId == 0 || _threadReported) return;
-            if (System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId) return;
+            if (_onMainThread || _mainThreadId == 0 || _threadReported) return;
+            if (System.Threading.Thread.CurrentThread.ManagedThreadId == _mainThreadId)
+            {
+                _onMainThread = true;
+                return;
+            }
 
             _threadReported = true;
             Debug.LogError("[Loc] Вызов не с главного потока: Loc работает только на главном потоке, кэш переводов не потокобезопасен.");
@@ -115,64 +161,117 @@ namespace Exerussus.AppCore.Localization
             KeysRefreshed = null;
         }
 
+        // Кэш по ссылке на строку перед словарём: шаблоны из вёрстки и L.X почти всегда одни и те же экземпляры,
+        // и хэш содержимого строки не считается. Прямое отображение, без вытеснения по возрасту.
+        private const int RefCacheSize = 1024;
+        private static readonly string[] RefKeys = new string[RefCacheSize];
+        private static readonly Slot[] RefSlots = new Slot[RefCacheSize];
+
         private static Slot SlotOf(string prefixed)
         {
             CheckThread();
-            if (ByPrefixed.TryGetValue(prefixed, out var slot)) return slot;
 
-            var key = prefixed.Substring(1);
-            slot = SlotOfKey(key);
-            ByPrefixed[prefixed] = slot;
+            // Две ячейки на хэш: соседние ключи с одним хэшем не вытесняют друг друга по кругу.
+            var at = System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(prefixed) & (RefCacheSize - 2);
+            if (ReferenceEquals(RefKeys[at], prefixed)) return Fresh(RefSlots[at], true);
+            if (ReferenceEquals(RefKeys[at + 1], prefixed)) return Fresh(RefSlots[at + 1], true);
+
+            if (!ByPrefixed.TryGetValue(prefixed, out var slot))
+            {
+                slot = SlotOfKey(KeyOfTemplate(prefixed));
+                ByPrefixed[prefixed] = slot;
+            }
+            else
+            {
+                Fresh(slot, true);
+            }
+
+            // Новое — в первую ячейку, прежнее из неё — во вторую.
+            RefKeys[at + 1] = RefKeys[at];
+            RefSlots[at + 1] = RefSlots[at];
+            RefKeys[at] = prefixed;
+            RefSlots[at] = slot;
             return slot;
         }
 
         private static Slot SlotOfKey(string key)
         {
             CheckThread();
-            if (ByKey.TryGetValue(key, out var slot)) return slot;
+            if (ByKey.TryGetValue(key, out var slot)) return Fresh(slot, true);
 
             slot = BuildSlot(key, null, true);
             ByKey[key] = slot;
             return slot;
         }
 
+        private static Slot Fresh(Slot slot, bool reportMissing)
+        {
+            if (slot.Epoch != _epoch) Fill(slot, reportMissing);
+            return slot;
+        }
+
         private static Slot BuildSlot(string key, string form, bool reportMissing)
         {
-            var slot = new Slot { Key = key };
+            var slot = new Slot { Key = key, Form = form };
+            Fill(slot, reportMissing);
+            return slot;
+        }
+
+        private static void Fill(Slot slot, bool reportMissing)
+        {
+            var key = slot.Key;
+            var form = slot.Form;
+            slot.Epoch = _epoch;
+            slot.Text = null;
+            slot.Language = null;
+            slot.Missing = false;
+            slot.Template = null;
+            slot.TextPasses = null;
+
             var text = Resolve(key, _language, form, out var used) ?? TryResolvers(key, _language, out _);
 
             if (text == null)
             {
                 slot.Missing = true;
                 slot.Text = reportMissing ? Missing(key) : null;
-                return slot;
+                return;
             }
 
             slot.Text = text;
             slot.Language = used ?? _language;
             if (PatternPasses.Count > 0) ApplyPatternPasses(slot);
             if (TextPasses.Count > 0) PlanTextPasses(slot);
-            return slot;
         }
 
         private static PluralEntry PluralOf(string prefixed)
         {
-            if (PluralByPrefixed.TryGetValue(prefixed, out var entry)) return entry;
+            if (PluralByPrefixed.TryGetValue(prefixed, out var entry)) return FreshPlural(entry);
 
-            entry = PluralOfKey(prefixed.Substring(1));
+            entry = PluralOfKey(KeyOfTemplate(prefixed));
             PluralByPrefixed[prefixed] = entry;
             return entry;
         }
 
         private static PluralEntry PluralOfKey(string key)
         {
-            if (PluralByKey.TryGetValue(key, out var entry)) return entry;
+            if (PluralByKey.TryGetValue(key, out var entry)) return FreshPlural(entry);
 
             entry = new PluralEntry { Key = key };
-            Resolve(key, _language, null, out var used);
-            var language = used ?? _language;
-            entry.Rule = PluralRules.RuleFor(FindLanguage(language) ?? new LocLanguage(language, null));
+            FreshPlural(entry);
             PluralByKey[key] = entry;
+            return entry;
+        }
+
+        // Правило берётся у языка, с которого строка реально идёт, — после смены языка пересчитывается.
+        private static PluralEntry FreshPlural(PluralEntry entry)
+        {
+            if (entry.Epoch == _epoch) return entry;
+
+            entry.Epoch = _epoch;
+            Resolve(entry.Key, _language, null, out var used);
+            var language = used ?? _language;
+            var found = FindLanguage(language);
+            entry.Rule = found != null ? PluralRules.RuleFor(found) : PluralRules.RuleFor(language);
             return entry;
         }
 
@@ -180,7 +279,7 @@ namespace Exerussus.AppCore.Localization
         {
             var category = PluralRules.Select(entry.Rule, count);
             var slot = entry.Slots[(int)category];
-            if (slot != null) return slot;
+            if (slot != null) return Fresh(slot, true);
 
             var form = category == PluralCategory.Other ? null : LocSlots.FormOf(category);
             slot = BuildSlot(entry.Key, form, true);
@@ -211,6 +310,27 @@ namespace Exerussus.AppCore.Localization
         }
 
         /// <summary>
+        /// Перевод по сгенерированной константе <c>L.X</c>: обращение по индексу ключа, без поиска строки.
+        /// Локализация выключена — возвращает шаблон с «^», как <c>Get("^X")</c>.
+        /// </summary>
+        public static string Get(LocKey key)
+        {
+            if (key.IsEmpty) return string.Empty;
+            if (!EnsureInitialized()) return key.Template;
+
+            var slot = SlotOfId(key.Id - 1);
+            return slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, null);
+        }
+
+        private static Slot SlotOfId(int id)
+        {
+            CheckThread();
+            if (id >= _slotsById.Length) Array.Resize(ref _slotsById, Math.Max(_slotsById.Length * 2, id + 1));
+            var slot = _slotsById[id];
+            return slot != null ? Fresh(slot, true) : _slotsById[id] = SlotOfKey(KeyNameOf(id));
+        }
+
+        /// <summary>
         /// Как <c>Get("^" + key)</c>, без склейки строк: ключ без префикса, тот же кэш. Локализация
         /// выключена — возвращает сам ключ (без «^» и без аллокаций).
         /// </summary>
@@ -229,7 +349,11 @@ namespace Exerussus.AppCore.Localization
             text = null;
             if (string.IsNullOrEmpty(key) || !EnsureInitialized()) return false;
 
-            if (!ByKey.TryGetValue(key, out var slot))
+            if (ByKey.TryGetValue(key, out var slot))
+            {
+                Fresh(slot, false);
+            }
+            else
             {
                 // «Необязательный ключ, иначе id» — частый путь: промах запоминается отдельно от слотов
                 // (без заглушки и без предупреждения — их даст Get, если ключ всё же попросят).
@@ -604,7 +728,9 @@ namespace Exerussus.AppCore.Localization
             var reg = FindPass(id);
             if (reg == null || reg.Index.Count == 0) return;
 
-            var keys = new HashSet<string>(StringComparer.Ordinal);
+            // Набор ключей переиспользуется; слушатель, который сам зовёт RefreshPass, получит новый.
+            var keys = _refreshBusy ? new HashSet<string>(StringComparer.Ordinal) : RefreshKeys;
+            keys.Clear();
             if (dependency == null)
             {
                 foreach (var set in reg.Index.Values) keys.UnionWith(set);
@@ -617,22 +743,40 @@ namespace Exerussus.AppCore.Localization
 
             if (keys.Count == 0) return;
 
-            // Pattern — результат лежит в кэше перевода: выбрасываем, пересоберётся при показе.
+            // Pattern — результат лежит в кэше перевода: выбрасываем, пересоберётся при показе. Кэш по ссылке на
+            // строку ключом не найти — он чистится целиком, один раз на проход.
             if (reg.Stage == LocPassStage.Pattern)
+            {
                 foreach (var key in keys) ForgetKey(key);
+                Array.Clear(RefKeys, 0, RefKeys.Length);
+                Array.Clear(RefSlots, 0, RefSlots.Length);
+            }
 
             var handler = KeysRefreshed;
             if (handler == null) return;
 
-            foreach (var listener in handler.GetInvocationList())
+            var owner = !_refreshBusy;
+            _refreshBusy = true;
+            try
             {
-                try { ((Action<IReadOnlyCollection<string>>)listener)(keys); }
-                catch (Exception e) { Debug.LogException(e); }
+                foreach (var listener in handler.GetInvocationList())
+                {
+                    try { ((Action<IReadOnlyCollection<string>>)listener)(keys); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
+            }
+            finally
+            {
+                if (owner) _refreshBusy = false;
             }
         }
 
+        private static readonly HashSet<string> RefreshKeys = new(StringComparer.Ordinal);
+        private static bool _refreshBusy;
+
         private static void ForgetKey(string key)
         {
+            if (KeyIds.TryGetValue(key, out var id) && id < _slotsById.Length) _slotsById[id] = null;
             ByKey.Remove(key);
             ByPrefixed.Remove(Prefix + key);
             PluralByKey.Remove(key);

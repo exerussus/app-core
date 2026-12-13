@@ -1,0 +1,669 @@
+// ============================================================
+//  AppCommands.cs — команды CLI для AppCore (app-core 7.0+): вью, раннер, генерация, консоль AppDeck.
+//    app.views        — вью из реестра: порядок, вёрстка, контроллер, свойства;
+//    app.create       — создать страницу / попап / фрагмент целиком (id → uxml → свойства → контроллер);
+//    app.delete       — удалить вью (папку, id из реестра);
+//    app.uxml         — создать вёрстку вью по шаблону;
+//    app.controller   — сгенерировать контроллер и обновить фабрику;
+//    app.page.set     — «Назад», курсор, стартовая страница;
+//    app.fragment.set — владелец, хост, unmountOnHide фрагмента;
+//    app.screen.set   — скрины: экран загрузки, ошибка, крит;
+//    app.order        — порядок страниц (первая — стартовая);
+//    app.generate     — навигация, Navigation.uss, реестр, NavTargets, фабрика, .Elements.cs;
+//    app.validate     — проверка (--fix — перегенерировать и вычистить сцену от остатков 6.x);
+//    app.runner*      — AppRunner в сцене: показать, создать, поставить объекты проекта (бутстраппер, ввод, сервисы);
+//    app.open         — в Play перейти на страницу / открыть попап / закрыть верхний попап;
+//    app.deck         — выполнить команду консоли AppDeck (в Play) и вернуть её вывод;
+//    probe.read       — записи проб (PRB) из папки Probes: фильтр, сводка, PRB/JSON/CSV (app-core 6.4+).
+//
+//  Логика — в редакторе AppCore (AppViewTools, AppNavigation): страница только разбирает аргументы и печатает.
+//  Команда, поменявшая код (NavTargets, контроллер), просит хаб дождаться компиляции: клиент получит её итог.
+// ============================================================
+
+#if APPCORE_TOOLS
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Exerussus.AppCore;
+using Exerussus.AppCore.Deck;
+using Exerussus.AppCore.Editor;
+using Exerussus.AppCore.Views;
+using Exerussus.Nexus.Abstractions;
+using UnityEditor;
+using UnityEngine;
+
+namespace Exerussus.Nexus.Pages.App
+{
+    internal static class AppCommands
+    {
+        // ============================================================ вью
+
+        [NexusCommand("app.views", "Вью AppCore из реестра: порядок, вёрстка, контроллер, свойства", Usage = "app.views [page|popup|fragment|screen]", ReadOnly = true)]
+        private static int Views(NexusCommandContext ctx)
+        {
+            var raw = (ctx.Arg(0) ?? string.Empty).Trim().ToLowerInvariant();
+            if (raw is "screen" or "screens") return Screens(ctx);
+
+            ViewKind? only = ctx.Arg(0) != null ? Kind(ctx.Arg(0)) : null;
+            var data = new List<object>();
+            var runner = AppViewTools.TryFindRunner();
+            ctx.Print("раннер: " + (runner != null ? AppViewTools.PathOf(runner) : "нет в открытых сценах"));
+
+            foreach (var v in AppViewTools.ListViews())
+            {
+                if (only.HasValue && v.Kind != only.Value) continue;
+                var flags = new List<string>();
+                if (v.Kind == ViewKind.Page && v.Position == 0) flags.Add("стартовая");
+                if (!v.UxmlExists) flags.Add("нет uxml");
+                else if (!v.TreeAssigned) flags.Add("uxml не в реестре");
+                if (v.ControllerExists) flags.Add(v.ControllerCompiled ? "контроллер" : "контроллер не скомпилирован");
+                if (v.Kind == ViewKind.Page)
+                {
+                    if (v.Back != PageBackAction.None) flags.Add("назад: " + (v.Back == PageBackAction.ToPage ? "page:" + v.BackTarget : "previous"));
+                    if (v.Cursor != PageCursorMode.Keep) flags.Add("курсор: " + v.Cursor.ToString().ToLowerInvariant());
+                }
+                if (v.Kind == ViewKind.Fragment)
+                {
+                    flags.Add($"в {KindName(v.OwnerKind)}:{v.Owner}" + (string.IsNullOrEmpty(v.Host) ? "" : $" хост {v.Host}"));
+                    if (v.UnmountOnHide) flags.Add("unmount-on-hide");
+                }
+
+                ctx.Print($"{KindName(v.Kind),-8} {v.Id,-24} {string.Join(", ", flags)}");
+                data.Add(new
+                {
+                    kind = KindName(v.Kind), id = v.Id, position = v.Position, uxml = v.Uxml, uxmlExists = v.UxmlExists, treeAssigned = v.TreeAssigned,
+                    controller = v.ControllerExists, controllerCompiled = v.ControllerCompiled,
+                    back = v.Kind == ViewKind.Page ? v.Back.ToString() : null, backTarget = v.BackTarget,
+                    cursor = v.Kind == ViewKind.Page ? v.Cursor.ToString() : null,
+                    owner = v.Kind == ViewKind.Fragment ? KindName(v.OwnerKind) + ":" + v.Owner : null, host = v.Host, unmountOnHide = v.UnmountOnHide,
+                });
+            }
+
+            if (data.Count == 0) ctx.Print("Вью нет.");
+            ctx.Data = new { runner = runner != null ? AppViewTools.PathOf(runner) : null, views = data };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        // Скрины — из реестра, раннер в сцене не нужен.
+        private static int Screens(NexusCommandContext ctx)
+        {
+            var settings = AppCoreAssets.FindNavigationSettings();
+            if (settings == null) throw new NexusCommandException("Нет NavigationSettings (app.generate).", NexusCommandContext.Exit.Failed);
+
+            var data = new List<object>();
+            foreach (Exerussus.AppCore.Screens.ScreenKind kind in Enum.GetValues(typeof(Exerussus.AppCore.Screens.ScreenKind)))
+            {
+                var row = settings.GetScreen(kind);
+                var uxml = row.Tree != null ? AssetDatabase.GetAssetPath(row.Tree) : null;
+                var standard = AppScreens.IsStandard(kind, row.Tree);
+                var flags = new List<string>();
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+
+                if (row.Off) flags.Add("выключен");
+                else
+                {
+                    flags.Add(row.Tree == null ? "код-фолбэк" : standard ? "стандартный" : uxml);
+                    if (!string.IsNullOrEmpty(row.ControllerType)) flags.Add(row.ControllerType);
+                    if (kind == Exerussus.AppCore.Screens.ScreenKind.Loading)
+                    {
+                        if (string.IsNullOrEmpty(row.ControllerType)) flags.Add("затухание " + row.FadeSeconds.ToString("0.##", inv) + " с");
+                        flags.Add("порог " + row.ShowDelay.ToString("0.##", inv) + " с");
+                        flags.Add("минимум " + row.MinVisible.ToString("0.##", inv) + " с");
+                    }
+                }
+
+                ctx.Print($"screen   {AppScreens.Name(kind),-24} {string.Join(", ", flags)}");
+                data.Add(new
+                {
+                    kind = "screen", id = AppScreens.Name(kind), uxml, standard, off = row.Off, controller = row.ControllerType,
+                    fade = row.FadeSeconds, delay = row.ShowDelay, min = row.MinVisible,
+                });
+            }
+
+            ctx.Data = new { views = data };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        [NexusCommand("app.create", "Создать страницу / попап / фрагмент: id в реестре, uxml, свойства, контроллер",
+            Usage = "app.create page|popup|fragment <id> [--controller] [--in <page:id|popup:id>] [--host <host-id>] " +
+                    "[--unmount-on-hide] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock]")]
+        private static int Create(NexusCommandContext ctx)
+        {
+            var kind = Kind(ctx.Arg(0));
+            var id = ctx.Arg(1) ?? throw new NexusCommandException("нужен id: app.create page main_menu");
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+
+            var report = Run(() => AppViewTools.CreateView(kind, id, new AppViewTools.CreateOptions
+            {
+                Controller = ctx.Flag("controller"),
+                Owner = ctx.Get("in"),
+                HostId = ctx.Get("host"),
+                UnmountOnHide = ctx.Flag("unmount-on-hide"),
+                MakeDefault = ctx.Flag("default"),
+                Back = ctx.Get("back"),
+                Cursor = ctx.Get("cursor"),
+            }));
+
+            return Finish(ctx, report, new { kind = KindName(kind), id, uxml = AppCorePaths.ViewUxmlPath(kind, id), controller = AppCorePaths.ControllerPath(kind, id) });
+        }
+
+        [NexusCommand("app.delete", "Удалить вью: папку вью, id из реестра (ссылки в коде — предупреждениями)",
+            Usage = "app.delete page|popup|fragment <id> [--keep-files] [--keep-id] [--strip-classes] [--force]")]
+        private static int Delete(NexusCommandContext ctx)
+        {
+            var kind = Kind(ctx.Arg(0));
+            var id = ctx.Arg(1) ?? throw new NexusCommandException("нужен id");
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+
+            var report = Run(() => AppViewTools.DeleteView(kind, id, new AppViewTools.DeleteOptions
+            {
+                Files = !ctx.Flag("keep-files"),
+                Unregister = !ctx.Flag("keep-id"),
+                StripClasses = ctx.Flag("strip-classes"),
+                Force = ctx.Flag("force"),
+            }));
+            return Finish(ctx, report, new { kind = KindName(kind), id });
+        }
+
+        [NexusCommand("app.uxml", "Создать вёрстку вью по шаблону (Containers/Default.uxml или встроенный, со слоями)",
+            Usage = "app.uxml page|popup|fragment <id>")]
+        private static int Uxml(NexusCommandContext ctx)
+        {
+            var kind = Kind(ctx.Arg(0));
+            var id = ctx.Arg(1) ?? throw new NexusCommandException("нужен id");
+            if (!AppCoreAssets.GetIds(kind).Contains(id)) throw new NexusCommandException($"id «{id}» не зарегистрирован — app.create {KindName(kind)} {id}", NexusCommandContext.Exit.Failed);
+            var existed = System.IO.File.Exists(AppCorePaths.ViewUxmlPath(kind, id));
+            if (!ViewScaffold.EnsureUxml(kind, id, out var path)) throw new NexusCommandException("Не удалось создать " + path, NexusCommandContext.Exit.Failed);
+            AppRegistry.SyncOne(kind, id);
+            ctx.Print((existed ? "уже есть: " : "✓ ") + path);
+            ctx.Data = new { path, created = !existed };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        [NexusCommand("app.controller", "Сгенерировать контроллер вью (sealed partial + .Elements.cs) и обновить фабрику",
+            Usage = "app.controller page|popup|fragment <id>")]
+        private static int Controller(NexusCommandContext ctx)
+        {
+            var kind = Kind(ctx.Arg(0));
+            var id = ctx.Arg(1) ?? throw new NexusCommandException("нужен id");
+            if (!AppCoreAssets.GetIds(kind).Contains(id)) throw new NexusCommandException($"id «{id}» не зарегистрирован — app.create {KindName(kind)} {id}", NexusCommandContext.Exit.Failed);
+            var report = new AppViewTools.Report();
+            Run(() =>
+            {
+                AppViewTools.AddController(kind, id, report);
+                return report;
+            });
+            return Finish(ctx, report, new { kind = KindName(kind), id, path = AppCorePaths.ControllerPath(kind, id) });
+        }
+
+        [NexusCommand("app.page.set", "Свойства страницы в реестре: «Назад», курсор, стартовая",
+            Usage = "app.page.set <id> [--back none|previous|page:<id>] [--cursor keep|lock|unlock] [--default]")]
+        private static int PageSet(NexusCommandContext ctx)
+        {
+            var id = ctx.Arg(0) ?? throw new NexusCommandException("нужен id страницы");
+            if (!ctx.Has("back") && !ctx.Has("cursor") && !ctx.Flag("default")) throw new NexusCommandException("нечего менять: --back, --cursor или --default");
+            var report = Run(() => AppViewTools.SetPageOptions(id, ctx.Get("back"), ctx.Get("cursor"), ctx.Flag("default")));
+            return Finish(ctx, report, new { id });
+        }
+
+        [NexusCommand("app.fragment.set", "Свойства фрагмента в реестре: владелец, хост, unmountOnHide",
+            Usage = "app.fragment.set <id> [--in <page:id|popup:id>] [--host <host-id>] [--unmount-on-hide true|false]")]
+        private static int FragmentSet(NexusCommandContext ctx)
+        {
+            var id = ctx.Arg(0) ?? throw new NexusCommandException("нужен id фрагмента");
+            if (!ctx.Has("in") && !ctx.Has("host") && !ctx.Has("unmount-on-hide")) throw new NexusCommandException("нечего менять: --in, --host или --unmount-on-hide");
+
+            bool? unmount = null;
+            if (ctx.Has("unmount-on-hide"))
+            {
+                var raw = ctx.Get("unmount-on-hide");
+                unmount = string.IsNullOrEmpty(raw) || raw == "1" || string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase);
+            }
+
+            var report = Run(() => AppViewTools.SetFragmentOptions(id, ctx.Get("in"), ctx.Has("host") ? ctx.Get("host") ?? string.Empty : null, unmount));
+            return Finish(ctx, report, new { id });
+        }
+
+        [NexusCommand("app.screen.set", "Скрин в реестре: вёрстка, контроллер, тайминги загрузки, выключение (--clear — по умолчанию)",
+            Usage = "app.screen.set loading|error|critical [--uxml <путь>|\"\"] [--controller <тип>|none] [--fade <с>] [--delay <с>] [--min <с>] [--off|--on] | --clear\n" +
+                    "  none не отключает контроллер по канону (App<Вид>ScreenController в папке скрина): он подключается сам, пока файл есть")]
+        private static int ScreenSet(NexusCommandContext ctx)
+        {
+            // Контроллер — это перегенерация фабрики и компиляция: в Play нельзя.
+            if (EditorApplication.isPlaying && (ctx.Has("controller") || ctx.Flag("clear")))
+                throw new NexusCommandException("Идёт Play — контроллер скрина меняется вне Play: play.stop", NexusCommandContext.Exit.Failed);
+
+            var kind = ScreenKindOf(ctx.Arg(0));
+            var fade = Seconds(ctx, "fade");
+            var delay = Seconds(ctx, "delay");
+            var min = Seconds(ctx, "min");
+            bool? off = ctx.Flag("off") ? true : ctx.Flag("on") ? false : null;
+
+            var report = Run(() => AppViewTools.SetScreen(kind, ctx.Has("uxml") ? ctx.Get("uxml") ?? string.Empty : null,
+                ctx.Has("controller") ? ctx.Get("controller") ?? string.Empty : null, fade, ctx.Flag("clear"), delay, min, off));
+            return Finish(ctx, report, new { screen = kind.ToString() });
+        }
+
+        [NexusCommand("app.screen.scaffold", "Стандартная вёрстка скрина в проект (Assets/App/Screens/<Вид>) — дальше она ваша",
+            Usage = "app.screen.scaffold loading|error|critical|all [--controller] [--force]")]
+        private static int ScreenScaffold(NexusCommandContext ctx)
+        {
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+
+            var raw = (ctx.Arg(0) ?? string.Empty).Trim().ToLowerInvariant();
+            var kinds = raw == "all" ? AppScreens.Kinds : new[] { ScreenKindOf(raw) };
+
+            var total = new AppViewTools.Report();
+            foreach (var kind in kinds)
+            {
+                var report = Run(() => AppScreens.Scaffold(kind, ctx.Flag("force"), ctx.Flag("controller")));
+                total.Lines.AddRange(report.Lines);
+                total.Warnings.AddRange(report.Warnings);
+                total.NeedsCompile |= report.NeedsCompile;
+            }
+
+            return Finish(ctx, total, new { screens = kinds.Select(k => k.ToString()).ToArray() });
+        }
+
+        private static float? Seconds(NexusCommandContext ctx, string key)
+        {
+            if (!ctx.Has(key)) return null;
+            if (!float.TryParse(ctx.Get(key), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var f))
+                throw new NexusCommandException($"--{key}: число секунд, например 0.5");
+            return f;
+        }
+
+        [NexusCommand("app.restart", "Перезапуск приложения «в самое начало» (только в Play)",
+            Usage = "app.restart [user|critical|update|server|custom] [--message <текст>]")]
+        private static int RestartApp(NexusCommandContext ctx)
+        {
+            if (!EditorApplication.isPlaying) throw new NexusCommandException("Только в Play: play.start", NexusCommandContext.Exit.Failed);
+
+            var runner = UnityEngine.Object.FindAnyObjectByType<AppRunner>();
+            if (runner == null) throw new NexusCommandException("Нет AppRunner в сцене.", NexusCommandContext.Exit.Failed);
+
+            var raw = (ctx.Arg(0) ?? "user").Trim();
+            if (!Enum.TryParse<RestartReason>(raw, true, out var reason))
+                throw new NexusCommandException("причина: user, critical, update, server или custom");
+
+            runner.Restart(reason, ctx.Get("message"));
+            ctx.Print($"✓ перезапуск: {reason}" + (ctx.Has("message") ? $" — {ctx.Get("message")}" : string.Empty));
+            ctx.Print("итог проверки утечек — в логе после бута: logs --grep Перезапуск");
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        [NexusCommand("app.order", "Порядок страниц в реестре: перечисленные — первыми, первая — стартовая",
+            Usage = "app.order page <id> [<id> ...]")]
+        private static int Order(NexusCommandContext ctx)
+        {
+            if (Kind(ctx.Arg(0)) != ViewKind.Page) throw new NexusCommandException("порядок значим только у страниц: app.order page <id> …");
+            var ids = ctx.Positional.Skip(1).ToList();
+            if (ids.Count == 0) throw new NexusCommandException("нужны id страниц: app.order page main_menu settings");
+            var report = Run(() => AppViewTools.OrderPages(ids));
+            return Finish(ctx, report, new { pages = AppCoreAssets.GetIds(ViewKind.Page) });
+        }
+
+        // ============================================================ генерация и проверка
+
+        [NexusCommand("app.generate", "Перегенерировать: навигация, Navigation.uss, реестр (вёрстка, классы действий), NavTargets, фабрика, .Elements.cs",
+            Usage = "app.generate")]
+        private static int Generate(NexusCommandContext ctx)
+        {
+            var report = Run(AppViewTools.GenerateAll);
+            return Finish(ctx, report, null);
+        }
+
+        [NexusCommand("app.validate", "Проверка AppCore: ассеты, реестр, вёрстка, контроллеры, фабрика, сцена; проблемы — код 1",
+            Usage = "app.validate [--fix] [--max 50]")]
+        private static int Validate(NexusCommandContext ctx)
+        {
+            if (ctx.Flag("fix"))
+            {
+                // В Play правка сцены задела бы рантайм-объекты, а MarkSceneDirty бросает исключение.
+                if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop (или app.validate без --fix)", NexusCommandContext.Exit.Failed);
+
+                var fixReport = Run(AppViewTools.GenerateAll);
+                foreach (var line in fixReport.Lines) ctx.Print(line);
+                if (fixReport.NeedsCompile) ctx.WaitForEditor = true;
+
+                var sceneLines = AppValidator.FixScenes();
+                foreach (var line in sceneLines) ctx.Print(line);
+                if (sceneLines.Count > 0) ctx.Print("! сцена изменена — сохраните: scene.save");
+            }
+
+            var issues = AppValidator.Collect();
+            var max = Math.Max(1, ctx.GetInt("max", 50));
+            var list = new List<string>();
+            foreach (var issue in issues) list.Add(issue.Message);
+            if (issues.Count == 0) ctx.Print("✓ Всё по канону.");
+            else ctx.Print($"✗ Проблем: {issues.Count}" + (ctx.Flag("fix") ? "" : " (перегенерировать: app.validate --fix)"));
+            for (var i = 0; i < list.Count && i < max; i++) ctx.Print("  " + list[i]);
+            if (list.Count > max) ctx.Print($"  … ещё {list.Count - max}");
+            ctx.Data = new { issues = list };
+            return issues.Count == 0 ? NexusCommandContext.Exit.Ok : NexusCommandContext.Exit.Failed;
+        }
+
+        // ============================================================ UI-сервисы
+
+#if APPCORE_UI
+        [NexusCommand("ui.scaffold", "Шаблон UI-сервиса в проект (Assets/App/UI) и в UiSettings: toast, confirm, tooltip, floating-text, all",
+            Usage = "ui.scaffold <toast|confirm|tooltip|floating-text|all> [--force] [--save]")]
+        private static int UiScaffoldCommand(NexusCommandContext ctx)
+        {
+            var component = ctx.Arg(0);
+            if (string.IsNullOrEmpty(component)) throw new NexusCommandException("Укажите компонент: toast, confirm, tooltip, floating-text или all.");
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+
+            var report = Run(() => Exerussus.AppCore.UI.Editor.UiScaffold.Run(component.ToLowerInvariant(), ctx.Flag("force")));
+            if (ctx.Flag("save") && report.SceneDirty)
+            {
+                SaveScenes(ctx);
+                report.SceneDirty = false;
+            }
+
+            return Finish(ctx, report, null);
+        }
+#endif
+
+        [NexusCommand("ui.layers", "Стек слоёв приложения: порядок, имя, содержимое полной и безопасной зон (в Play — живой стек раннера)",
+            Usage = "ui.layers", ReadOnly = true)]
+        private static int UiLayers(NexusCommandContext ctx)
+        {
+            var runner = AppViewTools.TryFindRunner();
+            if (!Application.isPlaying || runner == null || runner.LayerCount == 0)
+            {
+                ctx.Print("Стандартный порядок (живой стек — в Play):");
+                foreach (var f in typeof(Exerussus.AppCore.Layers.AppLayerOrder).GetFields())
+                    ctx.Print($"  {f.GetValue(null),5}  {f.Name}");
+                return NexusCommandContext.Exit.Ok;
+            }
+
+            var rows = new List<object>();
+            for (var i = 0; i < runner.LayerCount; i++)
+            {
+                var layer = runner.LayerAt(i);
+                var views = layer.Root.childCount - 2;
+                ctx.Print($"  {layer.Order,5}  {layer.Name,-16} full {layer.Full.childCount,2}  safe {layer.Safe.childCount,2}" + (views > 0 ? $"  вью {views}" : ""));
+                rows.Add(new { order = layer.Order, name = layer.Name, full = layer.Full.childCount, safe = layer.Safe.childCount, views });
+            }
+
+            ctx.Data = new { layers = rows };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        // ============================================================ раннер
+
+        [NexusCommand("app.runner", "AppRunner в сцене: поля, страницы из реестра (первая — стартовая), попапы, фрагменты, скрины", Usage = "app.runner", ReadOnly = true)]
+        private static int Runner(NexusCommandContext ctx)
+        {
+            var runner = Run(AppViewTools.FindRunner);
+            ctx.Print(AppViewTools.PathOf(runner));
+
+            var fields = new Dictionary<string, string>();
+            foreach (var name in AppViewTools.RunnerReferenceFields)
+            {
+                var value = AppViewTools.RunnerFieldValue(runner, name) ?? "—";
+                fields[name] = value;
+                ctx.Print($"  {name,-20} {value}");
+            }
+
+            var pages = AppCoreAssets.GetIds(ViewKind.Page).ToList();
+            var popups = AppCoreAssets.GetIds(ViewKind.Popup).ToList();
+            var fragments = new List<string>();
+            foreach (var v in AppViewTools.ListViews())
+                if (v.Kind == ViewKind.Fragment) fragments.Add($"{v.Owner}/{v.Id}");
+
+            var screens = new Dictionary<string, string>();
+            var settings = AppCoreAssets.FindNavigationSettings();
+            foreach (Exerussus.AppCore.Screens.ScreenKind kind in Enum.GetValues(typeof(Exerussus.AppCore.Screens.ScreenKind)))
+            {
+                var row = settings != null ? settings.GetScreen(kind) : default;
+                var text = row.IsEmpty ? "—" : (row.Tree != null ? AssetDatabase.GetAssetPath(row.Tree) : "код-фолбэк") +
+                                                 (string.IsNullOrEmpty(row.ControllerType) ? "" : ", " + row.ControllerType);
+                screens[kind.ToString()] = text;
+                ctx.Print($"  скрин {kind,-13} {text}");
+            }
+
+            ctx.Print("страницы: " + (pages.Count == 0 ? "нет" : string.Join(", ", pages) + " (стартовая — " + pages[0] + ")"));
+            ctx.Print("попапы: " + (popups.Count == 0 ? "нет" : string.Join(", ", popups)));
+            ctx.Print("фрагменты: " + (fragments.Count == 0 ? "нет" : string.Join(", ", fragments)));
+            ctx.Data = new { path = AppViewTools.PathOf(runner), fields, screens, pages, popups, fragments };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        [NexusCommand("app.runner.create", "Создать объект с AppRunner (и PanelRenderer) в активной сцене", Usage = "app.runner.create [--name App] [--save]")]
+        private static int RunnerCreate(NexusCommandContext ctx)
+        {
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+            var report = new AppViewTools.Report();
+            Run(() => AppViewTools.CreateRunner(ctx.Get("name"), report));
+            if (ctx.Flag("save")) SaveScenes(ctx);
+            return Finish(ctx, report, new { path = report.ObjectPath });
+        }
+
+        [NexusCommand("app.runner.set", "Поставить объект проекта в поле AppRunner ([SerializeReference]): бутстраппер, ввод, реестр сервисов",
+            Usage = "app.runner.set bootstrapper|inputAdapter|appServiceRegistry [--type <класс>|none] [--save]")]
+        private static int RunnerSet(NexusCommandContext ctx)
+        {
+            var field = ctx.Arg(0) ?? throw new NexusCommandException("нужно поле: " + string.Join(", ", AppViewTools.RunnerReferenceFields));
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+            var report = new AppViewTools.Report();
+            var instance = Run(() => AppViewTools.SetRunnerField(field, ctx.Get("type"), report));
+            if (ctx.Flag("save")) SaveScenes(ctx);
+            return Finish(ctx, report, new { field, type = instance?.GetType().FullName });
+        }
+
+        // ============================================================ навигация в Play
+
+        [NexusCommand("app.open", "В Play: перейти на страницу или открыть попап (--close — закрыть верхний попап)",
+            Usage = "app.open page|popup <id> [--screen] [--ready-timeout 30] | app.open --close")]
+        private static int Open(NexusCommandContext ctx)
+        {
+            if (!EditorApplication.isPlaying) throw new NexusCommandException("Только в Play: play.start", NexusCommandContext.Exit.Failed);
+            var runner = UnityEngine.Object.FindAnyObjectByType<AppRunner>();
+            if (runner == null) throw new NexusCommandException("В сцене нет AppRunner.", NexusCommandContext.Exit.Failed);
+            // приложение грузится сразу после play.start — ядро повторит команду, пока не будет готово
+            if (!runner.IsAppReady) return ctx.RetryLater("приложение загружается", ctx.GetInt("ready-timeout", 30));
+
+            if (ctx.Flag("close"))
+            {
+                if (!runner.IsActiveAnyPopup()) ctx.Print("Открытых попапов нет.");
+                else
+                {
+                    runner.CloseActivePopup();
+                    ctx.Print("✓ верхний попап закрывается");
+                }
+            }
+            else
+            {
+                var kind = Kind(ctx.Arg(0));
+                var id = ctx.Arg(1) ?? throw new NexusCommandException("нужен id: app.open popup telegram");
+                if (kind == ViewKind.Fragment) throw new NexusCommandException("фрагменты показывает их страница — откройте страницу или попап");
+
+                if (kind == ViewKind.Page)
+                {
+                    if (!runner.TryFindPage(id, out var page)) throw new NexusCommandException($"страница «{id}» не зарегистрирована (app.views).", NexusCommandContext.Exit.Failed);
+                    runner.SwitchToPage(page, withScreen: ctx.Flag("screen"), ignoreIfBusy: false);
+                    ctx.Print($"✓ переход на страницу {id}");
+                }
+                else
+                {
+                    if (!runner.TryFindPopup(id, out var popup)) throw new NexusCommandException($"попап «{id}» не зарегистрирован (app.views).", NexusCommandContext.Exit.Failed);
+                    runner.OpenPopup(popup);
+                    ctx.Print($"✓ открывается попап {id}");
+                }
+
+                ctx.Print("переход асинхронный — перед снимком: wait --seconds 1");
+            }
+
+            ctx.Data = new { page = runner.GetViewId(runner.CurrentPage), anyPopup = runner.IsActiveAnyPopup() };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        // ============================================================ AppDeck
+
+        [NexusCommand("app.deck", "Выполнить команду консоли AppDeck и вернуть вывод (команды регистрируются в Play); --list — список",
+            Usage = "app.deck \"<команда> [аргументы]; <ещё>\" | app.deck --list [--filter <подстрока>]")]
+        private static int Deck(NexusCommandContext ctx)
+        {
+            if (ctx.Flag("list"))
+            {
+                var filter = ctx.Get("filter");
+                var list = new List<object>();
+                foreach (var spec in AppDeck.ListCommands())
+                {
+                    if (!string.IsNullOrEmpty(filter) && spec.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    ctx.Print($"{spec.Signature,-40} {spec.Summary}");
+                    list.Add(new { name = spec.Name, signature = spec.Signature, summary = spec.Summary });
+                }
+
+                if (list.Count == 0) ctx.Print(EditorApplication.isPlaying ? "Команд нет." : "Команд нет — они регистрируются в Play: play.start");
+                ctx.Data = list;
+                return NexusCommandContext.Exit.Ok;
+            }
+
+            var line = string.Join(" ", ctx.Positional);
+            if (string.IsNullOrWhiteSpace(line)) throw new NexusCommandException("нужна команда: app.deck \"help\"");
+            if (!EditorApplication.isPlaying) ctx.Warn("Не Play: большинство команд AppDeck регистрируются при запуске игры.");
+
+            var ok = AppDeck.ExecuteCaptured(line, out var output, CommandSource.Code);
+            if (!string.IsNullOrEmpty(output)) ctx.Print(output.TrimEnd('\n'));
+            else if (ok) ctx.Print("✓ (без вывода)");
+            ctx.Data = new { ok, output };
+            return ok ? NexusCommandContext.Exit.Ok : NexusCommandContext.Exit.Failed;
+        }
+
+        // ============================================================ пробы
+
+        [NexusCommand("probe.read", "Записи проб (PRB) из Probes/: фильтр по записи и значениям, сводка, PRB/JSON/CSV",
+            Usage = "probe.read [last|<файл>] [--tag hit,ai.bot] [--where dst=12,crit=1] [--tail 200] [--stats] [--json|--csv] | probe.read --list",
+            ReadOnly = true)]
+        private static int ProbeRead(NexusCommandContext ctx)
+        {
+            string dir = ProbePaths.EditorDirectory;
+            string[] files = Directory.Exists(dir)
+                ? Directory.GetFiles(dir, "*.prb").OrderBy(f => File.GetLastWriteTimeUtc(f)).ToArray()
+                : Array.Empty<string>();
+
+            if (ctx.Flag("list"))
+            {
+                var list = new List<object>();
+                foreach (var file in files)
+                {
+                    var info = new FileInfo(file);
+                    ctx.Print($"{info.Name,-28} {info.Length / 1024.0,8:0.0} КБ  {info.LastWriteTime:yyyy-MM-dd HH:mm:ss}");
+                    list.Add(new { name = info.Name, bytes = info.Length, modified = info.LastWriteTime });
+                }
+
+                if (files.Length == 0) ctx.Print("Записей нет: " + dir);
+                ctx.Data = list;
+                return NexusCommandContext.Exit.Ok;
+            }
+
+            string which = ctx.Arg(0) ?? "last";
+            string path;
+            if (which == "last")
+            {
+                if (files.Length == 0) throw new NexusCommandException("записей нет: " + dir, NexusCommandContext.Exit.Failed);
+                path = files[files.Length - 1];
+            }
+            else
+            {
+                path = Path.IsPathRooted(which) ? which : Path.Combine(dir, which.EndsWith(".prb") ? which : which + ".prb");
+                if (!File.Exists(path)) throw new NexusCommandException("нет файла: " + path, NexusCommandContext.Exit.Failed);
+            }
+
+            PrbFile prb = PrbFile.Load(path);
+            var tags = prb.ResolveTags(ctx.Get("tag"));
+            if (!string.IsNullOrWhiteSpace(ctx.Get("tag")) && tags.Count == 0)
+                throw new NexusCommandException("нет записей по --tag " + ctx.Get("tag"), NexusCommandContext.Exit.Failed);
+
+            var rows = prb.Select(tags, ctx.Get("where"), ctx.GetInt("tail", 0));
+            string text = ctx.Flag("stats") ? prb.Stats(rows)
+                : ctx.Flag("json") ? prb.ToJson(rows)
+                : ctx.Flag("csv") ? prb.ToCsv(rows)
+                : prb.ToPrb(rows);
+
+            ctx.Print(Path.GetFileName(path));
+            ctx.Print(text.TrimEnd('\n'));
+            ctx.Data = new { file = path, rows = rows.Count, dropped = prb.Dropped };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        // ============================================================ общее
+
+        private static ViewKind Kind(string raw)
+        {
+            switch ((raw ?? string.Empty).Trim().ToLowerInvariant())
+            {
+                case "page": case "pages": return ViewKind.Page;
+                case "popup": case "popups": return ViewKind.Popup;
+                case "fragment": case "fragments": return ViewKind.Fragment;
+                default: throw new NexusCommandException("вид: page, popup или fragment (app.views — ещё и screen)");
+            }
+        }
+
+        private static Exerussus.AppCore.Screens.ScreenKind ScreenKindOf(string raw) => (raw ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "loading" => Exerussus.AppCore.Screens.ScreenKind.Loading,
+            "error" => Exerussus.AppCore.Screens.ScreenKind.Error,
+            "critical" => Exerussus.AppCore.Screens.ScreenKind.Critical,
+            _ => throw new NexusCommandException("скрин: loading, error или critical"),
+        };
+
+        private static string KindName(ViewKind kind) => kind switch
+        {
+            ViewKind.Popup => "popup",
+            ViewKind.Fragment => "fragment",
+            _ => "page",
+        };
+
+        private static T Run<T>(Func<T> action)
+        {
+            try
+            {
+                return action();
+            }
+            catch (AppToolException e)
+            {
+                throw new NexusCommandException(e.Message, NexusCommandContext.Exit.Failed);
+            }
+        }
+
+        private static void SaveScenes(NexusCommandContext ctx)
+        {
+            // изменённая сцена без пути открыла бы модальный «Save As» и заблокировала редактор
+            for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
+            {
+                var scene = UnityEngine.SceneManagement.SceneManager.GetSceneAt(i);
+                if (scene.isDirty && string.IsNullOrEmpty(scene.path))
+                {
+                    ctx.Warn("Есть изменённая сцена без пути — сохраните её с именем (scene.save --as Assets/…/Имя.unity).");
+                    return;
+                }
+            }
+
+            if (UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes()) ctx.Print("✓ сцены сохранены");
+            else ctx.Warn("Сцены не сохранены.");
+        }
+
+        private static int Finish(NexusCommandContext ctx, AppViewTools.Report report, object data)
+        {
+            foreach (var line in report.Lines) ctx.Print(line);
+            foreach (var warning in report.Warnings) ctx.Warn(warning);
+            if (report.SceneDirty) ctx.Print("сцена изменена и не сохранена — nexus save");
+
+            // код поменялся — клиент дождётся компиляции и перезагрузки и получит их итог
+            if (report.NeedsCompile)
+            {
+                ctx.WaitForEditor = true;
+                ctx.Print("… жду компиляцию");
+            }
+
+            ctx.Data = new { result = data, needsCompile = report.NeedsCompile, sceneDirty = report.SceneDirty, warnings = report.Warnings, lines = report.Lines };
+            return NexusCommandContext.Exit.Ok;
+        }
+    }
+}
+#endif

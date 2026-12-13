@@ -1,0 +1,6 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <Style src="tooltip.uss"/>
+    <ui:VisualElement name="body" class="ui-tooltip__body">
+        <ui:Label name="text" class="ui-tooltip__text"/>
+    </ui:VisualElement>
+</ui:UXML>

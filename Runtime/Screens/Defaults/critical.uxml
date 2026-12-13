@@ -1,0 +1,19 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:ac="Exerussus.AppCore.Views" xmlns:aui="Exerussus.AppCore.UI" editor-extension-mode="False">
+    <Style src="critical.uss"/>
+    <ac:FullLayer>
+        <ui:VisualElement class="app-screen__backdrop"/>
+    </ac:FullLayer>
+    <ac:SafeLayer>
+        <ui:VisualElement class="app-screen__center" picking-mode="Ignore">
+            <ui:VisualElement class="app-screen__panel">
+                <ui:Label name="title" class="app-screen__title"/>
+                <ui:Label name="message" class="app-screen__message"/>
+                <ui:Label name="details" class="app-screen__details"/>
+                <ui:VisualElement class="app-screen__buttons">
+                    <ui:Button name="quit" class="app-screen__button"/>
+                    <ui:Button name="reboot" class="app-screen__button app-screen__button--primary"/>
+                </ui:VisualElement>
+            </ui:VisualElement>
+        </ui:VisualElement>
+    </ac:SafeLayer>
+</ui:UXML>

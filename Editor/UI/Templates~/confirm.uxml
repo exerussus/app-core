@@ -1,0 +1,12 @@
+<ui:UXML xmlns:ui="UnityEngine.UIElements" editor-extension-mode="False">
+    <Style src="confirm.uss"/>
+    <ui:VisualElement name="dimmer" class="ui-confirm__dimmer"/>
+    <ui:VisualElement name="panel" class="ui-confirm__panel">
+        <ui:Label name="title" class="ui-confirm__title"/>
+        <ui:Label name="body" class="ui-confirm__body"/>
+        <ui:VisualElement class="ui-confirm__buttons">
+            <ui:Button name="cancel" class="ui-confirm__button ui-confirm__button--cancel"/>
+            <ui:Button name="ok" class="ui-confirm__button ui-confirm__button--ok"/>
+        </ui:VisualElement>
+    </ui:VisualElement>
+</ui:UXML>

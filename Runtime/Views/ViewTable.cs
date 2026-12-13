@@ -1,0 +1,242 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UIElements;
+using Exerussus.AppCore.Navigation;
+
+namespace Exerussus.AppCore.Views
+{
+    /// <summary>Что делает кнопка с классом действия.</summary>
+    internal enum ViewActionKind : byte
+    {
+        None = 0,
+        ToPage = 1,
+        OpenPopup = 2,
+        Back = 3,
+        Signal = 4,
+    }
+
+    /// <summary>Действие класса: вид и цель (индекс id страницы или попапа).</summary>
+    internal readonly struct ViewAction
+    {
+        public readonly ViewActionKind Kind;
+        public readonly ushort Target;
+
+        public ViewAction(ViewActionKind kind, int target)
+        {
+            Kind = kind;
+            Target = (ushort)target;
+        }
+    }
+
+    /// <summary>
+    /// Реестр вью, развёрнутый в плоские массивы. Строится раннером один раз на старте.
+    /// </summary>
+    /// <remarks>
+    /// Все вью лежат в одном пространстве слотов: страницы [0, P), попапы [P, P+Q), фрагменты [P+Q, N).
+    /// Состояние раннера — массивы по слоту. Свойства страниц и фрагментов — массивы по позиции внутри вида.
+    /// </remarks>
+    internal sealed class ViewTable
+    {
+        public const string BackClass = "to-back-page__navigation";
+        public const string SignalClass = "signal-button";
+
+        public int PageCount;
+        public int PopupCount;
+        public int FragmentCount;
+        public int Count;
+
+        // ------------------------------------------------------------ по слоту
+
+        public string[] Ids;
+        public ViewKind[] Kinds;
+        public VisualTreeAsset[] Trees;
+
+        /// <summary>Классы действий, встречающиеся в вёрстке вью. <c>null</c> — генератор не записал, проверяются все.</summary>
+        public string[][] ActionClasses;
+
+        /// <summary>Элементов с действием, которые не кнопки, в вёрстке вью. −1 — неизвестно, проверяются все элементы.</summary>
+        public int[] ActionElements;
+
+        // ------------------------------------------------------------ страницы (по позиции)
+
+        public PageBackAction[] Back;
+        public PageId[] BackTarget;
+        public PageCursorMode[] Cursor;
+
+        // ------------------------------------------------------------ фрагменты (по позиции)
+
+        /// <summary>Слот вью-владельца; -1 — владелец не найден.</summary>
+        public int[] FragmentOwnerSlot;
+        public string[] FragmentHost;
+        public bool[] FragmentUnmountOnHide;
+
+        // ------------------------------------------------------------ классы действий
+
+        public Dictionary<string, ViewAction> ActionByClass;
+        public string[] AllActionClasses;
+
+        private Dictionary<string, int>[] _byName;
+
+        public int PageSlot(int position) => position;
+        public int PopupSlot(int position) => PageCount + position;
+        public int FragmentSlot(int position) => PageCount + PopupCount + position;
+
+        public int SlotOf(PageId id) => id.Index == 0 || id.Index > PageCount ? -1 : id.Index - 1;
+        public int SlotOf(PopupId id) => id.Index == 0 || id.Index > PopupCount ? -1 : PageCount + id.Index - 1;
+        public int SlotOf(FragmentId id) => id.Index == 0 || id.Index > FragmentCount ? -1 : PageCount + PopupCount + id.Index - 1;
+
+        public PageId PageAt(int slot) => new(slot + 1);
+        public PopupId PopupAt(int slot) => new(slot - PageCount + 1);
+        public FragmentId FragmentAt(int slot) => new(slot - PageCount - PopupCount + 1);
+
+        public bool IsPage(int slot) => slot >= 0 && slot < PageCount;
+        public bool IsPopup(int slot) => slot >= PageCount && slot < PageCount + PopupCount;
+        public bool IsFragment(int slot) => slot >= PageCount + PopupCount && slot < Count;
+
+        public int FragmentPosition(int slot) => slot - PageCount - PopupCount;
+        public int PagePosition(int slot) => slot;
+
+        public bool TryFind(ViewKind kind, string id, out int position)
+        {
+            position = -1;
+            if (string.IsNullOrEmpty(id)) return false;
+            return _byName[(int)kind].TryGetValue(id, out position);
+        }
+
+        /// <summary>Разворачивает реестр. Ошибка — в <paramref name="error"/>; дубли и пустые id делают таблицу непригодной.</summary>
+        public static ViewTable Build(NavigationSettings settings, out string error)
+        {
+            error = null;
+            var t = new ViewTable
+            {
+                PageCount = settings.Pages.Count,
+                PopupCount = settings.Popups.Count,
+                FragmentCount = settings.Fragments.Count,
+            };
+            t.Count = t.PageCount + t.PopupCount + t.FragmentCount;
+
+            if (t.PageCount + t.PopupCount + t.FragmentCount > ushort.MaxValue - 1)
+            {
+                error = "слишком много вью в реестре";
+                return null;
+            }
+
+            t.Ids = new string[t.Count];
+            t.Kinds = new ViewKind[t.Count];
+            t.Trees = new VisualTreeAsset[t.Count];
+            t.ActionClasses = new string[t.Count][];
+            t.ActionElements = new int[t.Count];
+            t.Back = new PageBackAction[t.PageCount];
+            t.BackTarget = new PageId[t.PageCount];
+            t.Cursor = new PageCursorMode[t.PageCount];
+            t.FragmentOwnerSlot = new int[t.FragmentCount];
+            t.FragmentHost = new string[t.FragmentCount];
+            t.FragmentUnmountOnHide = new bool[t.FragmentCount];
+            t._byName = new[]
+            {
+                new Dictionary<string, int>(t.PageCount, StringComparer.Ordinal),
+                new Dictionary<string, int>(t.PopupCount, StringComparer.Ordinal),
+                new Dictionary<string, int>(t.FragmentCount, StringComparer.Ordinal),
+            };
+
+            for (var i = 0; i < t.PageCount; i++)
+            {
+                var row = settings.GetPage(i);
+                if (!t.Register(ViewKind.Page, i, t.PageSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
+                t.Back[i] = row.Back;
+                t.Cursor[i] = row.Cursor;
+            }
+
+            for (var i = 0; i < t.PopupCount; i++)
+            {
+                var row = settings.GetPopup(i);
+                if (!t.Register(ViewKind.Popup, i, t.PopupSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
+            }
+
+            for (var i = 0; i < t.FragmentCount; i++)
+            {
+                var row = settings.GetFragment(i);
+                if (!t.Register(ViewKind.Fragment, i, t.FragmentSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
+                t.FragmentHost[i] = string.IsNullOrEmpty(row.Host) ? null : row.Host;
+                t.FragmentUnmountOnHide[i] = row.UnmountOnHide;
+            }
+
+            // Ссылки между вью — после того, как известны все id.
+            for (var i = 0; i < t.PageCount; i++)
+            {
+                if (t.Back[i] != PageBackAction.ToPage) continue;
+
+                var target = settings.GetPage(i).BackTarget;
+                if (t.TryFind(ViewKind.Page, target, out var position)) t.BackTarget[i] = new PageId(position + 1);
+                else Debug.LogWarning($"[AppCore] У страницы \"{t.Ids[i]}\" цель «Назад» \"{target}\" не найдена в реестре — «назад» с неё не сработает.");
+            }
+
+            for (var i = 0; i < t.FragmentCount; i++)
+            {
+                var row = settings.GetFragment(i);
+                t.FragmentOwnerSlot[i] = -1;
+
+                if (row.OwnerKind == ViewKind.Page && t.TryFind(ViewKind.Page, row.Owner, out var page)) t.FragmentOwnerSlot[i] = t.PageSlot(page);
+                else if (row.OwnerKind == ViewKind.Popup && t.TryFind(ViewKind.Popup, row.Owner, out var popup)) t.FragmentOwnerSlot[i] = t.PopupSlot(popup);
+                else Debug.LogError($"[AppCore] У фрагмента \"{row.Id}\" не найден владелец {row.OwnerKind} \"{row.Owner}\" — показать его будет негде.");
+            }
+
+            t.BuildActions(settings);
+            return t;
+        }
+
+        private bool Register(ViewKind kind, int position, int slot, string id, VisualTreeAsset tree, string actions, int? actionElements,
+                              out string error)
+        {
+            error = null;
+
+            if (string.IsNullOrEmpty(id))
+            {
+                error = $"пустой id в реестре ({kind}, позиция {position})";
+                return false;
+            }
+
+            if (_byName[(int)kind].ContainsKey(id))
+            {
+                error = $"дублирующийся id {kind} \"{id}\" в реестре";
+                return false;
+            }
+
+            _byName[(int)kind].Add(id, position);
+            Ids[slot] = id;
+            Kinds[slot] = kind;
+            Trees[slot] = tree;
+            ActionElements[slot] = actionElements ?? -1;
+            ActionClasses[slot] = string.IsNullOrWhiteSpace(actions)
+                ? null
+                : actions.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            return true;
+        }
+
+        private void BuildActions(NavigationSettings settings)
+        {
+            ActionByClass = new Dictionary<string, ViewAction>(StringComparer.Ordinal)
+            {
+                [BackClass] = new(ViewActionKind.Back, 0),
+                [SignalClass] = new(ViewActionKind.Signal, 0),
+            };
+
+            var entries = settings.Entries;
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var entry = entries[i];
+                if (!entry.Bound || string.IsNullOrEmpty(entry.ClassName)) continue;
+
+                // Один-к-одному гарантирует редактор. Дубликат класса перезаписывает, а не роняет приложение.
+                if (entry.Kind == NavigationSettings.EntryKind.Page && TryFind(ViewKind.Page, entry.Page, out var page))
+                    ActionByClass[entry.ClassName] = new ViewAction(ViewActionKind.ToPage, page + 1);
+                else if (entry.Kind == NavigationSettings.EntryKind.Popup && TryFind(ViewKind.Popup, entry.Page, out var popup))
+                    ActionByClass[entry.ClassName] = new ViewAction(ViewActionKind.OpenPopup, popup + 1);
+            }
+
+            AllActionClasses = new string[ActionByClass.Count];
+            ActionByClass.Keys.CopyTo(AllActionClasses, 0);
+        }
+    }
+}

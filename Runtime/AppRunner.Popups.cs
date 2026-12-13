@@ -1,7 +1,8 @@
-﻿using System;
-using System.Collections.Generic;
+using System;
 using Cysharp.Threading.Tasks;
 using UnityEngine;
+using UnityEngine.UIElements;
+using Exerussus.AppCore.Internal;
 using Exerussus.AppCore.Navigation;
 using Exerussus.AppCore.Views;
 
@@ -12,251 +13,172 @@ namespace Exerussus.AppCore
     /// </summary>
     public partial class AppRunner
     {
-        /// <summary>
-        /// Флаг, блокирующий одновременное выполнение нескольких переходов между попапами.
-        /// Устанавливается в <c>true</c> на время асинхронных операций с попапами.
-        /// </summary>
         private bool _isChangingPopup;
 
-        /// <summary>
-        /// Стек открытых попапов. Верхний элемент — текущий активный попап,
-        /// получающий фокус ввода.
-        /// </summary>
-        private readonly Stack<AppPopup> _popupStack = new();
+        /// <summary>Стек открытых попапов (слоты); вершина — <c>_popupStack[_popupCount - 1]</c>.</summary>
+        private int[] _popupStack = Array.Empty<int>();
+        private int _popupCount;
 
-        /// <summary>Словарь для быстрого поиска попапа по типу.</summary>
-        private readonly Dictionary<PopupId, AppPopup> _popupsDict = new();
+        private readonly ListenerList<PopupId> _popupOpened = new();
+        private readonly ListenerList<PopupId> _popupClosed = new();
 
-        /// <summary>
-        /// Вызывается после открытия попапа.
-        /// </summary>
-        /// <remarks>
-        /// Событие гарантированно вызывается в главном потоке Unity.
-        /// Все исключения из подписчиков перехватываются и логируются.
-        /// </remarks>
-        public event Action<PopupId> OnPopupOpened;
-
-        /// <summary>
-        /// Вызывается после закрытия попапа.
-        /// </summary>
-        /// <remarks>
-        /// Событие гарантированно вызывается в главном потоке Unity.
-        /// Все исключения из подписчиков перехватываются и логируются.
-        /// </remarks>
-        public event Action<PopupId> OnPopupClosed;
-
-        /// <summary>
-        /// Безопасно вызывает событие <see cref="OnPopupOpened"/>: каждый подписчик — в своём try.
-        /// </summary>
-        private void InvokePopupOpened(PopupId popupUid) => InvokeEach(OnPopupOpened, popupUid);
-
-        /// <summary>
-        /// Безопасно вызывает событие <see cref="OnPopupClosed"/>: каждый подписчик — в своём try.
-        /// </summary>
-        /// <param name="popupUid">Попап, который был закрыт.</param>
-        private void InvokePopupClosed(PopupId popupUid) => InvokeEach(OnPopupClosed, popupUid);
-
-        /// <summary>Предикат ожидания текущей операции с попапами. Создаётся один раз.</summary>
         private Func<bool> _isPopupBusy;
 
-        /// <summary>
-        /// Монтирует попап и добивает всё, что требует готовой вёрстки. Зеркало
-        /// <c>MountPage</c>: попапы всегда ленивые, их первое монтирование — это первое открытие.
-        /// </summary>
-        private void MountPopup(AppPopup popup)
+        /// <summary>После открытия попапа. Главный поток; упавший подписчик не мешает остальным.</summary>
+        public event Action<PopupId> OnPopupOpened
         {
-            if (!popup.Mount(_popupsLayer)) return;
-
-            if (popup.HasController) popup.Controller.Setup();
-            RegisterAppView(popup);
+            add => _popupOpened.Add(value);
+            remove => _popupOpened.Remove(value);
         }
 
-        /// <summary>
-        /// Закрывает текущий верхний попап (если есть) и открывает указанный,
-        /// помещая его на вершину стека.
-        /// </summary>
-        /// <remarks>
-        /// Если попап с указанным <paramref name="popupUid"/> не найден — вызов игнорируется с ошибкой в лог.
-        /// Попап, уже стоящий наверху, повторно не открывается; попап, открытый ниже по стеку, —
-        /// отказ с предупреждением.
-        /// </remarks>
-        /// <param name="popupUid">Идентификатор попапа, который нужно открыть.</param>
-        public void SwitchPopup(PopupId popupUid)
+        /// <summary>После закрытия попапа.</summary>
+        public event Action<PopupId> OnPopupClosed
         {
-            if (!_popupsDict.TryGetValue(popupUid, out var popup))
+            add => _popupClosed.Add(value);
+            remove => _popupClosed.Remove(value);
+        }
+
+        /// <summary>Верхний открытый попап. <see cref="PopupId.None"/> — попапов нет.</summary>
+        public PopupId TopPopup => _popupCount > 0 ? _views.PopupAt(_popupStack[_popupCount - 1]) : PopupId.None;
+
+        /// <summary>Закрывает верхний попап (если есть) и открывает указанный.</summary>
+        /// <remarks>
+        /// Попап, уже стоящий наверху, повторно не открывается; попап, открытый ниже по стеку, — отказ с предупреждением.
+        /// </remarks>
+        public void SwitchPopup(PopupId popup)
+        {
+            var slot = SlotOf(popup);
+            if (slot < 0)
             {
-                Debug.LogError($"Popup {popupUid} is not exist.");
+                Debug.LogError($"Popup {popup} is not exist.");
                 return;
             }
 
-            SwitchPopupInternal(popup).Forget(LogFault);
+            SwitchPopupInternal(slot).Forget(LogFault);
         }
 
-        /// <summary>Проверяет, открыт ли указанный попап (находится ли он в стеке).</summary>
-        /// <param name="popupType">Идентификатор проверяемого попапа.</param>
-        /// <returns><c>true</c>, если попап присутствует в стеке открытых.</returns>
-        public bool IsActive(PopupId popupType)
+        /// <summary>Открыт ли попап (лежит ли он в стеке).</summary>
+        public bool IsActive(PopupId popup)
         {
-            foreach (var popup in _popupStack)
-                if (popup.PopupUid == popupType)
-                    return true;
-            return false;
+            var slot = SlotOf(popup);
+            return slot >= 0 && IsInPopupStack(slot);
         }
 
-        /// <summary>Проверяет, открыт ли хотя бы один попап.</summary>
-        /// <returns><c>true</c>, если стек попапов не пуст.</returns>
-        public bool IsActiveAnyPopup()
-        {
-            return _popupStack.Count > 0;
-        }
+        /// <summary>Открыт ли хотя бы один попап.</summary>
+        public bool IsActiveAnyPopup() => _popupCount > 0;
 
-        /// <summary>Открывает попап поверх текущего стека; новый попап получает фокус.</summary>
-        /// <remarks>
-        /// Если попап с указанным <paramref name="popupType"/> не найден — вызов игнорируется с ошибкой в лог.
-        /// Попап, уже стоящий наверху, повторно не открывается; попап, открытый ниже по стеку, —
-        /// отказ с предупреждением: один попап не может лежать в стеке дважды.
-        /// </remarks>
-        /// <param name="popupType">Идентификатор попапа для открытия.</param>
-        public void OpenPopup(PopupId popupType)
+        /// <summary>Открывает попап поверх стека; новый попап получает фокус.</summary>
+        public void OpenPopup(PopupId popup)
         {
-            if (!_popupsDict.TryGetValue(popupType, out var popup))
+            // Перезапуск или разборка: вью и стек уже не живут — запрос молча отбрасывается.
+            if (IsStopping) return;
+            var slot = SlotOf(popup);
+            if (slot < 0)
             {
-                Debug.LogError($"Popup {popupType} is not exist.");
+                Debug.LogError($"Popup {popup} is not exist.");
                 return;
             }
 
-            OpenPopupInternal(popup).Forget(LogFault);
+            OpenPopupInternal(slot).Forget(LogFault);
         }
 
-        /// <summary>Закрывает верхний попап в стеке; фокус возвращается предыдущему попапу, если он есть.</summary>
-        /// <remarks>Если стек попапов пуст — вызов игнорируется.</remarks>
+        /// <summary>Закрывает верхний попап; фокус возвращается предыдущему.</summary>
         public void CloseActivePopup()
         {
-            if (_popupStack.Count == 0) return;
-
+            if (IsStopping || _popupCount == 0) return;
             CloseActivePopupInternal().Forget(LogFault);
         }
 
-        /// <summary>Лежит ли попап в стеке. Энумератор стека — структура, без аллокаций.</summary>
-        private bool IsInPopupStack(AppPopup popup)
+        private bool IsInPopupStack(int slot)
         {
-            foreach (var opened in _popupStack)
-                if (ReferenceEquals(opened, popup))
-                    return true;
+            for (var i = 0; i < _popupCount; i++)
+                if (_popupStack[i] == slot) return true;
             return false;
         }
 
-        /// <summary>
-        /// Проверка повторного открытия: наверху — молча ничего не делаем, ниже по стеку —
-        /// предупреждение и отказ.
-        /// </summary>
-        /// <returns><c>true</c>, если попап уже открыт и открывать его не нужно.</returns>
-        private bool RejectReopen(AppPopup popup)
-        {
-            if (_popupStack.Count == 0) return false;
-            if (ReferenceEquals(_popupStack.Peek(), popup)) return true;
-            if (!IsInPopupStack(popup)) return false;
+        private int PeekPopup() => _popupStack[_popupCount - 1];
 
-            Debug.LogWarning($"[AppCore] Попап \"{popup.PopupId}\" уже открыт ниже по стеку — повторное открытие отклонено.", popup);
+        private int PopPopup() => _popupStack[--_popupCount];
+
+        private bool RejectReopen(int slot)
+        {
+            if (_popupCount == 0) return false;
+            if (PeekPopup() == slot) return true;
+            if (!IsInPopupStack(slot)) return false;
+
+            Debug.LogWarning($"[AppCore] Попап \"{_views.Ids[slot]}\" уже открыт ниже по стеку — повторное открытие отклонено.", this);
             return true;
         }
 
-        /// <summary>
-        /// Открывает один попап поверх стека: объект, вёрстка (при первом открытии — со
-        /// <c>Setup</c> контроллера и обвязкой кнопок), <c>OnActivate</c> → <c>OnShow</c>, событие.
-        /// Фокусом не занимается — это дело вызывающей операции.
-        /// </summary>
-        /// <returns><c>false</c>, если у попапа нет вёрстки: ошибка уже в логе, в стек он не попал.</returns>
-        private async UniTask<bool> ShowPopupCore(AppPopup popup)
+        private async UniTask<bool> ShowPopupCore(int slot)
         {
-            popup.gameObject.SetActive(true);
-            MountPopup(popup);
+            MountView(slot, _popupsLayer);
 
-            if (popup.Root == null)
+            var root = _roots[slot];
+            if (root == null) return false;   // пустой попап в стеке перехватывал бы «назад», а закрыть его было бы нечем
+
+            root.style.display = DisplayStyle.Flex;
+            root.BringToFront();
+            _popupStack[_popupCount++] = slot;
+            SetVisible(slot, true);
+
+            if (_controllers[slot] is AppPopupController controller)
             {
-                // Пустой попап в стеке перехватывал бы «назад», а закрыть его было бы нечем.
-                popup.gameObject.SetActive(false);
-                return false;
-            }
-
-            _popupStack.Push(popup);
-
-            if (popup.HasController)
-            {
-                await popup.Controller.OnActivate();
+                await controller.OnActivate();
                 ThrowIfDestroyed();
-                await popup.Controller.OnShow();
+                await controller.OnShow();
                 ThrowIfDestroyed();
             }
 
-            InvokePopupOpened(popup.PopupUid);
+            _popupOpened.Invoke(_views.PopupAt(slot));
             return true;
         }
 
-        /// <summary>
-        /// Закрывает один попап, уже снятый со стека: <c>OnHide</c> → <c>OnDeactivate</c>, снятие
-        /// вёрстки с экрана, объект, событие. <c>OnUnfocus</c> — дело вызывающей операции.
-        /// </summary>
-        private async UniTask HidePopupCore(AppPopup popup)
+        private async UniTask HidePopupCore(int slot)
         {
-            if (popup.HasController)
+            if (_controllers[slot] is AppPopupController controller)
             {
-                await popup.Controller.OnHide();
+                await controller.OnHide();
                 ThrowIfDestroyed();
-                await popup.Controller.OnDeactivate();
+                await controller.OnDeactivate();
                 ThrowIfDestroyed();
             }
 
-            // Вёрстка попапа живёт на панели независимо от GameObject: без Unmount он оставался
-            // бы поверх страницы и забирал ввод, а в стеке его уже нет — закрыть нечем.
-            popup.Unmount();
-            popup.gameObject.SetActive(false);
-            InvokePopupClosed(popup.PopupUid);
+            // Вёрстка попапа живёт на панели: без скрытия он оставался бы поверх страницы и забирал ввод.
+            var root = _roots[slot];
+            if (root != null) root.style.display = DisplayStyle.None;
+            SetVisible(slot, false);
+            _popupClosed.Invoke(_views.PopupAt(slot));
         }
 
-        /// <summary>Отдаёт фокус верхнему попапу стека, если он есть.</summary>
         private void FocusTopPopup()
         {
-            if (_popupStack.Count == 0) return;
-
-            var top = _popupStack.Peek();
-            if (top.HasController) top.Controller.OnFocus().Forget(LogFault);
+            if (_popupCount == 0) return;
+            if (_controllers[PeekPopup()] is AppPopupController top) top.OnFocus().Forget(LogFault);
         }
 
-        /// <summary>
-        /// Внутренняя реализация переключения попапа: закрывает текущий верхний попап (если есть)
-        /// и открывает новый, помещая его в стек.
-        /// </summary>
-        /// <remarks>
-        /// Защищена флагом <see cref="_isChangingPopup"/>: если операция с попапами уже выполняется,
-        /// новый вызов будет проигнорирован с предупреждением в лог.
-        /// Флаг сбрасывается в блоке <c>finally</c>, гарантируя корректное
-        /// состояние даже при возникновении исключений.
-        /// </remarks>
-        /// <param name="newPopup">Попап, который нужно открыть.</param>
-        private async UniTask SwitchPopupInternal(AppPopup newPopup)
+        private async UniTask SwitchPopupInternal(int slot)
         {
             if (_isChangingPopup)
             {
-                Debug.LogWarning($"Popup switch to {newPopup} ignored: popup transition in progress.");
+                Debug.LogWarning($"Popup switch to {_views.Ids[slot]} ignored: popup transition in progress.");
                 return;
             }
 
-            if (RejectReopen(newPopup)) return;
+            if (RejectReopen(slot)) return;
 
             _isChangingPopup = true;
-
             try
             {
-                if (_popupStack.Count > 0)
+                if (_popupCount > 0)
                 {
-                    var current = _popupStack.Pop();
-                    if (current.HasController) await current.Controller.OnUnfocus();
+                    var current = PopPopup();
+                    if (_controllers[current] is AppPopupController c) await c.OnUnfocus();
                     ThrowIfDestroyed();
                     await HidePopupCore(current);
                 }
 
-                await ShowPopupCore(newPopup);
+                await ShowPopupCore(slot);
             }
             finally
             {
@@ -266,70 +188,47 @@ namespace Exerussus.AppCore
             FocusTopPopup();
         }
 
-        /// <summary>
-        /// Внутренняя реализация открытия попапа поверх стека.
-        /// Текущий верхний попап теряет фокус, новый получает фокус после открытия.
-        /// </summary>
-        /// <remarks>
-        /// Защищена флагом <see cref="_isChangingPopup"/>: если операция с попапами уже выполняется,
-        /// новый вызов будет проигнорирован с предупреждением в лог.
-        /// Флаг сбрасывается в блоке <c>finally</c>.
-        /// </remarks>
-        /// <param name="popup">Попап для открытия.</param>
-        private async UniTask OpenPopupInternal(AppPopup popup)
+        private async UniTask OpenPopupInternal(int slot)
         {
             if (_isChangingPopup)
             {
-                Debug.LogWarning($"Popup {popup} ignored: popup transition in progress.");
+                Debug.LogWarning($"Popup {_views.Ids[slot]} ignored: popup transition in progress.");
                 return;
             }
 
-            if (RejectReopen(popup)) return;
+            if (RejectReopen(slot)) return;
 
             _isChangingPopup = true;
-
             try
             {
-                if (_popupStack.Count > 0)
+                if (_popupCount > 0 && _controllers[PeekPopup()] is AppPopupController current)
                 {
-                    var current = _popupStack.Peek();
-                    if (current.HasController) await current.Controller.OnUnfocus();
+                    await current.OnUnfocus();
                     ThrowIfDestroyed();
                 }
 
-                await ShowPopupCore(popup);
+                await ShowPopupCore(slot);
             }
             finally
             {
                 _isChangingPopup = false;
             }
 
-            // Фокус — верхнему: новому попапу, а если открыть его не удалось — прежнему,
-            // который уже успел получить OnUnfocus.
+            // Фокус — верхнему: новому попапу, а если открыть не удалось — прежнему, уже получившему OnUnfocus.
             FocusTopPopup();
         }
 
-        /// <summary>
-        /// Внутренняя реализация закрытия верхнего попапа в стеке.
-        /// После закрытия фокус передаётся предыдущему попапу в стеке, если он существует.
-        /// </summary>
-        /// <remarks>
-        /// Если флаг <see cref="_isChangingPopup"/> установлен — вызов немедленно прерывается.
-        /// Флаг сбрасывается в блоке <c>finally</c>.
-        /// </remarks>
         private async UniTask CloseActivePopupInternal()
         {
-            if (_isChangingPopup) return;
-            if (_popupStack.Count == 0) return;
+            if (_isChangingPopup || _popupCount == 0) return;
 
             _isChangingPopup = true;
-
             try
             {
-                var popup = _popupStack.Pop();
-                if (popup.HasController) await popup.Controller.OnUnfocus();
+                var slot = PopPopup();
+                if (_controllers[slot] is AppPopupController c) await c.OnUnfocus();
                 ThrowIfDestroyed();
-                await HidePopupCore(popup);
+                await HidePopupCore(slot);
             }
             finally
             {
@@ -339,17 +238,6 @@ namespace Exerussus.AppCore
             FocusTopPopup();
         }
 
-        /// <summary>
-        /// Принудительно закрывает все попапы в стеке.
-        /// Верхний попап сначала теряет фокус, затем все попапы последовательно скрываются и деактивируются.
-        /// </summary>
-        /// <remarks>
-        /// Вызывается навигацией перед уходом со страницы и перед активацией новой (<see cref="NavigateTo"/>).
-        /// Идущую операцию с попапами не перебивает, а дожидается: иначе её продолжение положило бы
-        /// попап в уже очищенный стек поверх новой страницы.
-        /// Флаг <see cref="_isChangingPopup"/> устанавливается на всё время операции
-        /// и сбрасывается в блоке <c>finally</c>.
-        /// </remarks>
         private async UniTask CloseAllPopups()
         {
             while (_isChangingPopup)
@@ -358,25 +246,18 @@ namespace Exerussus.AppCore
                 await UniTask.WaitWhile(_isPopupBusy, cancellationToken: _lifetimeToken);
             }
 
-            if (_popupStack.Count == 0)
-                return;
+            if (_popupCount == 0) return;
 
             _isChangingPopup = true;
-
             try
             {
-                var focusedPopup = _popupStack.Peek();
-
-                if (focusedPopup.HasController)
+                if (_controllers[PeekPopup()] is AppPopupController focused)
                 {
-                    await focusedPopup.Controller.OnUnfocus();
+                    await focused.OnUnfocus();
                     ThrowIfDestroyed();
                 }
 
-                while (_popupStack.Count > 0)
-                {
-                    await HidePopupCore(_popupStack.Pop());
-                }
+                while (_popupCount > 0) await HidePopupCore(PopPopup());
             }
             finally
             {

@@ -1,0 +1,59 @@
+/* Подтверждение. Затемнение — в полной зоне, панель — в безопасной, внутри хоста сервиса. */
+/* Хост растянут на безопасную зону; где стоит панель (центр, низ), решает это правило. */
+.ui-confirm-host {
+    justify-content: center;
+    align-items: center;
+}
+
+.ui-confirm__dimmer {
+    background-color: rgba(0, 0, 0, 0.55);
+}
+
+.ui-confirm__panel {
+    width: 440px;
+    max-width: 90%;
+    padding: 20px 24px;
+    border-radius: 8px;
+    background-color: rgb(24, 26, 33);
+    border-width: 1px;
+    border-color: rgba(255, 255, 255, 0.08);
+}
+
+.ui-confirm__title {
+    font-size: 20px;
+    -unity-font-style: bold;
+    color: rgb(240, 242, 247);
+    margin-bottom: 8px;
+    white-space: normal;
+}
+
+.ui-confirm__body {
+    font-size: 16px;
+    color: rgb(190, 195, 205);
+    white-space: normal;
+    margin-bottom: 20px;
+}
+
+.ui-confirm__buttons {
+    flex-direction: row;
+    justify-content: flex-end;
+}
+
+.ui-confirm__button {
+    min-width: 110px;
+    height: 38px;
+    margin-left: 10px;
+    border-radius: 5px;
+    border-width: 0;
+    font-size: 15px;
+    color: rgb(236, 239, 245);
+    background-color: rgb(52, 56, 68);
+}
+
+.ui-confirm__button--ok {
+    background-color: rgb(70, 120, 230);
+}
+
+.ui-confirm--danger .ui-confirm__button--ok {
+    background-color: rgb(210, 70, 70);
+}
