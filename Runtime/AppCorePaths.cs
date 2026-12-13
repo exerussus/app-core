@@ -41,10 +41,6 @@ namespace Exerussus.AppCore
         public const string DefaultViewTemplatePath = ContainersDir + "/Default.uxml";
         public const string DefaultFragmentTemplatePath = ContainersDir + "/Fragment.uxml";
 
-        /// <summary>Не используется: экран загрузки — скрин реестра (<see cref="ScreenUxmlPath"/>).</summary>
-        [System.Obsolete("Экран загрузки — скрин реестра: ScreenUxmlPath(ScreenKind.Loading).")]
-        public const string LoadingScreenPath = ContainersDir + "/LoadingScreen.uxml";
-
         public const string NavTargetsPath = GeneratedDir + "/NavTargets.cs";
         public const string LocKeysPath = GeneratedDir + "/LocKeys.cs";
 

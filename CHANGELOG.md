@@ -60,14 +60,16 @@
 ### Удалено
 
 - Инспекторы вью, `ViewBinding`, `SceneReload`, `NavigationLink`, `ViewText`, `Exerussus/App/Migrate to 4.0`,
-  `--no-scene` в CLI.
+  `--no-scene` в CLI, `AppCorePaths.LoadingScreenPath` (экран загрузки — скрин реестра).
 
 ### Добавлено: страница App и сборка
 
-- Страница App для Nexus теперь в пакете: `Editor/NexusPlugins/app` (плагин app 4.0.0) и маркер корня
+- Страница App для Nexus теперь в пакете: `Editor/NexusPlugins/app` (плагин app 5.0.1) и маркер корня
   `Editor/NexusPlugins/nexus-plugins.json`. Страница и runtime всегда одной версии; правило «сначала Nexus, потом
   AppCore» больше не нужно. Nexus 2.0.0-pre.19+ находит корень сам при смене пакетов, старее — Manage →
-  «Найти корни плагинов», затем Restore + Apply для App.
+  «Найти корни плагинов», затем Restore + Apply для App. Развёрнутая в проекте копия страницы после обновления
+  AppCore устаревает (может не скомпилироваться с новым runtime) — после каждого обновления пакета Restore + Apply
+  страницы App; версия плагина поднимается с каждым изменением страницы, расхождение Nexus показывает сам.
 - Пре-шаг сборки «Android: номер сборки и подпись» (`android-signing`): versionCode +1 во всех носителях, keystore,
   алиас и пароли из личного `UserSettings/…/android-signing.json`; в настройках — выбрать, создать (окно нового
   keystore: PKCS12, RSA 2048, `keytool` из JDK Unity) и проверить ключ. На других платформах пропускается.

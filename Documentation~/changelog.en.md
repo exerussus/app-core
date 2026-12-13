@@ -42,11 +42,11 @@ AppCore release notes, from the latest version to the earliest. See the [English
 
 ### Removed
 
-- View inspectors, `ViewBinding`, `SceneReload`, `NavigationLink`, `ViewText`, `Exerussus/App/Migrate to 4.0`, and `--no-scene` in the CLI.
+- View inspectors, `ViewBinding`, `SceneReload`, `NavigationLink`, `ViewText`, `Exerussus/App/Migrate to 4.0`, `--no-scene` in the CLI, and `AppCorePaths.LoadingScreenPath` (the loading screen is a registry screen).
 
 ### Added: App page and build
 
-- The Nexus App page now ships in the package: `Editor/NexusPlugins/app` (app plugin 4.0.0) with the root marker `Editor/NexusPlugins/nexus-plugins.json`. The page and the runtime always share one version, and the "update Nexus first, then AppCore" rule no longer applies. Nexus 2.0.0-pre.19 and later finds the root when packages change; on older versions use Manage → «Найти корни плагинов», then Restore + Apply for App.
+- The Nexus App page now ships in the package: `Editor/NexusPlugins/app` (app plugin 5.0.1) with the root marker `Editor/NexusPlugins/nexus-plugins.json`. The page and the runtime always share one version, and the "update Nexus first, then AppCore" rule no longer applies. Nexus 2.0.0-pre.19 and later finds the root when packages change; on older versions use Manage → «Найти корни плагинов», then Restore + Apply for App. The page copy deployed in a project goes stale when AppCore updates and may not compile against the new runtime, so restore and apply the App page after every package update; the plugin version is bumped with every page change, and Nexus reports the mismatch.
 - Build pre-step **Android: build number and signing** (`android-signing`): versionCode +1 in every carrier, plus the keystore, alias, and passwords from the personal `UserSettings/…/android-signing.json`. Its settings pick, create (a popup: PKCS12, RSA 2048, `keytool` from Unity's JDK), and check the key. Other platforms skip it.
 - Public `VersionBumper` in `Exerussus.AppCore.Editor.Build`, moved from the App page: version X.Y.Z and build numbers in every carrier. Adds `IncrementAndroidCode()`, `Differences()`, and `BuildNumbersMode.IncrementAndroid`; write results carry the build numbers and an `InSync` flag.
 - `nexus app.version` prints build numbers and accepts `--sync` and `--build-numbers` / `--no-build-numbers`. After writing, it re-reads the carriers and exits with 1 if they still differ.
