@@ -123,6 +123,8 @@ Name contract (`ScreenNames`), no controller required: loading uses `progress` (
 
 Loading: a 0.15 s show delay (for `SetForceScreen` only), a 0.4 s minimum visible time, boot progress driven by the runner, `Runner.SetLoadingProgress(fraction, status)` for project loads, and a spinning ring for unknown progress. A transition with a screen that starts during the delay shows the screen at once.
 
+`await RaiseCover()` puts the loading screen up at once (no show delay) and waits until it covers the frame; `ReleaseCover()` takes it down (the minimum visible time still applies). Use it to swap what a page shows (a world change inside the game page): cover, load, release. It holds the screen like `SetForceScreen`.
+
 `SetForceScreen(true/false)` keeps the screen up over navigation. A true/false pair over a screen already held by boot or a transition does not remove it; its owner does. A single false without a true removes the boot screen too, which is how a service shows a gate popup from `Initialize` (popups sit below screens).
 
 Control screens through the runner: `ShowError(message)` and `OnErrorDismissed`, `ShowCritical(message, canReboot, onReboot)` and `ShowCritical(message, exception)`, `HideCritical()`, `CriticalQuit`, `SetForceScreen`, `IsLoadingScreenVisible`. A custom `onReboot` runs once, and the critical screen hides before it; Quit still works if the custom restart fails. Screen controllers are plain classes: `OnMount`/`OnUnmount`, `LoadingScreenController` (`OnShow`, `OnHide`, `OnProgress`, and `OnInterrupted` when a show or hide is superseded, so you can stop your animation), `ErrorScreenController`, and `CriticalScreenController`. An exception in a screen controller is logged; the screen still shows and hides, and input is not blocked.

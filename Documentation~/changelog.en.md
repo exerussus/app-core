@@ -4,6 +4,12 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.2.0]
+
+### Added
+
+- `AppRunner.RaiseCover()` puts the loading screen up at once (no show delay) and returns when it covers the frame; `ReleaseCover()` takes it down. For swapping what a page shows (a world change inside the game page): cover, load, release.
+
 ## [7.1.0]
 
 ### Added
