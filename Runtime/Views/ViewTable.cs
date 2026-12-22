@@ -52,6 +52,9 @@ namespace Exerussus.AppCore.Views
         public ViewKind[] Kinds;
         public VisualTreeAsset[] Trees;
 
+        /// <summary>Вью другой платформы: номер занят (id — позиции), но для раннера его нет.</summary>
+        public bool[] Excluded;
+
         /// <summary>Классы действий, встречающиеся в вёрстке вью. <c>null</c> — генератор не записал, проверяются все.</summary>
         public string[][] ActionClasses;
 
@@ -82,9 +85,19 @@ namespace Exerussus.AppCore.Views
         public int PopupSlot(int position) => PageCount + position;
         public int FragmentSlot(int position) => PageCount + PopupCount + position;
 
-        public int SlotOf(PageId id) => id.Index == 0 || id.Index > PageCount ? -1 : id.Index - 1;
-        public int SlotOf(PopupId id) => id.Index == 0 || id.Index > PopupCount ? -1 : PageCount + id.Index - 1;
-        public int SlotOf(FragmentId id) => id.Index == 0 || id.Index > FragmentCount ? -1 : PageCount + PopupCount + id.Index - 1;
+        public int SlotOf(PageId id) => id.Index == 0 || id.Index > PageCount ? -1 : Own(id.Index - 1);
+        public int SlotOf(PopupId id) => id.Index == 0 || id.Index > PopupCount ? -1 : Own(PageCount + id.Index - 1);
+        public int SlotOf(FragmentId id) => id.Index == 0 || id.Index > FragmentCount ? -1 : Own(PageCount + PopupCount + id.Index - 1);
+
+        private int Own(int slot) => Excluded[slot] ? -1 : slot;
+
+        /// <summary>Первая видимая страница (своя или общая) — стартовая; −1 — страниц нет.</summary>
+        public int FirstPage()
+        {
+            for (var i = 0; i < PageCount; i++)
+                if (!Excluded[i]) return i;
+            return -1;
+        }
 
         public PageId PageAt(int slot) => new(slot + 1);
         public PopupId PopupAt(int slot) => new(slot - PageCount + 1);
@@ -101,13 +114,46 @@ namespace Exerussus.AppCore.Views
         {
             position = -1;
             if (string.IsNullOrEmpty(id)) return false;
-            return _byName[(int)kind].TryGetValue(id, out position);
+            if (!_byName[(int)kind].TryGetValue(id, out var found) || Excluded[SlotAt(kind, found)]) return false;
+            position = found;
+            return true;
         }
 
+        private bool TryFindAny(ViewKind kind, string id, out int position)
+        {
+            position = -1;
+            return !string.IsNullOrEmpty(id) && _byName[(int)kind].TryGetValue(id, out position);
+        }
+
+        private int SlotAt(ViewKind kind, int position) => kind switch
+        {
+            ViewKind.Page => PageSlot(position),
+            ViewKind.Popup => PopupSlot(position),
+            _ => FragmentSlot(position),
+        };
+
         /// <summary>Разворачивает реестр. Ошибка — в <paramref name="error"/>; дубли и пустые id делают таблицу непригодной.</summary>
-        public static ViewTable Build(NavigationSettings settings, out string error)
+        public static ViewTable Build(NavigationSettings settings, out string error) => Build(settings, null, out error);
+
+        /// <summary>
+        /// Разворачивает реестр для платформы: вью других платформ остаются в нумерации, но не находятся ни по имени, ни
+        /// по id. Пустая <paramref name="platform"/> — без отбора (платформ нет или раннеру её не задали).
+        /// </summary>
+        public static ViewTable Build(NavigationSettings settings, string platform, out string error)
         {
             error = null;
+            if (!string.IsNullOrEmpty(platform) && settings.IndexOfPlatform(platform) < 0)
+            {
+                error = $"платформы \"{platform}\" (поле раннера) нет в реестре";
+                return null;
+            }
+
+            if (string.IsNullOrEmpty(platform) && settings.RequirePlatform)
+            {
+                error = "у раннера не задана платформа, а реестр её требует";
+                return null;
+            }
+
             var t = new ViewTable
             {
                 PageCount = settings.Pages.Count,
@@ -125,6 +171,7 @@ namespace Exerussus.AppCore.Views
             t.Ids = new string[t.Count];
             t.Kinds = new ViewKind[t.Count];
             t.Trees = new VisualTreeAsset[t.Count];
+            t.Excluded = new bool[t.Count];
             t.ActionClasses = new string[t.Count][];
             t.ActionElements = new int[t.Count];
             t.Back = new PageBackAction[t.PageCount];
@@ -144,6 +191,7 @@ namespace Exerussus.AppCore.Views
             {
                 var row = settings.GetPage(i);
                 if (!t.Register(ViewKind.Page, i, t.PageSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
+                t.Exclude(t.PageSlot(i), row.Platform, platform);
                 t.Back[i] = row.Back;
                 t.Cursor[i] = row.Cursor;
             }
@@ -152,12 +200,14 @@ namespace Exerussus.AppCore.Views
             {
                 var row = settings.GetPopup(i);
                 if (!t.Register(ViewKind.Popup, i, t.PopupSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
+                t.Exclude(t.PopupSlot(i), row.Platform, platform);
             }
 
             for (var i = 0; i < t.FragmentCount; i++)
             {
                 var row = settings.GetFragment(i);
                 if (!t.Register(ViewKind.Fragment, i, t.FragmentSlot(i), row.Id, row.Tree, row.Actions, row.ActionElements, out error)) return null;
+                t.Exclude(t.FragmentSlot(i), row.Platform, platform);
                 t.FragmentHost[i] = string.IsNullOrEmpty(row.Host) ? null : row.Host;
                 t.FragmentUnmountOnHide[i] = row.UnmountOnHide;
             }
@@ -165,7 +215,7 @@ namespace Exerussus.AppCore.Views
             // Ссылки между вью — после того, как известны все id.
             for (var i = 0; i < t.PageCount; i++)
             {
-                if (t.Back[i] != PageBackAction.ToPage) continue;
+                if (t.Excluded[t.PageSlot(i)] || t.Back[i] != PageBackAction.ToPage) continue;
 
                 var target = settings.GetPage(i).BackTarget;
                 if (t.TryFind(ViewKind.Page, target, out var position)) t.BackTarget[i] = new PageId(position + 1);
@@ -176,10 +226,20 @@ namespace Exerussus.AppCore.Views
             {
                 var row = settings.GetFragment(i);
                 t.FragmentOwnerSlot[i] = -1;
+                if (t.Excluded[t.FragmentSlot(i)]) continue;
 
                 if (row.OwnerKind == ViewKind.Page && t.TryFind(ViewKind.Page, row.Owner, out var page)) t.FragmentOwnerSlot[i] = t.PageSlot(page);
                 else if (row.OwnerKind == ViewKind.Popup && t.TryFind(ViewKind.Popup, row.Owner, out var popup)) t.FragmentOwnerSlot[i] = t.PopupSlot(popup);
                 else Debug.LogError($"[AppCore] У фрагмента \"{row.Id}\" не найден владелец {row.OwnerKind} \"{row.Owner}\" — показать его будет негде.");
+            }
+
+            // Рассинхрон ассета (слияние веток): вью иначе пропало бы молча.
+            for (var slot = 0; slot < t.Count && !string.IsNullOrEmpty(platform); slot++)
+            {
+                var kind = t.Kinds[slot];
+                var own = settings.PlatformOf(kind, slot - t.SlotAt(kind, 0));
+                if (own.Length > 0 && settings.IndexOfPlatform(own) < 0) Debug.LogError($"[AppCore] {kind} \"{t.Ids[slot]}\": платформы \"{own}\" нет в реестре — вью никому не видно.");
+                else if (own.Length == 0 && settings.RequirePlatform) Debug.LogError($"[AppCore] {kind} \"{t.Ids[slot]}\": не указана платформа, а реестр её требует.");
             }
 
             t.BuildActions(settings);
@@ -214,6 +274,14 @@ namespace Exerussus.AppCore.Views
             return true;
         }
 
+        private void Exclude(int slot, string viewPlatform, string platform)
+        {
+            if (string.IsNullOrEmpty(platform) || string.IsNullOrEmpty(viewPlatform)) return;
+            if (string.Equals(viewPlatform, platform, StringComparison.Ordinal)) return;
+            Excluded[slot] = true;
+            Trees[slot] = null;
+        }
+
         private void BuildActions(NavigationSettings settings)
         {
             ActionByClass = new Dictionary<string, ViewAction>(StringComparer.Ordinal)
@@ -228,10 +296,11 @@ namespace Exerussus.AppCore.Views
                 var entry = entries[i];
                 if (!entry.Bound || string.IsNullOrEmpty(entry.ClassName)) continue;
 
+                // Класс вью другой платформы остаётся в таблице: нажатие даст ошибку «нет такой страницы», а не тишину.
                 // Один-к-одному гарантирует редактор. Дубликат класса перезаписывает, а не роняет приложение.
-                if (entry.Kind == NavigationSettings.EntryKind.Page && TryFind(ViewKind.Page, entry.Page, out var page))
+                if (entry.Kind == NavigationSettings.EntryKind.Page && TryFindAny(ViewKind.Page, entry.Page, out var page))
                     ActionByClass[entry.ClassName] = new ViewAction(ViewActionKind.ToPage, page + 1);
-                else if (entry.Kind == NavigationSettings.EntryKind.Popup && TryFind(ViewKind.Popup, entry.Page, out var popup))
+                else if (entry.Kind == NavigationSettings.EntryKind.Popup && TryFindAny(ViewKind.Popup, entry.Page, out var popup))
                     ActionByClass[entry.ClassName] = new ViewAction(ViewActionKind.OpenPopup, popup + 1);
             }
 

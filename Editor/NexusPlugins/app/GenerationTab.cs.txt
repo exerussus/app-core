@@ -71,6 +71,14 @@ namespace Exerussus.Nexus.Pages.App
                 ? _kit.Status(StatusKind.Ok, "Файл на месте", AppCorePaths.NavTargetsPath)
                 : _kit.Status(StatusKind.Warning, "Файла нет — сгенерируйте", AppCorePaths.NavTargetsPath));
 
+            var settings = AppCoreAssets.FindNavigationSettings();
+            if (settings != null && settings.Platforms.Count > 0)
+                foreach (var (path, _) in AppNavigation.BuildTargetFiles(settings))
+                    if (path != AppCorePaths.NavTargetsPath)
+                        card.Add(File.Exists(path)
+                            ? _kit.Status(StatusKind.Ok, "Файл на месте", path)
+                            : _kit.Status(StatusKind.Warning, "Файла нет — сгенерируйте", path));
+
             _root.Add(card);
         }
 
@@ -163,8 +171,13 @@ namespace Exerussus.Nexus.Pages.App
             {
                 var b = _kit.Btn(NexusRole.Ghost, "контроллер", () =>
                 {
-                    ViewCodeGenerator.GenerateController(kind, id, out var msg);
-                    Context.SetStatus($"Создан контроллер: {msg}", StatusKind.Ok);
+                    var report = new AppViewTools.Report();
+                    try
+                    {
+                        AppViewTools.AddController(kind, id, report);
+                        Context.SetStatus(string.Join("; ", report.Lines), StatusKind.Ok);
+                    }
+                    catch (AppToolException e) { Context.SetStatus(e.Message, StatusKind.Error); }
                     Render();
                 }, small: true);
                 b.tooltip = controllerPath;

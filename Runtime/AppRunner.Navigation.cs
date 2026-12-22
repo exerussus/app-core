@@ -188,7 +188,7 @@ namespace Exerussus.AppCore
 
         /// <summary>Переход на страницу по умолчанию.</summary>
         public void SwitchToDefaultPage(bool withScreen = false, bool ignoreIfBusy = true) =>
-            SwitchToPage(_views.PageAt(_defaultPage), withScreen, ignoreIfBusy);
+            SwitchToPage(_views != null ? _views.PageAt(_defaultPage) : PageId.None, withScreen, ignoreIfBusy);
 
         private void SetPending(int slot, bool withScreen, bool isBack)
         {

@@ -208,7 +208,8 @@ namespace Exerussus.AppCore
             {
                 // Прогрев — здесь, а не в InitializingCore: сервисы уже подписаны на OnPageMounted.
                 if (prewarmPages)
-                    for (var slot = 0; slot < _views.PageCount; slot++) MountPage(slot);
+                    for (var slot = 0; slot < _views.PageCount; slot++)
+                        if (!_views.Excluded[slot]) MountPage(slot);
 
                 await NavigateTo(_defaultPage);
                 if (IsStopping) return;

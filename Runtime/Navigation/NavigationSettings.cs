@@ -37,6 +37,20 @@ namespace Exerussus.AppCore.Navigation
 
         public enum EntryKind { Page, Popup }
 
+        /// <summary>
+        /// Платформа интерфейса (десктоп, телефон): у каждой свои вью в своей сборке кода. В билде живут вью той
+        /// платформы, чья сборка в него входит; остальные туда не попадают.
+        /// </summary>
+        [Serializable]
+        public struct PlatformRow
+        {
+            [Tooltip("Имя платформы: латиница, цифры, «_» и «-».")]
+            public string Id;
+
+            [Tooltip("Сборка кода (asmdef) с контроллерами платформы. Должна быть под define: иначе она попадёт в любой билд.")]
+            public string Assembly;
+        }
+
         /// <summary>Строка страницы в реестре.</summary>
         public struct PageRow
         {
@@ -54,6 +68,9 @@ namespace Exerussus.AppCore.Navigation
             /// <c>null</c> — неизвестно (строка собрана кодом, реестр не синхронизирован): раннер проверяет все элементы.
             /// </summary>
             public int? ActionElements;
+
+            /// <summary>Платформа вью. Пусто — общее для всех.</summary>
+            public string Platform;
         }
 
         /// <summary>Строка попапа в реестре.</summary>
@@ -67,6 +84,9 @@ namespace Exerussus.AppCore.Navigation
             /// <c>null</c> — неизвестно (строка собрана кодом, реестр не синхронизирован): раннер проверяет все элементы.
             /// </summary>
             public int? ActionElements;
+
+            /// <summary>Платформа вью. Пусто — общее для всех.</summary>
+            public string Platform;
         }
 
         /// <summary>Строка фрагмента в реестре.</summary>
@@ -91,6 +111,9 @@ namespace Exerussus.AppCore.Navigation
             /// <c>null</c> — неизвестно (строка собрана кодом, реестр не синхронизирован): раннер проверяет все элементы.
             /// </summary>
             public int? ActionElements;
+
+            /// <summary>Платформа вью — та же, что у владельца. Пусто — общее для всех.</summary>
+            public string Platform;
         }
 
         /// <summary>Скрин в реестре.</summary>
@@ -148,12 +171,14 @@ namespace Exerussus.AppCore.Navigation
         [SerializeField] private List<PageCursorMode> pageCursor = new();
         [SerializeField] private List<string> pageActions = new();
         [SerializeField] private List<int> pageActionElements = new();
+        [SerializeField] private List<string> pagePlatform = new();
 
         // ------------------------------------------------------------ колонки попапов (параллельны popups)
 
         [SerializeField] private List<VisualTreeAsset> popupTrees = new();
         [SerializeField] private List<string> popupActions = new();
         [SerializeField] private List<int> popupActionElements = new();
+        [SerializeField] private List<string> popupPlatform = new();
 
         // ------------------------------------------------------------ колонки фрагментов (параллельны fragments)
 
@@ -164,6 +189,12 @@ namespace Exerussus.AppCore.Navigation
         [SerializeField] private List<bool> fragmentUnmountOnHide = new();
         [SerializeField] private List<string> fragmentActions = new();
         [SerializeField] private List<int> fragmentActionElements = new();
+        [SerializeField] private List<string> fragmentPlatform = new();
+
+        // ------------------------------------------------------------ платформы
+
+        [SerializeField] private List<PlatformRow> platforms = new();
+        [SerializeField] private bool requirePlatform;
 
         // ------------------------------------------------------------ скрины
 
@@ -172,6 +203,32 @@ namespace Exerussus.AppCore.Navigation
         [SerializeField] private ScreenRow criticalScreen = ScreenRow.Default(ScreenKind.Critical);
 
         public IReadOnlyList<NavigationEntry> Entries => entries;
+
+        /// <summary>Платформы интерфейса. Пусто — проект без платформ: все вью общие.</summary>
+        public IReadOnlyList<PlatformRow> Platforms => platforms;
+
+        /// <summary>Общих вью быть не должно: платформа обязательна у каждого, в билде — ровно одна.</summary>
+        public bool RequirePlatform => requirePlatform && platforms.Count > 0;
+
+        /// <summary>Номер платформы по имени; −1 — нет такой.</summary>
+        public int IndexOfPlatform(string id)
+        {
+            for (var i = 0; i < platforms.Count; i++)
+                if (string.Equals(platforms[i].Id, id, StringComparison.Ordinal)) return i;
+            return -1;
+        }
+
+        /// <summary>Платформа вью; пусто — общее.</summary>
+        public string PlatformOf(ViewKind kind, int index)
+        {
+            var column = kind switch
+            {
+                ViewKind.Page => pagePlatform,
+                ViewKind.Popup => popupPlatform,
+                _ => fragmentPlatform,
+            };
+            return At(column, index) ?? string.Empty;
+        }
 
         public IReadOnlyList<string> Pages => pages;
         public IReadOnlyList<string> Popups => popups;
@@ -199,6 +256,7 @@ namespace Exerussus.AppCore.Navigation
             Cursor = At(pageCursor, index),
             Actions = At(pageActions, index),
             ActionElements = Count(pageActionElements, index),
+            Platform = PlatformOf(ViewKind.Page, index),
         };
 
         public PopupRow GetPopup(int index) => new()
@@ -207,6 +265,7 @@ namespace Exerussus.AppCore.Navigation
             Tree = At(popupTrees, index),
             Actions = At(popupActions, index),
             ActionElements = Count(popupActionElements, index),
+            Platform = PlatformOf(ViewKind.Popup, index),
         };
 
         public FragmentRow GetFragment(int index) => new()
@@ -219,6 +278,7 @@ namespace Exerussus.AppCore.Navigation
             UnmountOnHide = At(fragmentUnmountOnHide, index),
             Actions = At(fragmentActions, index),
             ActionElements = Count(fragmentActionElements, index),
+            Platform = PlatformOf(ViewKind.Fragment, index),
         };
 
         public ScreenRow GetScreen(ScreenKind kind) => kind switch
@@ -352,6 +412,7 @@ namespace Exerussus.AppCore.Navigation
         public void EditorSetPages(IEnumerable<PageRow> rows)
         {
             pages.Clear(); pageTrees.Clear(); pageBack.Clear(); pageBackTarget.Clear(); pageCursor.Clear(); pageActions.Clear(); pageActionElements.Clear();
+            pagePlatform.Clear();
             foreach (var row in rows)
             {
                 pages.Add(row.Id);
@@ -361,18 +422,20 @@ namespace Exerussus.AppCore.Navigation
                 pageCursor.Add(row.Cursor);
                 pageActions.Add(row.Actions ?? string.Empty);
                 pageActionElements.Add(row.ActionElements ?? -1);
+                pagePlatform.Add(row.Platform ?? string.Empty);
             }
         }
 
         public void EditorSetPopups(IEnumerable<PopupRow> rows)
         {
-            popups.Clear(); popupTrees.Clear(); popupActions.Clear(); popupActionElements.Clear();
+            popups.Clear(); popupTrees.Clear(); popupActions.Clear(); popupActionElements.Clear(); popupPlatform.Clear();
             foreach (var row in rows)
             {
                 popups.Add(row.Id);
                 popupTrees.Add(row.Tree);
                 popupActions.Add(row.Actions ?? string.Empty);
                 popupActionElements.Add(row.ActionElements ?? -1);
+                popupPlatform.Add(row.Platform ?? string.Empty);
             }
         }
 
@@ -380,6 +443,7 @@ namespace Exerussus.AppCore.Navigation
         {
             fragments.Clear(); fragmentTrees.Clear(); fragmentOwnerKind.Clear(); fragmentOwner.Clear();
             fragmentHost.Clear(); fragmentUnmountOnHide.Clear(); fragmentActions.Clear(); fragmentActionElements.Clear();
+            fragmentPlatform.Clear();
             foreach (var row in rows)
             {
                 fragments.Add(row.Id);
@@ -390,7 +454,16 @@ namespace Exerussus.AppCore.Navigation
                 fragmentUnmountOnHide.Add(row.UnmountOnHide);
                 fragmentActions.Add(row.Actions ?? string.Empty);
                 fragmentActionElements.Add(row.ActionElements ?? -1);
+                fragmentPlatform.Add(row.Platform ?? string.Empty);
             }
+        }
+
+        public void EditorSetPlatforms(IEnumerable<PlatformRow> rows, bool required)
+        {
+            var list = new List<PlatformRow>(rows);
+            platforms.Clear();
+            platforms.AddRange(list);
+            requirePlatform = required;
         }
 
         public void EditorSetScreen(ScreenKind kind, ScreenRow row)

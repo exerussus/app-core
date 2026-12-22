@@ -13,6 +13,7 @@
 using System.Collections.Generic;
 using System.IO;
 using Exerussus.AppCore;
+using Exerussus.AppCore.Editor;
 using Exerussus.Nexus.Abstractions;
 using UnityEditor;
 using UnityEngine.UIElements;
@@ -50,7 +51,15 @@ namespace Exerussus.Nexus.Pages.App
         public bool CanClose() => true;
         public void Dispose() { }
 
-        private static List<Entry> Entries() => new()
+        private static List<Entry> Entries()
+        {
+            var entries = CommonEntries();
+            foreach (var path in AppNavigation.FindPlatformTargetFiles())
+                entries.Insert(2, new Entry { Label = Path.GetFileName(path), Path = path, Kind = Kind.Generated });
+            return entries;
+        }
+
+        private static List<Entry> CommonEntries() => new()
         {
             new() { Label = "Navigation.uss", Path = AppCorePaths.NavigationUssPath, Kind = Kind.Generated },
             new() { Label = "NavTargets.cs", Path = AppCorePaths.NavTargetsPath, Kind = Kind.Generated },

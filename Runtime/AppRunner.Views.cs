@@ -134,6 +134,7 @@ namespace Exerussus.AppCore
             var total = 0;
             for (var slot = 0; slot < _views.Count; slot++)
             {
+                if (_views.Excluded[slot]) continue;
                 var kind = _views.Kinds[slot];
                 var id = _views.Ids[slot];
 

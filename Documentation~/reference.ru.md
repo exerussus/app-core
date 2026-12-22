@@ -152,6 +152,40 @@ Assets/App/
 контроллера (наличие проверяется `Runner.TryGetController`). Так же раскладываются контроллеры скринов. Фабрики
 сборок, где контроллеров не осталось, генерация удаляет; `app.validate` сверяет все файлы фабрик с реестром.
 
+### Платформы интерфейса
+
+Когда у десктопа и телефона разные экраны, их разводят по платформам. Платформа — имя и сборка кода, которая ссылается
+на сборку App и стоит под своим define (`UNITY_EDITOR || MY_MOBILE`): в редакторе есть обе, в билде — та, чей define в
+профиле. Asmdef платформы лежит в `Assets`.
+
+```
+nexus app.platform.define desktop --assembly Game.App.Desktop
+nexus app.platform.define mobile --assembly Game.App.Mobile
+nexus app.platform.set page world_mobile --platform mobile      реестр, asmref в папке вью, id, фабрики
+nexus app.runner.platform mobile --save                         платформа открытой сцены
+nexus app.platform.require on                                   общих вью больше нет
+nexus app.platforms                                             что есть и что войдёт в билд
+```
+
+- **Код.** Id вью платформы — в классе `NavTargets<Платформа>` её сборки (`NavTargetsMobile.WorldMobile_Page`), общие —
+  в `NavTargets`. Чужого имени в коде нет. Контроллер лежит в сборке платформы или в сборке поверх неё (админка поверх
+  десктопа); фабрики раскладываются как в разделе выше. Asmref в папке вью ставят и снимают команды; повторный
+  `app.platform.define` с другой сборкой переносит туда код всех вью платформы.
+- **Play.** Раннер с платформой не создаёт чужие контроллеры и не находит чужие вью ни по имени, ни по id. Стартовая —
+  первая видимая ему страница, своя или общая. Раннер без платформы видит всё: это годится для редактора, пока экраны
+  раскладывают, но `app.validate` на него укажет, а билд не соберётся. При обязательной платформе он не запускается и в редакторе.
+- **Билд.** Платформа входит в билд, если в него входит её сборка (по активному профилю; `extraScriptingDefines` в
+  расчёт не идут). У остальных на время сборки снимается вёрстка в реестре, с ней уходят стили и картинки; номера вью
+  не сдвигаются. Копия реестра лежит в `Library/AppCore` и возвращается после сборки, после её падения, при
+  выходе или следующем запуске редактора. Реестр, который расходится с файлами, в билд не идёт — `app.generate`.
+- **Проверки** — в `app.validate` и перед каждой сборкой: нарушение её останавливает. Файл принадлежит платформе, если
+  лежит в папке её вью или в папке, которая компилируется в её сборку или в сборку поверх неё; остальное общее. Вёрстка
+  проверяется вместе с вложенными шаблонами: файлы, типы элементов, классы навигации. Папка сборки, которая ссылается на
+  несколько платформ, — общая.
+- **Чего проверка не видит:** файлы, которые грузят по адресу или из Resources. Бандлы Addressables собираются отдельно
+  от билда плеера, реестр для них не урезается — сцену с раннером и `NavigationSettings` в них не кладите.
+- Без платформ в реестре ничего из этого не действует.
+
 ## Вёрстка: один uxml со слоями
 
 ```xml
@@ -478,12 +512,16 @@ Settings). Пока она снята, локализации нет вовсе:
 
 ```
 nexus app.views [page|popup|fragment|screen]          реестр со всеми колонками, контроллеры, скрины
-nexus app.create page <id> [--controller] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock]
-nexus app.create popup <id> [--controller]
+nexus app.create page <id> [--controller] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock] [--platform <name>|none]
+nexus app.create popup <id> [--controller] [--platform <name>|none]
 nexus app.create fragment <id> --in <kind>:<id> [--host <host>] [--unmount-on-hide] [--controller]
 nexus app.page.set <id> [--back ...] [--cursor ...] [--default]
 nexus app.fragment.set <id> [--in <kind>:<id>] [--host <host>] [--unmount-on-hide true|false]
-nexus app.order page <id> [<id> ...]                  порядок страниц (первая — стартовая)
+nexus app.order page <id> [<id> ...]                  порядок страниц (стартовая — первая видимая раннеру)
+nexus app.platforms                                             платформы интерфейса, что войдёт в билд
+nexus app.platform.define <name> --assembly <asmdef>            объявить платформу и её сборку
+nexus app.platform.set <kind> <id> --platform <name>|none       платформа вью
+nexus app.platform.require on|off   |   app.platform.remove <name>   |   app.runner.platform <name>|none [--save]
 nexus app.screen.set ... | app.screen.scaffold ...    скрины (см. «Скрины»)
 nexus app.restart [причина] [--message текст]         перезапуск (в Play)
 nexus app.delete popup shop [--strip-classes] [--keep-files] [--keep-id]

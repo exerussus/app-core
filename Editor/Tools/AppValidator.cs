@@ -39,9 +39,13 @@ namespace Exerussus.AppCore.Editor
             CheckSingleton<AppTextSettings>(AppCorePaths.TextSettingsPath, issues);
 
             var s = AppCoreAssets.FindNavigationSettings();
-            if (s != null) CheckRegistry(s, issues);
+            if (s != null)
+            {
+                CheckRegistry(s, issues);
+                foreach (var message in AppPlatforms.Collect(s)) issues.Add(new Issue { Message = message, Context = s });
+            }
 
-            CheckScenes(issues);
+            CheckScenes(s, issues);
 
             // Проверки подключаемых сборок (UI-набор и др.): находятся по интерфейсу, ядро о них не знает.
             foreach (var type in TypeCache.GetTypesDerivedFrom<IAppValidatorCheck>())
@@ -320,7 +324,7 @@ namespace Exerussus.AppCore.Editor
         }
 
         /// <summary>Сцены: один раннер, под ним нет пропавших скриптов (остатки объектов вью 6.x).</summary>
-        private static void CheckScenes(List<Issue> issues)
+        private static void CheckScenes(NavigationSettings s, List<Issue> issues)
         {
             var runners = UnityEngine.Object.FindObjectsByType<AppRunner>(FindObjectsInactive.Include)
                 .Where(r => r != null && r.gameObject.scene.IsValid() && !EditorUtility.IsPersistent(r)).ToList();
@@ -330,6 +334,11 @@ namespace Exerussus.AppCore.Editor
 
             foreach (var runner in runners)
             {
+                if (s != null && runner.Platform.Length == 0 && (s.RequirePlatform || s.Platforms.Count > 0 && AppPlatforms.AnyPlatformView(s)))
+                    issues.Add(new Issue { Message = $"{AppViewTools.PathOf(runner)}: у раннера не задана платформа (app.runner.platform).", Context = runner });
+                else if (s != null && runner.Platform.Length > 0 && s.IndexOfPlatform(runner.Platform) < 0)
+                    issues.Add(new Issue { Message = $"{AppViewTools.PathOf(runner)}: платформы «{runner.Platform}» нет в реестре (app.runner.platform).", Context = runner });
+
                 foreach (var t in runner.GetComponentsInChildren<Transform>(true))
                 {
                     var broken = BrokenComponents(t.gameObject);
