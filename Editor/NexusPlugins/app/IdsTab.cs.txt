@@ -400,6 +400,10 @@ namespace Exerussus.Nexus.Pages.App
             AssetDatabase.SaveAssets();
             Load();
 
+            var common = settings.RequirePlatform ? AppPlatforms.CommonViews(settings) : new List<string>();
+            if (common.Count > 0) notes.Add("без платформы — app.platform.set: " + string.Join(", ", common));
+            notes.AddRange(generated.Warnings);
+
             Context.SetStatus(
                 $"Применено. {targetsReport}. Изменено uxml: {filesChanged}, переименовано вью: {renamed}." +
                 (notes.Count > 0 ? " (" + string.Join("; ", notes) + ")" : ""),

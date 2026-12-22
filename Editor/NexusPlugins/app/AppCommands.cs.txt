@@ -8,6 +8,7 @@
 //    app.page.set     — «Назад», курсор, стартовая страница;
 //    app.fragment.set — владелец, хост, unmountOnHide фрагмента;
 //    app.screen.set   — скрины: экран загрузки, ошибка, крит;
+//    app.platform*    — платформы интерфейса (десктоп, телефон): список, объявить, убрать, обязательность, платформа вью;
 //    app.order        — порядок страниц (первая — стартовая);
 //    app.generate     — навигация, Navigation.uss, реестр, NavTargets, фабрика, .Elements.cs;
 //    app.validate     — проверка (--fix — перегенерировать и вычистить сцену от остатков 6.x);
@@ -48,13 +49,22 @@ namespace Exerussus.Nexus.Pages.App
             ViewKind? only = ctx.Arg(0) != null ? Kind(ctx.Arg(0)) : null;
             var data = new List<object>();
             var runner = AppViewTools.TryFindRunner();
+            var settings = AppCoreAssets.FindNavigationSettings();
+            var starts = settings == null ? new List<(string platform, string page)>()
+                : settings.Platforms.Count == 0 ? new List<(string platform, string page)> { ("", AppPlatforms.FirstPage(settings, "")) }
+                : settings.Platforms.Select(p => (platform: p.Id, page: AppPlatforms.FirstPage(settings, p.Id))).ToList();
             ctx.Print("раннер: " + (runner != null ? AppViewTools.PathOf(runner) : "нет в открытых сценах"));
 
             foreach (var v in AppViewTools.ListViews())
             {
                 if (only.HasValue && v.Kind != only.Value) continue;
                 var flags = new List<string>();
-                if (v.Kind == ViewKind.Page && v.Position == 0) flags.Add("стартовая");
+                if (v.Platform.Length > 0) flags.Add("[" + v.Platform + "]");
+                if (v.Kind == ViewKind.Page)
+                {
+                    var from = starts.Where(x => x.page == v.Id).Select(x => x.platform).ToList();
+                    if (from.Count > 0) flags.Add("стартовая" + (from[0].Length > 0 ? " (" + string.Join(", ", from) + ")" : ""));
+                }
                 if (!v.UxmlExists) flags.Add("нет uxml");
                 else if (!v.TreeAssigned) flags.Add("uxml не в реестре");
                 if (v.ControllerExists) flags.Add(v.ControllerCompiled ? "контроллер" : "контроллер не скомпилирован");
@@ -72,7 +82,7 @@ namespace Exerussus.Nexus.Pages.App
                 ctx.Print($"{KindName(v.Kind),-8} {v.Id,-24} {string.Join(", ", flags)}");
                 data.Add(new
                 {
-                    kind = KindName(v.Kind), id = v.Id, position = v.Position, uxml = v.Uxml, uxmlExists = v.UxmlExists, treeAssigned = v.TreeAssigned,
+                    kind = KindName(v.Kind), id = v.Id, platform = v.Platform, position = v.Position, uxml = v.Uxml, uxmlExists = v.UxmlExists, treeAssigned = v.TreeAssigned,
                     controller = v.ControllerExists, controllerCompiled = v.ControllerCompiled,
                     back = v.Kind == ViewKind.Page ? v.Back.ToString() : null, backTarget = v.BackTarget,
                     cursor = v.Kind == ViewKind.Page ? v.Cursor.ToString() : null,
@@ -127,7 +137,7 @@ namespace Exerussus.Nexus.Pages.App
 
         [NexusCommand("app.create", "Создать страницу / попап / фрагмент: id в реестре, uxml, свойства, контроллер",
             Usage = "app.create page|popup|fragment <id> [--controller] [--in <page:id|popup:id>] [--host <host-id>] " +
-                    "[--unmount-on-hide] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock]")]
+                    "[--unmount-on-hide] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock] [--platform <имя>|none]")]
         private static int Create(NexusCommandContext ctx)
         {
             var kind = Kind(ctx.Arg(0));
@@ -143,6 +153,7 @@ namespace Exerussus.Nexus.Pages.App
                 MakeDefault = ctx.Flag("default"),
                 Back = ctx.Get("back"),
                 Cursor = ctx.Get("cursor"),
+                Platform = ctx.Get("platform"),
             }));
 
             return Finish(ctx, report, new { kind = KindName(kind), id, uxml = AppCorePaths.ViewUxmlPath(kind, id), controller = AppCorePaths.ControllerPath(kind, id) });
@@ -293,7 +304,85 @@ namespace Exerussus.Nexus.Pages.App
             return NexusCommandContext.Exit.Ok;
         }
 
-        [NexusCommand("app.order", "Порядок страниц в реестре: перечисленные — первыми, первая — стартовая",
+        // ============================================================ платформы
+
+        [NexusCommand("app.platforms", "Платформы интерфейса: сборка, сколько вью, входит ли в билд по активному профилю", Usage = "app.platforms", ReadOnly = true)]
+        private static int Platforms(NexusCommandContext ctx)
+        {
+            var s = Run(AppRegistry.Require);
+            var active = AppPlatforms.ActiveInBuild(s);
+            var data = new List<object>();
+            var views = AppViewTools.ListViews();
+            foreach (var p in s.Platforms)
+            {
+                var count = views.Count(v => v.Platform == p.Id);
+                ctx.Print($"{p.Id,-12} {p.Assembly,-32} вью {count}" + (active.Contains(p.Id) ? ", в билде" : ""));
+                data.Add(new { id = p.Id, assembly = p.Assembly, views = count, inBuild = active.Contains(p.Id) });
+            }
+
+            var common = views.Count(v => v.Platform.Length == 0);
+            ctx.Print(s.Platforms.Count == 0 ? "Платформ нет: все вью общие." : $"общих вью {common}, платформа " + (s.RequirePlatform ? "обязательна" : "не обязательна"));
+            ctx.Data = new { platforms = data, common, required = s.RequirePlatform };
+            return NexusCommandContext.Exit.Ok;
+        }
+
+        [NexusCommand("app.platform.define", "Объявить платформу интерфейса и её сборку кода (asmdef под define)", Usage = "app.platform.define <имя> --assembly <сборка>")]
+        private static int PlatformDefine(NexusCommandContext ctx)
+        {
+            NoPlay();
+            var id = ctx.Arg(0) ?? throw new NexusCommandException("нужно имя: app.platform.define mobile --assembly Game.App.Mobile");
+            var assembly = ctx.Get("assembly") ?? throw new NexusCommandException("нужна сборка: --assembly");
+            return Finish(ctx, Run(() => AppPlatforms.Define(id, assembly)), new { id, assembly });
+        }
+
+        [NexusCommand("app.platform.remove", "Убрать платформу интерфейса (пока у неё есть вью — отказ)", Usage = "app.platform.remove <имя>")]
+        private static int PlatformRemove(NexusCommandContext ctx)
+        {
+            NoPlay();
+            var id = ctx.Arg(0) ?? throw new NexusCommandException("нужно имя платформы");
+            return Finish(ctx, Run(() => AppPlatforms.Remove(id)), new { id });
+        }
+
+        [NexusCommand("app.platform.require", "Платформа обязательна у каждого вью, в билде — ровно одна (off — общие вью разрешены)", Usage = "app.platform.require on|off")]
+        private static int PlatformRequire(NexusCommandContext ctx)
+        {
+            NoPlay();
+            var raw = (ctx.Arg(0) ?? string.Empty).Trim().ToLowerInvariant();
+            if (raw is not ("on" or "off")) throw new NexusCommandException("on или off");
+            return Finish(ctx, Run(() => AppPlatforms.Require(raw == "on")), new { required = raw == "on" });
+        }
+
+        [NexusCommand("app.platform.set", "Платформа вью: реестр, asmref в папке вью, id и фабрики", Usage = "app.platform.set page|popup|fragment <id> --platform <имя>|none")]
+        private static int PlatformSet(NexusCommandContext ctx)
+        {
+            NoPlay();
+            var kind = Kind(ctx.Arg(0));
+            var id = ctx.Arg(1) ?? throw new NexusCommandException("нужен id");
+            var platform = ctx.Get("platform") ?? throw new NexusCommandException("нужна платформа: --platform <имя>|none");
+            return Finish(ctx, Run(() => AppPlatforms.SetView(kind, id, platform)), new { kind = KindName(kind), id, platform });
+        }
+
+        [NexusCommand("app.runner.platform", "Платформа интерфейса открытой сцены (поле AppRunner)", Usage = "app.runner.platform <имя>|none [--save]")]
+        private static int RunnerPlatform(NexusCommandContext ctx)
+        {
+            NoPlay();
+            var platform = ctx.Arg(0) ?? throw new NexusCommandException("нужно имя платформы или none");
+            var report = new AppViewTools.Report();
+            Run(() =>
+            {
+                AppViewTools.SetRunnerPlatform(platform, report);
+                return report;
+            });
+            if (ctx.Flag("save") && SaveScenes(ctx)) report.SceneDirty = false;
+            return Finish(ctx, report, new { platform });
+        }
+
+        private static void NoPlay()
+        {
+            if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
+        }
+
+        [NexusCommand("app.order", "Порядок страниц в реестре: перечисленные — первыми, стартовая — первая видимая раннеру",
             Usage = "app.order page <id> [<id> ...]")]
         private static int Order(NexusCommandContext ctx)
         {
@@ -394,13 +483,14 @@ namespace Exerussus.Nexus.Pages.App
 
         // ============================================================ раннер
 
-        [NexusCommand("app.runner", "AppRunner в сцене: поля, страницы из реестра (первая — стартовая), попапы, фрагменты, скрины", Usage = "app.runner", ReadOnly = true)]
+        [NexusCommand("app.runner", "AppRunner в сцене: поля, страницы из реестра и стартовая, попапы, фрагменты, скрины", Usage = "app.runner", ReadOnly = true)]
         private static int Runner(NexusCommandContext ctx)
         {
             var runner = Run(AppViewTools.FindRunner);
             ctx.Print(AppViewTools.PathOf(runner));
 
-            var fields = new Dictionary<string, string>();
+            ctx.Print($"  {"platform",-20} {(runner.Platform.Length > 0 ? runner.Platform : "—")}");
+            var fields = new Dictionary<string, string> { ["platform"] = runner.Platform };
             foreach (var name in AppViewTools.RunnerReferenceFields)
             {
                 var value = AppViewTools.RunnerFieldValue(runner, name) ?? "—";
@@ -425,7 +515,7 @@ namespace Exerussus.Nexus.Pages.App
                 ctx.Print($"  скрин {kind,-13} {text}");
             }
 
-            ctx.Print("страницы: " + (pages.Count == 0 ? "нет" : string.Join(", ", pages) + " (стартовая — " + pages[0] + ")"));
+            ctx.Print("страницы: " + (pages.Count == 0 ? "нет" : string.Join(", ", pages) + " (стартовая — " + ((settings != null ? AppPlatforms.FirstPage(settings, runner.Platform) : null) ?? "нет") + ")"));
             ctx.Print("попапы: " + (popups.Count == 0 ? "нет" : string.Join(", ", popups)));
             ctx.Print("фрагменты: " + (fragments.Count == 0 ? "нет" : string.Join(", ", fragments)));
             ctx.Data = new { path = AppViewTools.PathOf(runner), fields, screens, pages, popups, fragments };
@@ -438,7 +528,7 @@ namespace Exerussus.Nexus.Pages.App
             if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
             var report = new AppViewTools.Report();
             Run(() => AppViewTools.CreateRunner(ctx.Get("name"), report));
-            if (ctx.Flag("save")) SaveScenes(ctx);
+            if (ctx.Flag("save") && SaveScenes(ctx)) report.SceneDirty = false;
             return Finish(ctx, report, new { path = report.ObjectPath });
         }
 
@@ -450,7 +540,7 @@ namespace Exerussus.Nexus.Pages.App
             if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
             var report = new AppViewTools.Report();
             var instance = Run(() => AppViewTools.SetRunnerField(field, ctx.Get("type"), report));
-            if (ctx.Flag("save")) SaveScenes(ctx);
+            if (ctx.Flag("save") && SaveScenes(ctx)) report.SceneDirty = false;
             return Finish(ctx, report, new { field, type = instance?.GetType().FullName });
         }
 
@@ -631,7 +721,7 @@ namespace Exerussus.Nexus.Pages.App
             }
         }
 
-        private static void SaveScenes(NexusCommandContext ctx)
+        private static bool SaveScenes(NexusCommandContext ctx)
         {
             // изменённая сцена без пути открыла бы модальный «Save As» и заблокировала редактор
             for (var i = 0; i < UnityEngine.SceneManagement.SceneManager.sceneCount; i++)
@@ -640,12 +730,18 @@ namespace Exerussus.Nexus.Pages.App
                 if (scene.isDirty && string.IsNullOrEmpty(scene.path))
                 {
                     ctx.Warn("Есть изменённая сцена без пути — сохраните её с именем (scene.save --as Assets/…/Имя.unity).");
-                    return;
+                    return false;
                 }
             }
 
-            if (UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes()) ctx.Print("✓ сцены сохранены");
-            else ctx.Warn("Сцены не сохранены.");
+            if (UnityEditor.SceneManagement.EditorSceneManager.SaveOpenScenes())
+            {
+                ctx.Print("✓ сцены сохранены");
+                return true;
+            }
+
+            ctx.Warn("Сцены не сохранены.");
+            return false;
         }
 
         private static int Finish(NexusCommandContext ctx, AppViewTools.Report report, object data)

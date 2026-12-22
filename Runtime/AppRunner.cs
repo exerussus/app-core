@@ -61,6 +61,9 @@ namespace Exerussus.AppCore
         [Tooltip("Общие объекты, регистрируемые в контейнере зависимостей: конфиги, настройки, сервисы сцены. Необязателен.")]
         [SerializeField] private Object[] sharedObjects;
 
+        [Tooltip("Платформа интерфейса этой сцены (имя из реестра): раннер видит только её вью и общие. Пусто — без отбора.")]
+        [SerializeField] private string platform = "";
+
         [Tooltip("Держать интерфейс в референсной пропорции панели, когда окно шире неё: по бокам появляются поля, " +
                  "содержимое вжимается в центральную полосу. Пропорция — Reference Resolution ассета Panel Settings.")]
         [SerializeField] private bool frameToReferenceAspect = true;
@@ -70,6 +73,9 @@ namespace Exerussus.AppCore
 
         [Tooltip("Цвет полей по бокам кадра.")]
         [SerializeField] private Color frameBarColor = Color.black;
+
+        /// <summary>Платформа интерфейса этой сцены; пусто — раннер работает без отбора.</summary>
+        public string Platform => platform ?? string.Empty;
 
         private PanelRenderer _panelRenderer;
         private bool _uiCallbackRegistered;
@@ -136,7 +142,7 @@ namespace Exerussus.AppCore
             // Скрины не зависят от реестра вью: собираются первыми, чтобы показать и ошибку самого реестра.
             CreateScreens();
 
-            _views = ViewTable.Build(navigationSettings, out var tableError);
+            _views = ViewTable.Build(navigationSettings, platform, out var tableError);
             if (_views == null)
             {
                 Debug.LogError($"[AppCore] Реестр вью непригоден: {tableError}.", this);
@@ -147,13 +153,23 @@ namespace Exerussus.AppCore
             if (_views.PageCount == 0)
             {
                 Debug.LogError("[AppCore] В реестре нет ни одной страницы. Создайте страницу: nexus app.create page <id> --default.", this);
+                _views = null;   // состояние вью не выделено: API раннера отвечает «нет», а не падает
                 FailOnStart("в реестре нет ни одной страницы");
+                return;
+            }
+
+            var firstPage = _views.FirstPage();
+            if (firstPage < 0)
+            {
+                Debug.LogError($"[AppCore] У платформы \"{platform}\" нет ни одной страницы.", this);
+                _views = null;
+                FailOnStart($"у платформы \"{platform}\" нет ни одной страницы");
                 return;
             }
 
             ViewNames.Attach(_views);
             AllocateViewState();
-            _defaultPage = 0;
+            _defaultPage = firstPage;
 
             _bootCts = new CancellationTokenSource();
 

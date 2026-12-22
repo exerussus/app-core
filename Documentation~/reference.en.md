@@ -92,6 +92,15 @@ The canonical UXML and controller are found by ID. On import and on `nexus app.g
 
 The `Generated/AppControllers.cs` factory compiles into the assembly of the `Assets/App` folder. A controller can live in its own assembly that references the App assembly, for example an asmref under a define (an admin panel only in the editor and admin builds, self-update only on mobile). For such an assembly the generator writes a separate factory, `AppControllers.<Assembly>.cs`, next to the first of its controllers by path. It registers through `AppControllers.Add`, and the runner asks it after the main factory. If the assembly is not in the build, neither is its factory, and the view works without a controller (check with `Runner.TryGetController`). Screen controllers are placed the same way. Generation deletes factories of assemblies that no longer have controllers, and `app.validate` checks every factory file against the registry.
 
+### UI platforms
+
+When desktop and phone have different screens, split them into platforms. A platform is a name and a code assembly that references the App assembly and is gated by its own define (`UNITY_EDITOR || MY_MOBILE`): the editor has both, a build has the one its profile defines. The asmdef must be in `Assets`. Declare it with `app.platform.define`, assign views with `app.platform.set`, set the scene with `app.runner.platform`, and forbid common views with `app.platform.require on`.
+
+- **Code.** Ids of platform views are in the assembly's `NavTargets<Platform>` class, common ones in `NavTargets`. The controller lives in the platform assembly or in one that references it. Commands add and remove the asmref in the view folder; `app.platform.define` with another assembly moves the code of all views of the platform there.
+- **Play.** A runner with a platform does not create foreign controllers and finds foreign views neither by name nor by id. It starts with the first page it can see, its own or a common one. A runner without a platform sees everything, which is for the editor only: `app.validate` reports it and a build with such a runner is refused. When a platform is required, it does not start in the editor either.
+- **Builds.** A platform is in the build if its assembly is (by the active profile; `extraScriptingDefines` are not considered). The layouts of the others are removed from the registry for the duration of the build; view numbers do not shift. A copy of the registry stays in `Library/AppCore` and is restored after the build, after a failed build, on editor exit, or on the next editor start. A registry that differs from the files is not built; run `app.generate`.
+- **Checks** run in `app.validate` and before every build. A file belongs to a platform if it is in the folder of its view or in a folder compiled into its assembly or into one on top of it; everything else is common. Layouts are checked together with nested templates: files, element types, and navigation classes. Files loaded by address or from Resources are not checked. Addressables bundles are built apart from the player and the registry is not stripped for them, so keep the runner scene and `NavigationSettings` out of bundles.
+
 ## UXML layers and fragments
 
 ~~~xml
@@ -122,6 +131,8 @@ The core has three screens: loading, error (dismissible), and critical (terminal
 Name contract (`ScreenNames`), no controller required: loading uses `progress` (`UiRing` or `ProgressBar`) and `status`; error uses `message` and `close`; critical uses `title`, `message`, `details`, `reboot`, and `quit`. Names bind only for their own screen kind: `close` on the critical screen does not hide it. Empty captions get built-in strings, and `details` is shown only in the editor and development builds. On show, focus goes to Close on the error screen (unless a visible critical screen covers it) and to Restart on the critical screen. An error or critical screen requested before the screens mount appears right after they do.
 
 Loading: a 0.15 s show delay (for `SetForceScreen` only), a 0.4 s minimum visible time, boot progress driven by the runner, `Runner.SetLoadingProgress(fraction, status)` for project loads, and a spinning ring for unknown progress. A transition with a screen that starts during the delay shows the screen at once.
+
+`await RaiseCover()` puts the loading screen up at once (no show delay) and waits until it covers the frame; `ReleaseCover()` takes it down (the minimum visible time still applies). Use it to swap what a page shows (a world change inside the game page): cover, load, release. It holds the screen like `SetForceScreen`.
 
 `SetForceScreen(true/false)` keeps the screen up over navigation. A true/false pair over a screen already held by boot or a transition does not remove it; its owner does. A single false without a true removes the boot screen too, which is how a service shows a gate popup from `Initialize` (popups sit below screens).
 
@@ -253,12 +264,16 @@ Loc.SetPackages(this, packages);
 
 ~~~text
 nexus app.views [page|popup|fragment|screen]          registry with all columns, controllers, screens
-nexus app.create page <id> [--controller] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock]
-nexus app.create popup <id> [--controller]
+nexus app.create page <id> [--controller] [--default] [--back none|previous|page:<id>] [--cursor keep|lock|unlock] [--platform <name>|none]
+nexus app.create popup <id> [--controller] [--platform <name>|none]
 nexus app.create fragment <id> --in <kind>:<id> [--host <host>] [--unmount-on-hide] [--controller]
 nexus app.page.set <id> [--back ...] [--cursor ...] [--default]
 nexus app.fragment.set <id> [--in <kind>:<id>] [--host <host>] [--unmount-on-hide true|false]
-nexus app.order page <id> [<id> ...]                  page order (the first one is the start page)
+nexus app.order page <id> [<id> ...]                  page order (the start page is the first one the runner can see)
+nexus app.platforms                                             UI platforms and what goes into the build
+nexus app.platform.define <name> --assembly <asmdef>            declare a platform and its assembly
+nexus app.platform.set <kind> <id> --platform <name>|none       platform of a view
+nexus app.platform.require on|off   |   app.platform.remove <name>   |   app.runner.platform <name>|none [--save]
 nexus app.screen.set loading|error|critical [--uxml <path>|""] [--controller <type>|none] [--fade s] [--delay s] [--min s] [--off|--on] | --clear
 nexus app.screen.scaffold loading|error|critical|all [--controller] [--force]
 nexus app.restart [user|critical|update|server|custom] [--message text]     (Play Mode)

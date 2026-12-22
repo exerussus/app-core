@@ -4,6 +4,24 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.3.0]
+
+### Added
+
+- UI platforms: desktop and phone with their own views. A platform is a name and a code assembly in `NavigationSettings`; every view has a Platform column, empty means common. A project without platforms works as before, and its generated files are unchanged.
+- Ids of platform views live in `NavTargets<Platform>` inside the platform assembly (`NavTargets.<Platform>.cs` next to its asmdef), so code of another platform cannot name them.
+- The runner's `platform` field: views of other platforms are not created and cannot be found by name or id; the start page is the first visible page, its own or a common one. `AppRunner.Platform`.
+- Builds: views of platforms whose assemblies are not in the build lose their layout for the duration of the build, and their styles and images go with it; the registry is then restored byte for byte (`PlatformBuild`). A violation of the split, a runner without a platform, or a registry that differs from the files stops the build.
+- "Platform required": no common views, exactly one platform per build.
+- `app.validate` reports a platform assembly without Define Constraints, platform assemblies that reference each other, a controller outside its assembly, layout links (nested templates included), Back targets and fragment owners that cross platforms, and foreign styles, images, and element types.
+- Commands `app.platforms`, `app.platform.define|remove|require|set`, `app.runner.platform`, and `app.create --platform`. The asmref in the view folder is added and removed automatically. App page 5.1.0.
+
+## [7.2.0]
+
+### Added
+
+- `AppRunner.RaiseCover()` puts the loading screen up at once (no show delay) and returns when it covers the frame; `ReleaseCover()` takes it down. For swapping what a page shows (a world change inside the game page): cover, load, release.
+
 ## [7.1.0]
 
 ### Added

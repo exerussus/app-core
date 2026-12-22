@@ -365,7 +365,8 @@ namespace Exerussus.AppCore.Editor
         /// <summary>Все файлы фабрик для реестра: главная всегда первая.</summary>
         public static List<FactoryFile> BuildControllerFactories(Exerussus.AppCore.Navigation.NavigationSettings s)
         {
-            var mainAssembly = AssemblyOfPath(AppCorePaths.ControllersFactoryPath);
+            var map = s != null && s.Platforms.Count > 0 ? AsmdefMap.Read() : null;
+            var mainAssembly = AssemblyOfPath(AppCorePaths.ControllersFactoryPath, map);
             var views = new List<ViewEntry>();
             var screens = new List<ScreenEntry>();
 
@@ -384,7 +385,7 @@ namespace Exerussus.AppCore.Editor
                         Id = id,
                         Type = (string.IsNullOrEmpty(ns) ? "" : ns + ".") + AppNaming.ControllerName(id, kind),
                         Path = path,
-                        Assembly = AssemblyOfPath(path),
+                        Assembly = AssemblyOfPath(path, map),
                     });
                 }
             }
@@ -572,10 +573,16 @@ namespace Exerussus.AppCore.Editor
             catch (IOException) { return false; }
         }
 
-        /// <summary>Сборка, в которую компилируется путь (с учётом asmref); <c>null</c> — не определить.</summary>
-        private static string AssemblyOfPath(string path)
+        /// <summary>
+        /// Сборка, в которую компилируется путь (с учётом asmref); <c>null</c> — не определить. С картой asmdef — по
+        /// файлам: сразу после смены платформы вью Unity ещё отвечает прежней сборкой.
+        /// </summary>
+        private static string AssemblyOfPath(string path, AsmdefMap map = null)
         {
             if (string.IsNullOrEmpty(path)) return null;
+            var byFiles = map?.AssemblyOf(path);
+            if (!string.IsNullOrEmpty(byFiles)) return byFiles;
+            if (map != null && AsmdefMap.AsmrefIn(Dir(path)) == null) return "Assembly-CSharp";
             string name;
             try { name = UnityEditor.Compilation.CompilationPipeline.GetAssemblyNameFromScriptPath(path); }
             catch (Exception) { return null; }

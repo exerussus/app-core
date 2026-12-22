@@ -171,6 +171,27 @@ namespace Exerussus.AppCore
         }
 
         /// <summary>
+        /// Закрыть кадр экраном загрузки сразу (без порога показа) и дождаться, пока он поднимется: для смены картинки
+        /// внутри страницы (переход между мирами, сцена в сцене) — сначала закрыть, потом грузить, потом снять
+        /// <see cref="ReleaseCover"/>. Держит экран, как <see cref="SetForceScreen"/>: снятие учитывает минимум показа из
+        /// реестра, навигация посреди закрытия экран не снимает.
+        /// </summary>
+        public async UniTask RaiseCover()
+        {
+            if (_isRestarting || _loading == null) return;
+            if (!_isForceScreen)
+            {
+                _isForceScreen = true;
+                _forceRaised = !_loading.IsVisible;
+            }
+
+            if (_forceRaised) await _loading.ShowLoading(false);
+        }
+
+        /// <summary>Снять экран, поднятый <see cref="RaiseCover"/> (то же, что выключить удержание).</summary>
+        public void ReleaseCover() => SetForceScreen(false);
+
+        /// <summary>
         /// Держать экран загрузки поднятым независимо от навигации (длинная загрузка проекта). Выключение прячет экран,
         /// если не идёт переход. Пара «включить — выключить» поверх экрана, который уже держал бут или переход, его не
         /// снимает: снимет владелец. Одно выключение без включения снимает и экран бута — так из

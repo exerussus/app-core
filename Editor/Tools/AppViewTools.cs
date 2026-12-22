@@ -57,6 +57,9 @@ namespace Exerussus.AppCore.Editor
 
             /// <summary>Курсор страницы: <c>keep</c>, <c>lock</c>, <c>unlock</c>. Пусто — не менять.</summary>
             public string Cursor;
+
+            /// <summary>Платформа интерфейса. Пусто — общее (у фрагмента — платформа владельца).</summary>
+            public string Platform;
         }
 
         public sealed class DeleteOptions
@@ -71,6 +74,9 @@ namespace Exerussus.AppCore.Editor
         {
             public ViewKind Kind;
             public string Id;
+
+            /// <summary>Платформа интерфейса; пусто — общее.</summary>
+            public string Platform = string.Empty;
             public bool Registered;
             public int Position = -1;
             public string Uxml;
@@ -180,6 +186,27 @@ namespace Exerussus.AppCore.Editor
             return instance;
         }
 
+        /// <summary>Платформа интерфейса сцены в поле раннера; <c>none</c> — без отбора.</summary>
+        public static void SetRunnerPlatform(string platform, Report report)
+        {
+            var runner = FindRunner();
+            var s = AppRegistry.Require();
+            platform = AppPlatforms.Normalize(s, platform);
+
+            var so = new SerializedObject(runner);
+            var prop = so.FindProperty("platform") ?? throw new AppToolException("Поле раннера «platform» не сериализуется.");
+            if (prop.stringValue == platform)
+            {
+                report.Add("AppRunner.platform уже " + (platform.Length == 0 ? "пусто" : platform));
+                return;
+            }
+
+            prop.stringValue = platform;
+            so.ApplyModifiedProperties();
+            MarkSceneDirty(runner, report);
+            report.Add("✓ AppRunner.platform = " + (platform.Length == 0 ? "(пусто)" : platform));
+        }
+
         private static FieldInfo RunnerField(string field)
         {
             foreach (var name in RunnerReferenceFields)
@@ -239,16 +266,45 @@ namespace Exerussus.AppCore.Editor
                 owner = ResolveOwner(options.Owner);
             }
 
+            // Платформа. У уже зарегистрированного вью без явной — остаётся прежней.
+            var settings = AppCoreAssets.EnsureNavigationSettings();
+            var platform = options.Platform;
+            if (string.IsNullOrWhiteSpace(platform))
+            {
+                if (registered) platform = settings.PlatformOf(kind, settings.IndexOf(kind, id));
+                else if (kind == ViewKind.Fragment) platform = settings.PlatformOf(owner.kind, settings.IndexOf(owner.kind, owner.id));
+            }
+
+            platform = AppPlatforms.Normalize(settings, platform);
+            if (kind == ViewKind.Fragment) AppPlatforms.CheckOwner(settings, owner.kind, owner.id, id, platform);
+
+            // Код — до реестра: папка с чужим asmref или своим asmdef — отказ, пока ничего не изменено.
+            if (settings.Platforms.Count > 0) AppPlatforms.PlaceCode(settings.Platforms, kind, id, platform, report);
+            var moved = report.NeedsCompile;
+
             // 1. реестр
             if (!registered)
             {
                 AppNavigation.Register(kind, id);
                 report.NeedsCompile = true;
-                report.Add($"✓ id «{id}» зарегистрирован → NavTargets.{AppNavigation.NavTargetName(kind, id)}");
+                report.Add($"✓ id «{id}» зарегистрирован → {AppNavigation.TargetsClass(platform)}.{AppNavigation.NavTargetName(kind, id)}");
             }
             else
             {
                 report.Add($"id «{id}» уже зарегистрирован");
+            }
+
+            if (settings.PlatformOf(kind, settings.IndexOf(kind, id)) != platform)
+            {
+                AppRegistry.SetPlatform(kind, id, platform);
+                AppNavigation.Regenerate(settings);
+                report.NeedsCompile = true;
+                report.Add("✓ платформа: " + (platform.Length == 0 ? "общее" : platform));
+            }
+            else if (moved && registered)
+            {
+                // Код переехал между сборками — фабрики тоже.
+                AppNavigation.Regenerate(settings);
             }
 
             // 2. вёрстка
@@ -272,7 +328,11 @@ namespace Exerussus.AppCore.Editor
             }
 
             if (kind == ViewKind.Page && (!string.IsNullOrEmpty(options.Back) || !string.IsNullOrEmpty(options.Cursor) || options.MakeDefault))
-                report.Lines.AddRange(SetPageOptions(id, options.Back, options.Cursor, options.MakeDefault).Lines);
+            {
+                var set = SetPageOptions(id, options.Back, options.Cursor, options.MakeDefault);
+                report.Lines.AddRange(set.Lines);
+                report.Warnings.AddRange(set.Warnings);
+            }
 
             // 4. контроллер
             if (options.Controller) AddController(kind, id, report);
@@ -284,6 +344,11 @@ namespace Exerussus.AppCore.Editor
         {
             var path = AppCorePaths.ControllerPath(kind, id);
             var existed = File.Exists(path);
+
+            // Код вью платформы обязан лечь в её сборку — до файла контроллера: фабрика строится по сборке его папки.
+            var s = AppCoreAssets.FindNavigationSettings();
+            var platform = s != null && s.IndexOf(kind, id) >= 0 ? s.PlatformOf(kind, s.IndexOf(kind, id)) : string.Empty;
+            if (s != null && s.Platforms.Count > 0) AppPlatforms.PlaceCode(s.Platforms, kind, id, platform, report);
             if (ViewCodeGenerator.GenerateController(kind, id, out var message)) report.NeedsCompile = true;
             report.Add((existed ? "контроллер есть: " : "✓ контроллер: ") + message);
         }
@@ -354,12 +419,18 @@ namespace Exerussus.AppCore.Editor
                 Path.GetFileName(AppCorePaths.ControllerElementsPath(kind, id)),
             };
 
+            // Asmref, которым вью приписан к сборке платформы, — тоже его файл.
+            var settings = AppCoreAssets.FindNavigationSettings();
+            if (settings != null)
+                foreach (var platform in settings.Platforms) known.Add(platform.Assembly + ".asmref");
+
             var extra = new List<string>();
             foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
             {
                 var name = Path.GetFileName(file);
                 if (name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!known.Contains(name)) extra.Add(file.Replace('\\', '/').Substring(dir.Length + 1));
+                if (known.Contains(name) || ViewCodeGenerator.IsFactoryFile(file)) continue;   // фабрику генератор положит к другому вью
+                extra.Add(file.Replace('\\', '/').Substring(dir.Length + 1));
             }
 
             return extra;
@@ -368,7 +439,7 @@ namespace Exerussus.AppCore.Editor
         public static List<string> FindCodeReferences(ViewKind kind, string id, string excludeDir = null)
         {
             var hits = new List<string>();
-            var target = new Regex(@"\bNavTargets\s*\.\s*" + Regex.Escape(AppNavigation.NavTargetName(kind, id)) + @"\b");
+            var target = new Regex(@"\bNavTargets\w*\s*\.\s*" + Regex.Escape(AppNavigation.NavTargetName(kind, id)) + @"\b");
             var controller = new Regex(@"\b" + Regex.Escape(AppNaming.ControllerName(id, kind)) + @"\b");
             var exclude = excludeDir?.Replace('\\', '/').TrimEnd('/') + "/";
 
@@ -377,7 +448,7 @@ namespace Exerussus.AppCore.Editor
                 var path = file.Replace('\\', '/');
                 if (exclude != null && path.StartsWith(exclude, StringComparison.OrdinalIgnoreCase)) continue;
                 if (string.Equals(path, AppCorePaths.NavTargetsPath, StringComparison.OrdinalIgnoreCase)) continue;
-                if (ViewCodeGenerator.IsFactoryFile(path)) continue;
+                if (ViewCodeGenerator.IsFactoryFile(path) || AppNavigation.IsPlatformTargetFile(path)) continue;
 
                 string[] lines;
                 try { lines = File.ReadAllLines(path); }
@@ -446,6 +517,12 @@ namespace Exerussus.AppCore.Editor
                 });
 
                 if (backAction.HasValue) report.Add("✓ «Назад»: " + back.Trim());
+                if (backAction == PageBackAction.ToPage)
+                {
+                    var own = s.PlatformOf(ViewKind.Page, s.IndexOf(ViewKind.Page, id));
+                    var target = s.PlatformOf(ViewKind.Page, s.IndexOf(ViewKind.Page, backTarget));
+                    if (!AppPlatforms.Visible(false, own, target)) report.Warn($"«Назад» ведёт через границу платформ: «{id}» — {AppPlatforms.Name(own)}, «{backTarget}» — {AppPlatforms.Name(target)}. Билд не соберётся.");
+                }
                 if (cursorMode.HasValue) report.Add("✓ курсор: " + cursorMode.Value);
             }
 
@@ -483,7 +560,13 @@ namespace Exerussus.AppCore.Editor
                 return row;
             });
 
-            if (resolved.id != null) report.Add($"✓ владелец: {KindName(resolved.kind)} «{resolved.id}»");
+            if (resolved.id != null)
+            {
+                report.Add($"✓ владелец: {KindName(resolved.kind)} «{resolved.id}»");
+                var own = s.PlatformOf(ViewKind.Fragment, s.IndexOf(ViewKind.Fragment, id));
+                var expected = s.PlatformOf(resolved.kind, s.IndexOf(resolved.kind, resolved.id));
+                if (own != expected) report.Warn($"фрагмент «{id}» — {AppPlatforms.Name(own)}, а владелец — {AppPlatforms.Name(expected)}: app.platform.set fragment {id} --platform {(expected.Length == 0 ? "none" : expected)}");
+            }
             if (host != null) report.Add(host.Trim().Length == 0 ? "✓ хост: единственный хост владельца" : $"✓ хост: «{host.Trim()}»");
             if (unmountOnHide.HasValue) report.Add("✓ unmountOnHide: " + (unmountOnHide.Value ? "да" : "нет"));
             return report;
@@ -641,6 +724,7 @@ namespace Exerussus.AppCore.Editor
         {
             Kind = kind,
             Id = id,
+            Platform = AppCoreAssets.FindNavigationSettings()?.PlatformOf(kind, position) ?? string.Empty,
             Registered = true,
             Position = position,
             Uxml = AppCorePaths.ViewUxmlPath(kind, id),
@@ -695,6 +779,7 @@ namespace Exerussus.AppCore.Editor
             var a = File.Exists(AppCorePaths.NavTargetsPath) ? File.ReadAllText(AppCorePaths.NavTargetsPath) : string.Empty;
             var sb = new System.Text.StringBuilder(a);
             if (File.Exists(AppCorePaths.ControllersFactoryPath)) sb.Append('\n').Append(File.ReadAllText(AppCorePaths.ControllersFactoryPath));
+            foreach (var path in AppNavigation.FindPlatformTargetFiles()) sb.Append('\n').Append(path).Append('\n').Append(File.ReadAllText(path));
             foreach (var path in ViewCodeGenerator.FindFactoryFiles()) sb.Append('\n').Append(path).Append('\n').Append(File.ReadAllText(path));
             return sb.ToString();
         }

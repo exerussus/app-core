@@ -102,6 +102,24 @@ namespace Exerussus.AppCore.Editor
             Save(s);
         }
 
+        /// <summary>Платформа вью в реестре. Без проверок и генерации — их делает <see cref="AppPlatforms.SetView"/>.</summary>
+        internal static void SetPlatform(ViewKind kind, string id, string platform)
+        {
+            var s = Require();
+            var at = s.IndexOf(kind, id);
+            if (at < 0) throw new AppToolException($"{kind} «{id}» не зарегистрирован.");
+
+            Undo.RecordObject(s, "Edit App View Platform");
+            switch (kind)
+            {
+                case ViewKind.Page: { var rows = Pages(s); var row = rows[at]; row.Platform = platform; rows[at] = row; s.EditorSetPages(rows); break; }
+                case ViewKind.Popup: { var rows = Popups(s); var row = rows[at]; row.Platform = platform; rows[at] = row; s.EditorSetPopups(rows); break; }
+                default: { var rows = Fragments(s); var row = rows[at]; row.Platform = platform; rows[at] = row; s.EditorSetFragments(rows); break; }
+            }
+
+            Save(s);
+        }
+
         // ============================================================ синхронизация с файлами
 
         /// <summary>
@@ -111,7 +129,7 @@ namespace Exerussus.AppCore.Editor
         public static int SyncAll(NavigationSettings s = null)
         {
             s ??= AppCoreAssets.FindNavigationSettings();
-            if (s == null) return 0;
+            if (s == null || Build.PlatformBuild.IsStripped) return 0;   // урезан под билд — вернём после него
 
             var classes = ActionClassSet(s);
             var changed = 0;
@@ -157,7 +175,7 @@ namespace Exerussus.AppCore.Editor
         public static bool SyncOne(ViewKind kind, string id)
         {
             var s = AppCoreAssets.FindNavigationSettings();
-            if (s == null || s.IndexOf(kind, id) < 0) return false;
+            if (s == null || s.IndexOf(kind, id) < 0 || Build.PlatformBuild.IsStripped) return false;
 
             var classes = ActionClassSet(s);
             var at = s.IndexOf(kind, id);
@@ -190,6 +208,22 @@ namespace Exerussus.AppCore.Editor
 
             if (changed) Save(s);
             return changed;
+        }
+
+        /// <summary>Строка вью разошлась с файлами: вёрстка не по канону или снята, классы действий устарели.</summary>
+        internal static bool IsOutOfSync(NavigationSettings s, ViewKind kind, int index, HashSet<string> classes)
+        {
+            VisualTreeAsset tree;
+            string actions;
+            int? elements;
+            switch (kind)
+            {
+                case ViewKind.Page: { var row = s.GetPage(index); tree = row.Tree; actions = row.Actions; elements = row.ActionElements; break; }
+                case ViewKind.Popup: { var row = s.GetPopup(index); tree = row.Tree; actions = row.Actions; elements = row.ActionElements; break; }
+                default: { var row = s.GetFragment(index); tree = row.Tree; actions = row.Actions; elements = row.ActionElements; break; }
+            }
+
+            return tree == null || SyncView(kind, s.GetIds(kind)[index], classes, ref tree, ref actions, ref elements);
         }
 
         private static bool SyncView(ViewKind kind, string id, HashSet<string> actionClasses, ref VisualTreeAsset tree, ref string actions,
