@@ -197,6 +197,8 @@ The Nexus App page ships inside this package (`Editor/NexusPlugins/app`, root ma
 
 The built-in pre-step **Android: build number and signing** (`android-signing`) goes first in an Android profile's pipeline. It raises versionCode by 1 in every carrier and applies the keystore, alias, and both passwords from the personal `UserSettings/…/android-signing.json`, which stays out of git. Its settings can pick a keystore, create one in a popup (PKCS12, RSA 2048, through the `keytool` of Unity's JDK), and check it (`keytool -list` and `-certreq`). Other platforms skip the step.
 
+The built-in post-step **Publish to proto-host** (`proto-host-site`) goes after `version.json` and runs `ph -s <server> site publish <site> <folder>` for a WebGL build. It needs `ph` on PATH and proto-host 1.0.0-alpha.6 or later, which serves Unity's compressed files with the right headers. Turn Decompression Fallback off; with Name Files As Hashes the browser keeps build files for a year. Assign a domain once with `ph site domain <site> <domain>`; the step warns when there is none. `ph site rollback <site>` brings the previous release back.
+
 `TextSettings` defines character sets, source scanning, and font fallbacks. Apply the settings on the Nexus **Text** tab to update panel text settings and bake atlases. The build check also bakes fonts and stops if no configured font contains a required character.
 
 ## Localization

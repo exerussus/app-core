@@ -4,6 +4,12 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.4.0]
+
+### Added
+
+- Build post-step **Publish to proto-host** (`proto-host-site`): a WebGL build goes out as a proto-host site through `ph site publish`. Only changed files are sent, and the release switches at once. Settings: server (a `ph` profile), site, timeout, open the site in the browser. There are no keys in it; only `ph` knows the sign-in. An interrupted publish leaves the site as it was.
+
 ## [7.3.0]
 
 ### Added
