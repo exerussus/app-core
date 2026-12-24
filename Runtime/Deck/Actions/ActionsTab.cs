@@ -94,6 +94,14 @@ namespace Exerussus.AppCore.Deck
             root.AddToClassList("appdeck-actions");
             LoadPins();
 
+            // Вкладку строят и второй раз (окно консоли пересоздано): вид начинается с чистого.
+            _seenActions = _seenCommands = _seenTags = -1;
+            _filterDirty = true;
+            _query = string.Empty;
+            _tagFilter = 0;
+            _pinnedOnly = false;
+            _tagChips.Clear();
+
             var toolbar = new VisualElement();
             toolbar.AddToClassList("appdeck-toolbar");
             root.Add(toolbar);
@@ -340,6 +348,7 @@ namespace Exerussus.AppCore.Deck
             for (var c = 0; c < MaxColumns; c++)
             {
                 var cell = new ActionCell();
+                cell.RegisterCallback<PointerDownEvent>(OnCellPointerDown);
                 cell.RegisterCallback<PointerUpEvent>(OnCellPointerUp);
                 row.Add(cell);
             }
@@ -379,9 +388,32 @@ namespace Exerussus.AppCore.Deck
             }
         }
 
+        // Нажатие и отпускание — на одной ячейке и почти на месте: иначе команду запускал бы жест прокрутки
+        // или палец, отпущенный над чужой кнопкой.
+        private const float TapSlop = 12f;
+        private ActionCell _pressedCell;
+        private string _pressedId;   // не индекс: реестр мог смениться между нажатием и отпусканием
+        private int _pressedPointer = -1;
+        private Vector2 _pressedAt;
+
+        private void OnCellPointerDown(PointerDownEvent evt)
+        {
+            if (!(evt.currentTarget is ActionCell cell)) return;
+            _pressedCell = cell;
+            _pressedId = cell.Entry >= 0 && cell.Entry < _entryCount ? _entries[cell.Entry].Id : null;
+            _pressedPointer = evt.pointerId;
+            _pressedAt = evt.position;
+        }
+
         private void OnCellPointerUp(PointerUpEvent evt)
         {
             if (!(evt.currentTarget is ActionCell cell) || cell.Entry < 0 || cell.Entry >= _entryCount) return;
+
+            bool tap = _pressedCell == cell && _pressedId != null && _pressedId == _entries[cell.Entry].Id && _pressedPointer == evt.pointerId &&
+                       AppDeck.Actions.Version == _seenActions && AppDeck.Commands.Version == _seenCommands &&   // номера слотов ещё верны
+                       ((Vector2)evt.position - _pressedAt).sqrMagnitude <= TapSlop * TapSlop;
+            _pressedCell = null;
+            if (!tap || _grid.TouchScrolled) return;
 
             ref Entry e = ref _entries[cell.Entry];
 

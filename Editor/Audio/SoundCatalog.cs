@@ -36,6 +36,8 @@ namespace Exerussus.AppCore.Audio.Editor
                 return null;
             }
 
+            if (AppCore.Editor.AppCoreAssets.IsUnreadable(SoundSettings.AssetPath)) return null;
+
             settings = ScriptableObject.CreateInstance<SoundSettings>();
             AssetDatabase.CreateAsset(settings, SoundSettings.AssetPath);
             SoundSettings.ResetLookup();
@@ -194,6 +196,14 @@ namespace Exerussus.AppCore.Audio.Editor
                 SoundClip[] merged = MergeClips(entry.clips, pair.Value);
                 if (!SameClips(entry.clips, merged))
                 {
+                    // Часть файлов ключа сейчас не импортирована: обрезанная запись потеряла бы их громкость и порядок.
+                    string missing = entry.clips != null && entry.clips.Length > 0 ? SoundEdit.UnreadClip(SoundKeys.FolderOf(key)) : null;
+                    if (missing != null)
+                    {
+                        report?.Add($"{key}: {missing} не импортирован — запись не тронута");
+                        continue;
+                    }
+
                     report?.Add($"{key}: клипов {merged.Length}");
                     entry.clips = merged;
                     list[i] = entry;
@@ -207,6 +217,15 @@ namespace Exerussus.AppCore.Audio.Editor
                 if (entry.clips == null || found.ContainsKey(entry.key ?? string.Empty)) continue;
                 int alive = CountClips(entry);
                 if (alive == entry.clips.Length) continue;
+
+                // Файл на месте, но сейчас не импортирован (указатель git lfs, упавший импорт): ссылка ещё оживёт.
+                string unread = string.IsNullOrEmpty(entry.key) ? null : SoundEdit.UnreadClip(SoundKeys.FolderOf(entry.key));
+                if (unread != null)
+                {
+                    report?.Add($"{entry.key}: {unread} не импортирован — запись не тронута");
+                    continue;
+                }
+
                 var kept = new List<SoundClip>(alive);
                 foreach (SoundClip c in entry.clips)
                     if (c.clip != null) kept.Add(c);

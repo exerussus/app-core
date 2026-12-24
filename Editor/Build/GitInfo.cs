@@ -47,7 +47,7 @@ namespace Exerussus.AppCore.Editor.Build
                 s.FullHash = full;
                 s.Source   = "git";
                 if (TryRun(repoRoot, "rev-parse --abbrev-ref HEAD", out var branch)) s.Branch = branch;
-                if (checkDirty && TryRun(repoRoot, "status --porcelain --untracked-files=no", out var status))
+                if (checkDirty && TryRun(repoRoot, "--no-optional-locks status --porcelain --untracked-files=no", out var status))
                 {
                     s.DirtyKnown = true;
                     s.IsDirty    = status.Length > 0;
@@ -116,6 +116,8 @@ namespace Exerussus.AppCore.Editor.Build
                         return false;
                     }
                     if (p.ExitCode != 0) return false;
+                    // потомок git (fsmonitor) мог унаследовать поток вывода и держать его открытым
+                    if (!stdout.Wait(GitTimeoutMs)) return false;
                     output = (stdout.Result ?? "").Trim();
                     return true;
                 }

@@ -66,6 +66,8 @@ namespace Exerussus.AppCore.UI.Editor
         {
             var settings = AssetDatabase.LoadAssetAtPath<UiSettings>(AppCorePaths.UiSettingsPath);
             if (settings != null) return settings;
+            if (AppCoreAssets.IsUnreadable(AppCorePaths.UiSettingsPath))
+                throw new AppToolException($"{AppCorePaths.UiSettingsPath} не читается — почините файл или верните его из git.");
 
             Directory.CreateDirectory(Path.GetDirectoryName(AppCorePaths.UiSettingsPath)!);
             settings = ScriptableObject.CreateInstance<UiSettings>();

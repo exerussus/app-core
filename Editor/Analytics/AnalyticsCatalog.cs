@@ -25,6 +25,8 @@ namespace Exerussus.AppCore.Analytics.Editor
                 return null;
             }
 
+            if (AppCore.Editor.AppCoreAssets.IsUnreadable(AnalyticsSettings.AssetPath)) return null;
+
             settings = ScriptableObject.CreateInstance<AnalyticsSettings>();
             AssetDatabase.CreateAsset(settings, AnalyticsSettings.AssetPath);
             AnalyticsSettings.ResetLookup();

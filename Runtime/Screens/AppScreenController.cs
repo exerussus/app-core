@@ -27,7 +27,31 @@ namespace Exerussus.AppCore.Screens
         public VisualElement SafeRoot { get; private set; }
 
         /// <summary>Тексты скрина: ключи «^» вёрстки переведены и сменятся вместе с языком.</summary>
-        protected LocBinder Text => _text ?? LocBinder.Passthrough;
+        protected LocBinder Text
+        {
+            get
+            {
+                if (_text != null) return _text;
+
+                // Скрин разобран, а его async-код ещё пишет: новый биндер освобождать было бы некому.
+                if (_released) return LocBinder.Passthrough;
+
+                // Локализация выключена: общая пустышка не помнит прошлых аргументов и собирала бы строку на каждый вызов из
+                // OnProgress.
+                return Root != null ? _text = _ownText = new LocBinder(Runner) : LocBinder.Passthrough;
+            }
+        }
+
+        private LocBinder _ownText;
+        private bool _released;
+
+        internal void ReleaseText()
+        {
+            _released = true;
+            _ownText?.Dispose();
+            _ownText = null;
+            _text = null;
+        }
 
         /// <summary>Вёрстка скрина смонтирована (до старта бут-машины).</summary>
         public virtual void OnMount(VisualElement root) { }
@@ -44,6 +68,7 @@ namespace Exerussus.AppCore.Screens
             FullRoot = view.Full;
             SafeRoot = view.Safe;
             _text = text;
+            _released = false;
         }
 
         internal void SetText(LocBinder text) => _text = text;

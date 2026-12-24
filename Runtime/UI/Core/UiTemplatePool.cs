@@ -52,8 +52,23 @@ namespace Exerussus.AppCore.UI
         public void Return(VisualElement element)
         {
             if (element == null) return;
+            if (IsReturnedTwice(element)) return;
             element.RemoveFromHierarchy();
             Push(element);
+        }
+
+        // Второй возврат того же элемента отдал бы один экземпляр двум владельцам. Проверка — только в редакторе и dev-сборке.
+        private bool IsReturnedTwice(VisualElement element)
+        {
+#if UNITY_EDITOR || APPCORE_DEV
+            for (var i = 0; i < _count; i++)
+            {
+                if (!ReferenceEquals(_free[i], element)) continue;
+                Debug.LogError("[AppCore.UI] Элемент возвращён в пул дважды — второй возврат пропущен.");
+                return true;
+            }
+#endif
+            return false;
         }
 
         private void Push(VisualElement element)

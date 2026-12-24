@@ -51,7 +51,7 @@ namespace Exerussus.AppCore.Analytics
             }
 
             var dir = _dir;
-            Enqueue(() => Write(dir, path, content));
+            Enqueue(() => WriteWithRetry(dir, path, content));
         }
 
         public void Delete(string packetId)
@@ -63,7 +63,7 @@ namespace Exerussus.AppCore.Analytics
                 return;
             }
 
-            Enqueue(() => Remove(path));
+            Enqueue(() => RemoveQuietly(path));
         }
 
         /// <summary>
@@ -89,7 +89,6 @@ namespace Exerussus.AppCore.Analytics
                 // одна цепочка: операции идут строго по порядку вызовов (удаление не обгонит запись)
                 _tail = _tail.ContinueWith(_ =>
                 {
-                    if (Volatile.Read(ref _error) != null) return;
                     try
                     {
                         operation();
@@ -130,6 +129,94 @@ namespace Exerussus.AppCore.Analytics
                 // файловая система без атомарной замены — запасной путь с коротким окном
                 File.Delete(path);
                 File.Move(temp, path);
+            }
+        }
+
+        // Файл мог на миг занять антивирус или индексатор: одна такая ошибка не повод остаться без диска на весь запуск.
+        private static void WriteWithRetry(string dir, string path, string content)
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    Write(dir, path, content);
+                    return;
+                }
+                catch (Exception e) when (attempt < 2 && (e is IOException || e is UnauthorizedAccessException))
+                {
+                    Thread.Sleep(50 << attempt);
+                }
+            }
+        }
+
+        // Неудалённый файл — в худшем случае повторная доставка в следующем запуске (пакет узнаётся по id), а не потеря.
+        private static void RemoveQuietly(string path)
+        {
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    Remove(path);
+                    return;
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    Thread.Sleep(50 << attempt);
+                }
+            }
+        }
+
+        /// <summary>Удалить пакет, даже если запись уже отказала: отказ записи удалению не помеха.</summary>
+        internal void DeleteQuiet(string packetId)
+        {
+            var path = PathOf(packetId);
+            if (!_background)
+            {
+                RemoveQuietly(path);
+                return;
+            }
+
+            lock (_lock)
+                _tail = _tail.ContinueWith(_ =>
+                {
+                    try { RemoveQuietly(path); }
+                    catch { /* каталог недоступен */ }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+
+        internal void WaitDeletes(int timeoutMs)
+        {
+            if (!_background) return;
+            Task tail;
+            lock (_lock) tail = _tail;
+            tail.Wait(timeoutMs);
+        }
+
+        /// <summary>Стереть всю очередь с диска (отказ от сбора) — в той же фоновой цепочке, после начатых записей.</summary>
+        internal void Clear()
+        {
+            if (!_background)
+            {
+                ClearCore();
+                return;
+            }
+
+            lock (_lock)
+                _tail = _tail.ContinueWith(_ =>
+                {
+                    try { ClearCore(); }
+                    catch { /* каталог недоступен — стереть нечего */ }
+                }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+
+        private void ClearCore()
+        {
+            if (!System.IO.Directory.Exists(_dir)) return;
+            foreach (var file in new DirectoryInfo(_dir).GetFiles())
+                {
+                if (file.Extension != ".jsonl" && file.Extension != ".tmp") continue;
+                try { file.Delete(); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { /* занят — сотрёт следующий запуск */ }
             }
         }
 
@@ -181,7 +268,9 @@ namespace Exerussus.AppCore.Analytics
                 for (int i = files.Count - 1; i >= 0; i--)
                 {
                     var length = files[i].Length;
-                    if (files.Count - i > maxPackets || bytes + length > maxBytes) break;
+
+                    // Самый новый остаётся и сверх лимита — как и в работающей очереди.
+                    if (files.Count - i > maxPackets || (bytes + length > maxBytes && keepFrom < files.Count)) break;
                     bytes += length;
                     keepFrom = i;
                 }
@@ -200,7 +289,17 @@ namespace Exerussus.AppCore.Analytics
                 }
 
                 for (int i = keepFrom; i < files.Count; i++)
-                    result.Add(new KeyValuePair<string, string>(Path.GetFileNameWithoutExtension(files[i].Name), File.ReadAllText(files[i].FullName)));
+                {
+                    // один нечитаемый файл не должен оставить без доставки все, что новее
+                    try
+                    {
+                        result.Add(new KeyValuePair<string, string>(Path.GetFileNameWithoutExtension(files[i].Name), File.ReadAllText(files[i].FullName)));
+                    }
+                    catch (Exception e)
+                    {
+                        Debug.LogWarning($"[AppAnalytics] Пакет {files[i].Name} не прочитан: {e.Message}");
+                    }
+                }
             }
             catch (Exception e)
             {

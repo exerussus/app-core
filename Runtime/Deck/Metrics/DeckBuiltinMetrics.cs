@@ -53,6 +53,9 @@ namespace Exerussus.AppCore.Deck
             AppDeck.AddGauge("deck.commands", () => AppDeck.CommandCount, "App", null, "F0", owner: _owner);
         }
 
+        /// <summary>Перезапуск приложения: раннер прошлой сессии держал бы через себя всё снесённое.</summary>
+        public void OnAppRestarted() => _runner = null;
+
         /// <summary>Кадр. Несколько сложений — работает всегда, метрики читают готовое.</summary>
         public void Tick(float deltaTime)
         {

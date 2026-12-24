@@ -84,6 +84,23 @@ namespace Exerussus.AppCore.Deck
 
         public TagTable Groups { get; } = new TagTable();
 
+        // Неверный формат бросал бы на каждом новом значении — из кадра консоли и HUD.
+        private static string CheckedFormat(string name, string format)
+        {
+            if (string.IsNullOrEmpty(format)) return "F1";
+
+            try
+            {
+                _ = 0f.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
+                return format;
+            }
+            catch (FormatException)
+            {
+                AppDeck.Print($"Метрика «{name}»: неверный формат «{format}» — показана с F1.", DeckLogType.Warning);
+                return "F1";
+            }
+        }
+
         public MetricHandle Add(string name, MetricKind kind, Func<double> reader, Func<string> textReader, string group,
                                 string unit, string format, int trackLength, bool alwaysTrack, object owner)
         {
@@ -97,7 +114,7 @@ namespace Exerussus.AppCore.Deck
             _names[slot] = name;
             _groups[slot] = string.IsNullOrWhiteSpace(group) ? "Other" : group;
             _units[slot] = unit;
-            _formats[slot] = string.IsNullOrEmpty(format) ? "F1" : format;
+            _formats[slot] = CheckedFormat(name, format);
             _search[slot] = string.Concat(name, "\n", _groups[slot]).ToLowerInvariant();
             _kinds[slot] = kind;
             _readers[slot] = reader;

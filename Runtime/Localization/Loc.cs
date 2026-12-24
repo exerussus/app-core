@@ -73,6 +73,9 @@ namespace Exerussus.AppCore.Localization
 
         private static bool _traceActive;
         private static string _language;
+
+        // Язык, выбранный явно (SetLanguage) в этой сессии: он может временно пропасть из таблицы вместе с пакетом.
+        private static string _wantedLanguage;
         private static string _primary;
         private static int _batchDepth;
         private static bool _batchDirty;
@@ -114,6 +117,7 @@ namespace Exerussus.AppCore.Localization
             ResetPipeline();
             _traceActive = false;
             _language = null;
+            _wantedLanguage = null;
             _primary = null;
             _batchDepth = 0;
             _batchDirty = false;
@@ -216,16 +220,25 @@ namespace Exerussus.AppCore.Localization
         {
             if (!EnsureInitialized()) return false;
 
+            var settings = Settings;
             var language = FindLanguage(code);
             if (language == null)
             {
+                // Внутри Batch таблица ещё не пересобрана: язык мог принести слой той же пачки. Выберется при её закрытии.
+                if (_batchDepth > 0 && _batchDirty && DeclaredLanguage(code) is { } declared)
+                {
+                    if (settings != null && settings.RememberChoice) PlayerPrefs.SetString(settings.PrefsKey, declared);
+                    _wantedLanguage = declared;
+                    return true;
+                }
+
                 Debug.LogWarning($"[Loc] Языка «{code}» нет в таблице.");
                 return false;
             }
 
-            var settings = Settings;
-            if (settings.RememberChoice) PlayerPrefs.SetString(settings.PrefsKey, language.Code);
+            if (settings != null && settings.RememberChoice) PlayerPrefs.SetString(settings.PrefsKey, language.Code);
 
+            _wantedLanguage = language.Code;
             if (language.Code == _language) return true;
 
             _language = language.Code;
@@ -233,6 +246,14 @@ namespace Exerussus.AppCore.Localization
             ExpireResolved();
             RaiseChanged();
             return true;
+        }
+
+        private static string DeclaredLanguage(string code)
+        {
+            foreach (var layer in AllLayers())
+            foreach (var header in layer.Table.Languages)
+                if (LocSlots.Same(header.Code, code)) return header.Code;
+            return null;
         }
 
         // ================================================================ чтение
@@ -274,8 +295,7 @@ namespace Exerussus.AppCore.Localization
             if (string.IsNullOrEmpty(key) || !EnsureInitialized()) return false;
 
             key = KeyOf(key);
-            language ??= _language;
-            value = Resolve(key, language, form, out _) ?? TryResolvers(key, language, out _);
+            value = Find(key, language ?? _language, form);
             return value != null;
         }
 
@@ -391,17 +411,37 @@ namespace Exerussus.AppCore.Localization
         public static IDisposable Batch()
         {
             _batchDepth++;
-            return new BatchScope();
+            return new BatchScope(_batchSession);
+        }
+
+        // Номер сессии: пачка, которую прошлая сессия не закрыла (загрузчик завис на ожидании внутри using), после перезапуска
+        // уже ничего не держит.
+        private static int _batchSession;
+
+        /// <summary>Перезапуск приложения: открытые пачки брошены, накопленное применяется.</summary>
+        internal static void AbandonBatches()
+        {
+            if (_batchDepth == 0) return;
+            _batchSession++;
+            _batchDepth = 0;
+            if (!_batchDirty) return;
+            _batchDirty = false;
+            Rebuild();
+            RaiseChanged();
         }
 
         private sealed class BatchScope : IDisposable
         {
+            private readonly int _session;
             private bool _done;
+
+            public BatchScope(int session) => _session = session;
 
             public void Dispose()
             {
                 if (_done) return;
                 _done = true;
+                if (_session != _batchSession) return;
 
                 if (--_batchDepth > 0 || !_batchDirty) return;
 
@@ -569,8 +609,18 @@ namespace Exerussus.AppCore.Localization
             _initialized = true;
             _active = true;
             _appCoreLayer = new Layer { Id = AppCoreLayerId, Source = LocSource.AppCore, Table = LocBuiltin.CreateTable() };
-            _baseLayer = LoadBase();
-            LoadAutoPackages(false);
+
+            // Сбой загрузки (битый ассет, маска, провайдер проекта) не вправе ни вылететь в первый же текст, ни оставить
+            // локализацию «поднятой» и пустой: чего нет — нет, остальное работает.
+            try { _baseLayer = LoadBase(); }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                _baseLayer = new Layer { Id = BaseLayerId, Source = LocSource.Base, Table = new LocTable() };
+            }
+
+            try { LoadAutoPackages(false); }
+            catch (Exception e) { Debug.LogException(e); }
 
             Rebuild();
             return true;
@@ -693,8 +743,18 @@ namespace Exerussus.AppCore.Localization
             foreach (var layer in AllLayers())
             {
                 layer.Rejected = 0;
-                ApplyLanguages(layer);
-                ApplyEntries(layer, settings);
+
+                // Сбойный слой не уносит с собой таблицу: остальные применяются, виновник назван в логе.
+                try
+                {
+                    ApplyLanguages(layer);
+                    ApplyEntries(layer, settings);
+                }
+                catch (Exception e)
+                {
+                    Debug.LogError($"[Loc] Слой «{layer.Id}» применён не целиком. Причина ниже.");
+                    Debug.LogException(e);
+                }
             }
 
             // Основной язык: из настроек, иначе первый объявленный.
@@ -702,7 +762,9 @@ namespace Exerussus.AppCore.Localization
             if (primary == null && LanguageList.Count > 0) primary = LanguageList[0];
             _primary = primary?.Code;
 
-            if (FindLanguage(_language) == null) _language = PickStartLanguage(settings);
+            // Желаемый язык мог появиться только сейчас — его объявил пакет или слой, добавленный после старта: выбор игрока
+            // (или системный язык) применяется, как только такой язык есть.
+            _language = (FindLanguage(_wantedLanguage) ?? FindLanguage(PickStartLanguage(settings)))?.Code;
         }
 
         private static void ApplyLanguages(Layer layer)
@@ -771,12 +833,12 @@ namespace Exerussus.AppCore.Localization
                         continue;
                     }
 
-                    SetValue(layer, key, value.Language, value.Form, text);
+                    SetValue(layer, key, value.Language, value.Form, text, entry.Values.Count);
                 }
             }
         }
 
-        private static void SetValue(Layer layer, string key, string language, string form, string text)
+        private static void SetValue(Layer layer, string key, string language, string form, string text, int expected)
         {
             var formIndex = FormIndex(form);
             if (formIndex < 0)
@@ -786,7 +848,7 @@ namespace Exerussus.AppCore.Localization
             }
 
             var id = Intern(key);
-            var previous = SetSlot(id, SlotOf(InternLanguage(language), formIndex), text);
+            var previous = SetSlot(id, SlotOf(InternLanguage(language), formIndex), text, expected);
 
             // Кто писал значение — для WhereFrom и Overrides. Только при трассировке: в релизе это
             // удвоило бы память таблицы ради отладочного инструмента.
@@ -838,6 +900,7 @@ namespace Exerussus.AppCore.Localization
             {
                 foreach (var value in _values[id])
                 {
+                    if (value.Slot == EmptySlot) continue;
                     SplitSlot(value.Slot, out var language, out var form);
                     AddStep(key, new LocStep { LayerId = layer.Id, Source = layer.Source, Kind = LocStepKind.Remove, Language = language, Form = form, Previous = value.Text });
                 }
@@ -888,7 +951,7 @@ namespace Exerussus.AppCore.Localization
         private static bool Matches(string key, string pattern)
         {
             if (string.IsNullOrEmpty(pattern)) return false;
-            if (pattern[pattern.Length - 1] == '*') return key.StartsWith(pattern.Substring(0, pattern.Length - 1), StringComparison.Ordinal);
+            if (pattern[pattern.Length - 1] == '*') return key.Length >= pattern.Length - 1 && string.CompareOrdinal(key, 0, pattern, 0, pattern.Length - 1) == 0;
             return string.Equals(key, pattern, StringComparison.Ordinal);
         }
 
@@ -911,8 +974,16 @@ namespace Exerussus.AppCore.Localization
 
             if (mode == LocModRichText.Strip)
             {
-                text = TagPattern.Replace(text, m => IsToken(m) ? m.Value : string.Empty);
-                return true;
+                // Вырезанный тег мог склеить соседние куски в новый (<<b>link>) — пока есть что вырезать.
+                for (var pass = 0; pass < MaxStripPasses; pass++)
+                {
+                    var stripped = TagPattern.Replace(text, m => IsToken(m) ? m.Value : string.Empty);
+                    if (stripped == text) return true;
+                    text = stripped;
+                }
+
+                reason = "вложенные друг в друга теги";
+                return false;
             }
 
             foreach (Match match in TagPattern.Matches(text))
@@ -925,6 +996,8 @@ namespace Exerussus.AppCore.Localization
 
             return true;
         }
+
+        private const int MaxStripPasses = 8;
 
         private static bool IsToken(Match match) => match.Groups[1].Length == 0 && match.Groups[3].Value.StartsWith(":");
 
@@ -951,13 +1024,52 @@ namespace Exerussus.AppCore.Localization
             var mode = settings != null ? settings.StartLanguage : LocStartLanguage.System;
             var picked = mode switch
             {
-                LocStartLanguage.System => FindLanguage(SystemLanguageCode()),
+                LocStartLanguage.System => FindSystemLanguage(SystemLanguageCode()),
                 LocStartLanguage.Fixed => FindLanguage(settings.FixedLanguage),
                 _ => null,
             };
 
             return picked?.Code ?? _primary;
         }
+
+        /// <summary>
+        /// Язык системы в таблице: точный код, иначе тот же язык другого региона (pt → pt-BR, zh-TW → zh). Китайская письменность
+        /// важнее региона: упрощённому не достанется традиционный, пока есть другой.
+        /// </summary>
+        private static LocLanguage FindSystemLanguage(string code)
+        {
+            var exact = FindLanguage(code);
+            if (exact != null) return exact;
+
+            var chinese = BaseOf(code) == "zh";
+            var traditional = chinese && IsTraditional(code);
+            LocLanguage near = null;
+            for (var i = 0; i < LanguageList.Count; i++)
+            {
+                var language = LanguageList[i];
+                if (!string.Equals(BaseOf(language.Code), BaseOf(code), StringComparison.OrdinalIgnoreCase)) continue;
+                if (!chinese || IsTraditional(language.Code) == traditional) return language;
+                near ??= language;
+            }
+
+            if (near != null) return near;
+
+            // Язык, у которого раньше своего кода не было, и дальше начинает с английского, а не с основного.
+            return RareSystemLanguage(code) ? FindLanguage("en") : null;
+        }
+
+        private static string BaseOf(string code)
+        {
+            var dash = code != null ? code.IndexOf('-') : -1;
+            return dash > 0 ? code.Substring(0, dash) : code;
+        }
+
+        private static bool IsTraditional(string code) =>
+            code.EndsWith("TW", StringComparison.OrdinalIgnoreCase) || code.EndsWith("HK", StringComparison.OrdinalIgnoreCase)
+            || code.IndexOf("Hant", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        private static bool RareSystemLanguage(string code) => code is "ar" or "bg" or "ca" or "el" or "et" or "eu" or "fo" or "he" or "hi"
+            or "hu" or "is" or "lt" or "lv" or "ro" or "sl" or "sr" or "af";
 
         /// <summary>Код языка системы (ISO 639-1).</summary>
         public static string SystemLanguageCode() => Application.systemLanguage switch
@@ -988,15 +1100,41 @@ namespace Exerussus.AppCore.Localization
             SystemLanguage.Vietnamese => "vi",
             SystemLanguage.Thai => "th",
             SystemLanguage.Indonesian => "id",
+            SystemLanguage.Afrikaans => "af",
+            SystemLanguage.Arabic => "ar",
+            SystemLanguage.Basque => "eu",
+            SystemLanguage.Bulgarian => "bg",
+            SystemLanguage.Catalan => "ca",
+            SystemLanguage.Estonian => "et",
+            SystemLanguage.Faroese => "fo",
+            SystemLanguage.Greek => "el",
+            SystemLanguage.Hebrew => "he",
+            SystemLanguage.Hindi => "hi",
+            SystemLanguage.Hungarian => "hu",
+            SystemLanguage.Icelandic => "is",
+            SystemLanguage.Latvian => "lv",
+            SystemLanguage.Lithuanian => "lt",
+            SystemLanguage.Romanian => "ro",
+            SystemLanguage.SerboCroatian => "sr",
+            SystemLanguage.Slovenian => "sl",
             _ => "en",
         };
 
         private static string ResolveOrMissing(string key, string language, string form)
         {
-            var value = Resolve(key, language, form, out _) ?? TryResolvers(key, language, out _);
+            return Find(key, language, form) ?? Missing(key);
+        }
+
+        private static string Find(string key, string language, string form)
+        {
+            var value = Resolve(key, language, form, out _);
             if (value != null) return value;
 
-            return Missing(key);
+            var epoch = _epoch;
+            value = TryResolvers(key, language, out _);
+
+            // Резолвер мог догрузить слой с этим ключом и отказаться сам.
+            return value ?? (epoch != _epoch ? Resolve(key, language, form, out _) : null);
         }
 
         private static string Missing(string key)
@@ -1008,6 +1146,12 @@ namespace Exerussus.AppCore.Localization
                 if (ReportedMissing.Add(key))
                     Debug.LogWarning(string.IsNullOrEmpty(key) ? "[Loc] Пустой ключ: один знак '^' без имени." : $"[Loc] Нет ключа «{key}».");
 
+            return MissingText();
+        }
+
+        private static string MissingText()
+        {
+            var settings = Settings;
             return settings != null ? settings.MissingText : "???";
         }
 

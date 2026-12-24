@@ -65,7 +65,13 @@ namespace Exerussus.AppCore.UI
         }
 
         /// <summary>Показан тост: точка подписки для звука и аналитики.</summary>
-        public event Action<ToastKind> Shown;
+        public event Action<ToastKind> Shown
+        {
+            add => _shown.Add(value);
+            remove => _shown.Remove(value);
+        }
+
+        private readonly Internal.ListenerList<ToastKind> _shown = new();
 
         public bool IsBusy => _ready && _slots.ActiveCount > 0;
         public int ActiveCount => _ready ? _slots.ActiveCount : 0;
@@ -109,8 +115,10 @@ namespace Exerussus.AppCore.UI
             item.style.display = DisplayStyle.Flex;
             item.BringToFront();
 
-            Shown?.Invoke(kind);
-            return _slots.HandleOf(slot);
+            // Хэндл — до события: подписчик может показать ещё тост и вытеснить этот.
+            var handle = _slots.HandleOf(slot);
+            _shown.Invoke(kind);
+            return handle;
         }
 
         public bool IsShown(UiHandle handle) => _ready && _slots.IsAlive(handle);

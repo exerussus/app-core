@@ -141,6 +141,10 @@ namespace Exerussus.AppCore.Audio
         [Tooltip("Глушить звук, когда окно/вкладка не в фокусе.")]
         [SerializeField] private bool pauseWhenUnfocused = true;
 
+        [Tooltip("Играть и при AudioListener.pause. Включите, если пауза игры глушит слушатель, а меню паузы должно звучать. " +
+                 "Выключено — на паузе слушателя звуки пропускаются.")]
+        [SerializeField] private bool playWhenListenerPaused;
+
         [SerializeField] private SoundEntry[] entries = Array.Empty<SoundEntry>();
 #pragma warning restore CS0649
 
@@ -149,6 +153,7 @@ namespace Exerussus.AppCore.Audio
         public int Voices => Mathf.Clamp(voices, 1, MaxVoices);
         public AudioMixerGroup Output => output;
         public bool PauseWhenUnfocused => pauseWhenUnfocused;
+        public bool PlayWhenListenerPaused => playWhenListenerPaused;
 
         /// <summary>Записи каталога (отсортированы по ключу). Массив живой — не менять в рантайме.</summary>
         public SoundEntry[] Entries => entries ??= Array.Empty<SoundEntry>();

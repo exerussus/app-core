@@ -109,6 +109,8 @@ namespace Exerussus.Nexus.Pages.App
         {
             _prefs = JsonStore.Load<BuildPrefs>(Context.GetUserConfigPath(PrefsFile));
             _config = JsonStore.Load<BuildConfig>(AppCorePaths.BuildConfigPath);
+            _configBroken = JsonStore.IsBroken(AppCorePaths.BuildConfigPath);
+            _configText = JsonStore.KnownText(AppCorePaths.BuildConfigPath);
             if (_config.Migrate()) { _configDirty = true; FlushConfig(); }
             _history = JsonStore.Load<BuildHistory>(Context.GetUserConfigPath(HistoryFile));
             _profiles = BuildProfiles.List();
@@ -133,21 +135,55 @@ namespace Exerussus.Nexus.Pages.App
 
         private void SavePrefs() => JsonStore.Save(Context.GetUserConfigPath(PrefsFile), _prefs);
 
+        private bool _configBroken;
+        private string _configText;   // файл, каким его прочла вкладка
+
         /// <summary>Отложенное сохранение общего конфига (ввод текста не пишет файл на каждый символ).</summary>
         private void RequestConfigSave()
         {
             _configDirty = true;
             if (_root == null) { FlushConfig(); return; }
-            _saveItem ??= _root.schedule.Execute(FlushConfig);
+            _saveItem ??= _root.schedule.Execute(() => FlushConfig());
             _saveItem.ExecuteLater(500);
         }
 
-        private void FlushConfig()
+        /// <summary>False — правка не записана: файл не читается или изменён вне вкладки, экран показывает его заново.</summary>
+        private bool FlushConfig()
         {
-            if (!_configDirty || _config == null) return;
+            if (!_configDirty || _config == null) return true;
             _configDirty = false;
+
+            // В памяти умолчания, а не файл: писать их нельзя, даже если файл тем временем починили.
+            if (_configBroken)
+            {
+                RereadConfig();
+                Context.SetStatus(_configBroken
+                    ? $"{AppCorePaths.BuildConfigPath} не читается (конфликт слияния?) — правка не записана."
+                    : $"{AppCorePaths.BuildConfigPath} перечитан — повторите правку.", StatusKind.Warning);
+                return false;
+            }
+
+            // Файл тем временем изменили (git pull): вкладка пишет его целиком и стёрла бы чужое.
+            if (JsonStore.IsChangedOutside(AppCorePaths.BuildConfigPath, _configText))
+            {
+                RereadConfig();
+                Context.SetStatus($"{AppCorePaths.BuildConfigPath} изменён вне вкладки и перечитан — повторите правку.", StatusKind.Warning);
+                return false;
+            }
+
             AppCoreEditorBridge.EnsureSettingsFolder();
             JsonStore.SaveAsset(AppCorePaths.BuildConfigPath, _config);
+            _configText = JsonStore.KnownText(AppCorePaths.BuildConfigPath);
+            return true;
+        }
+
+        // Элементы экрана держат прежний объект: без перерисовки следующие правки уходили бы в него.
+        private void RereadConfig()
+        {
+            _config = JsonStore.Load<BuildConfig>(AppCorePaths.BuildConfigPath);
+            _configBroken = JsonStore.IsBroken(AppCorePaths.BuildConfigPath);
+            _configText = JsonStore.KnownText(AppCorePaths.BuildConfigPath);
+            Render();
         }
 
         // ============================================================ рендер
@@ -497,7 +533,7 @@ namespace Exerussus.Nexus.Pages.App
 
         private void StartBuild()
         {
-            FlushConfig();
+            if (!FlushConfig()) return;   // на экране были не те шаги, что в файле
             var selected = SelectedProfile();
             if (selected == null) { Context.SetStatus("Профиль не выбран.", StatusKind.Error); return; }
 

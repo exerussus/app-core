@@ -39,9 +39,10 @@ CoveringScreen → PreBootstrap → RegisteringServices → InitializingCore
 
 Views register in `InitializingCore`, before services initialize asynchronously, so a service can open a popup from its own `Initialize`. Synchronous steps run back to back in one frame. Use `AppBootstrapper.PreInitialize` and `PostInitialize` to extend the sequence.
 
-- `Failed` means a step threw or timed out. The runner shows the critical screen with restart and quit; exception details appear in the editor and development builds.
+- `Failed` means a step threw, was cancelled by project code, or timed out. The runner shows the critical screen with restart and quit; exception details appear in the editor and development builds.
 - `Halted` means a service intentionally stopped boot with `BootHaltException`. The initiating service supplies its own screen.
-- `stepTimeoutSeconds` sets a watchdog for asynchronous steps. Zero disables it.
+- `stepTimeoutSeconds` sets a watchdog for asynchronous steps. The limit applies to each service, starts over with every new `SetLoadingProgress` value, and pauses while the user is being waited for: an open popup or confirm dialog, a visible error or critical screen. The failure reason names the service. It covers the start page even without the loading screen. Zero disables it; then a step that keeps the loading screen up for longer than `enterTimeoutSeconds` without movement is not aborted, but the critical screen with Restart appears on top. `WaitUntilReadyAsync` inside a boot step waits for itself; use `OnAppReady`.
+- `HideCritical()` does not remove the critical screen of a failed boot, and a custom `onReboot` brings it back: nothing can continue the load. A `Halted` boot whose own screen was dismissed, leaving only the loading screen, shows the critical screen with the reason.
 - `IAppServiceTick` ticks from service registration in any boot state; `IAppServiceUpdate` ticks after `Ready`.
 
 ## Mounting and controller lifetime
@@ -58,7 +59,20 @@ teardown: OnUnmount → MountToken and Track subscriptions are cancelled
 
 Use `Track(IDisposable)` for subscriptions and `MountToken` for work tied to the mounted layout. `AppRunner.LifetimeToken` is cancelled when the runner is destroyed and when the application restarts. A controller that needs a frame implements `IViewTick`; only visible views tick.
 
-Opening a popup that already sits at the top of the stack is a no-op. A request for a popup lower in the stack is rejected with a warning.
+Popup requests queue: `OpenPopup`, `SwitchPopup`, and `CloseActivePopup` made while another popup opens or closes run in order right after it. `CloseActivePopup` from code means the popup that will be on top when its turn comes (a repeat in the same frame is the same request); a press inside a popup, and Back, mean the popup the user sees, so the second press of a double click does not close its neighbour. `ClosePopup(id)` closes a specific popup wherever it is. A popup cannot wait in its own `OnHide` for another popup's answer, because that one queues behind it; use the confirm dialog for a question. A page change closes every popup and discards new requests with a warning. A popup opened before controllers exist (from `AppBootstrapper.PreInitialize`) appears at once with its layout and gets its controller when it is created: the view mounts again. Opening a popup that already sits at the top of the stack is a no-op. A request for a popup lower in the stack is rejected with a warning.
+
+### Failing and stuck callbacks
+
+A view callback (`OnActivate`, `OnShow`, `OnHide`, `OnDeactivate`, `OnFocus`, `OnUnfocus`) never breaks a transition: an exception or a cancellation is logged, and the page or popup still completes. Exactly one page is on screen and it is `CurrentPage`; no popup outside the stack stays visible. `OnPageChanged`, `OnPopupOpened`, and `OnPopupClosed` fire after a failure too.
+
+- **`hookTimeoutSeconds`** (15) limits the leaving page and every popup callback. When it expires, an error is logged and the transition goes on; the callback itself is not cancelled. The limit pauses while the user is being waited for: for a page, a popup with something to press; for pages and popups, the confirm dialog or a visible error. Under the loading screen it starts over with every new `SetLoadingProgress` value. After the first expired callback the remaining callbacks of the same leave (the whole popup stack and the page) get 2 s each; navigation and close also leave a running popup operation 2 s in total. Zero waits forever.
+- **`enterTimeoutSeconds`** (120) limits a page entering under the loading screen. The entry is not aborted (it may be loading a world): the critical screen appears on top with Restart, and leaves by itself if the load finishes. If the project hides it while the load is still running, the count starts over. The same critical screen appears over a loading screen held by anything else (a boot step, a forgotten `RaiseCover`) that does not move. Entering without the loading screen has no limit, because the page is already visible. A navigation request made after `hookTimeoutSeconds` interrupts a stuck entry; a request from the popup that the page's `OnShow` is waiting for does so at once.
+- **`Runner.InterruptTransition()`** stops waiting for every callback of the running transition, for your own Cancel button.
+- A custom `onReboot` on the critical screen does not interrupt the entry, since the project may have restored the connection it waits for. If `onReboot` navigates, the stuck entry gives way.
+- When a page fails to enter (an exception, an interruption, a broken layout), a held loading screen (`RaiseCover`, `SetForceScreen`) is released with it. So is a hold raised by a leaving, popup, or fragment callback that threw or hung.
+- Requesting the page that is just entering does not interrupt its entry. If the user chose a custom `onReboot` over a stuck load and it requests the same page, the page enters again.
+- Navigation from a callback of the entering page (`SwitchToPage(…, ignoreIfBusy: false)`) is a redirect and runs after the entry. More than 16 page changes in one frame are treated as a loop and continue one per frame.
+- If a page's layout cannot be built, the previous page stays.
 
 ## Actions
 
@@ -134,9 +148,9 @@ Loading: a 0.15 s show delay (for `SetForceScreen` only), a 0.4 s minimum visibl
 
 `await RaiseCover()` puts the loading screen up at once (no show delay) and waits until it covers the frame; `ReleaseCover()` takes it down (the minimum visible time still applies). Use it to swap what a page shows (a world change inside the game page): cover, load, release. It holds the screen like `SetForceScreen`.
 
-`SetForceScreen(true/false)` keeps the screen up over navigation. A true/false pair over a screen already held by boot or a transition does not remove it; its owner does. A single false without a true removes the boot screen too, which is how a service shows a gate popup from `Initialize` (popups sit below screens).
+`SetForceScreen(true/false)` keeps the screen up over navigation. A true/false pair over a screen already held by boot or a transition does not remove it; its owner does. A single false without a true removes the boot screen too, which is how a service shows a gate popup from `Initialize` (popups sit below screens). A true after it returns the screen to boot, which takes it down (use `RaiseCover` to hold it past the start). If it is not returned and the next service hangs, the blank frame gets the critical screen too. The hold is one for everyone: someone else's false releases yours too.
 
-Control screens through the runner: `ShowError(message)` and `OnErrorDismissed`, `ShowCritical(message, canReboot, onReboot)` and `ShowCritical(message, exception)`, `HideCritical()`, `CriticalQuit`, `SetForceScreen`, `IsLoadingScreenVisible`. A custom `onReboot` runs once, and the critical screen hides before it; Quit still works if the custom restart fails. Screen controllers are plain classes: `OnMount`/`OnUnmount`, `LoadingScreenController` (`OnShow`, `OnHide`, `OnProgress`, and `OnInterrupted` when a show or hide is superseded, so you can stop your animation), `ErrorScreenController`, and `CriticalScreenController`. An exception in a screen controller is logged; the screen still shows and hides, and input is not blocked.
+Control screens through the runner: `ShowError(message)` and `OnErrorDismissed`, `ShowCritical(message, canReboot, onReboot)` and `ShowCritical(message, exception)`, `HideCritical()`, `CriticalQuit`, `SetForceScreen`, `IsLoadingScreenVisible`. While a screen is on display (a fading loading screen included), keyboard, gamepad, and Back do not reach what is under it, and focus returns afterwards; the error and critical screens free the cursor, and the page cursor applies when they close. Keyboard and gamepad also do not press what an open popup covers. Set your own cursor with `Runner.SetCursor`: direct writes to `Cursor` are not seen while the console is open. An error or critical screen without a single working button (a failed controller, a layout without the contract names) gets a fallback bar with buttons. If the critical layout is off or cannot be built, a plain screen built in code replaces it. A custom `onReboot` runs once, and the critical screen hides before it; if `onReboot` throws, the critical screen comes back; Quit still works if the custom restart fails. Screen controllers are plain classes: `OnMount`/`OnUnmount`, `LoadingScreenController` (`OnShow`, `OnHide`, `OnProgress`, and `OnInterrupted` when a show or hide is superseded, so you can stop your animation), `ErrorScreenController`, and `CriticalScreenController`. An exception in a screen controller is logged; the screen still shows and hides, and input is not blocked.
 
 The canonical controller is connected only if its file declares `App.Screens.App<Kind>ScreenController` with the right base type; otherwise the sync report warns. `--controller none` does not disable it while the file exists. `--controller` and `--clear` refuse to run in Play Mode, and a sync skipped in Play Mode runs on exit.
 
@@ -148,7 +162,7 @@ The canonical controller is connected only if its file declares `App.Screens.App
 2. Boot, navigation, and `LifetimeToken` are cancelled at once; input is closed.
 3. Error and critical screens hide, the loading screen appears instantly, and `OnRestarting` fires.
 4. Teardown: views, screens, services (`Destroy` in reverse order), the input adapter.
-5. Globals reset: `timeScale`, cursor, audio pause, then `IAppGlobalReset` on services.
+5. Globals reset: `timeScale`, cursor, audio pause, `AppSound.Muted`, then `IAppGlobalReset` on services.
 6. The boot scene loads again in Single mode, and boot starts from scratch. The boot scene is the active scene of the first boot, as in 6.x: a runner in an additive UI scene restarts the base scene, which loads the UI scene again.
 
 Each step is isolated: an exception in a cancellation callback, teardown, or the globals reset is logged, and the scene still loads. A restart from a service's `PreInitialize` or `Initialize` stops boot where it is, so later services are not initialized. While a restart runs, navigation, popups, and fragments are silently ignored.
@@ -169,15 +183,17 @@ The "development builds" modes (AppDeck, the version overlay, localization traci
 
 The `Exerussus.AppCore.UI` assembly compiles when LitMotion is present: toasts, a confirm dialog, tooltips, floating text, holds, drag, tabs, an input gate, and `UiFx` on LitMotion. Add `new AppUiService()` to the service registry and `UiSettings` to the runner's Shared Objects; scaffold templates with `nexus ui.scaffold`. After warm-up, toasts, the confirm dialog, and animations do not allocate.
 
+The confirm dialog is modal for the keyboard and gamepad as well: input does not pass below it, the cursor is free while it is open, and Back answers "no". A press within 0.25 s of opening is not an answer, because it is the second click of whatever opened the dialog. `Cancel(handle)` withdraws a request. A throwing answer or subscriber does not stop the queue. A hold also works on a button: a short press is a normal click, and a completed hold gives no click.
+
 ## Navigation and the safe area
 
-Use the generated `NavTargets` IDs when calling the runner in code. Both Back inputs close the top popup first. When no popup is open, `Previous` follows page history and `ToPage` opens the configured destination. With `None`, the UXML Back button follows page history while hardware Back stays on the page. Back pops the history once navigation starts: A → B → C → Back → Back ends on A. Page settings offer `Keep`, `Lock`, and `Unlock` cursor modes.
+Use the generated `NavTargets` IDs when calling the runner in code. An open field dropdown closes first. Under a loading, error, or critical screen Back belongs to that screen, then to the confirm dialog. Handlers added with `Runner.AddBackHandler(Func<bool>)` come next, last to first; returning `true` takes the press. Both Back inputs then close the top popup; hardware Back asks `AppPopupController.ClosesOnBack`, so a gate popup stays while the application is not ready. When no popup is open, `Previous` follows page history and `ToPage` opens the configured destination. With `None`, the UXML Back button follows page history while hardware Back stays on the page. Back pops the history once navigation starts: A → B → C → Back → Back ends on A. Page settings offer `Keep`, `Lock`, and `Unlock` cursor modes; `Lock` waits until popups opened by the page's `OnShow` close.
 
 `AppRunner` tracks the `SafeLayer` of every view and stack layer and reapplies insets when the safe area, orientation, or resolution changes. The regular frame path performs comparisons without allocating.
 
 ## Signals
 
-`AppSignals` is a string-based bus for application wiring and module events. Use `Raise(id, arg)`, `Subscribe(id, handler)`, or `SubscribeAll` on the main thread; for frequent calls, intern once with `AppSignals.Id(string)` and use `Raise(SignalId)`. In UXML, an element with the `signal-button` class raises a signal named after the element. An explicit `SignalButton` can also provide an argument.
+`AppSignals` is a string-based bus for application wiring and module events. Use `Raise(id, arg)`, `Subscribe(id, handler)`, or `SubscribeAll` on the main thread; signals that raise each other in a loop are cut off at 64 nested calls with an error in the log; for frequent calls, intern once with `AppSignals.Id(string)` and use `Raise(SignalId)`. In UXML, an element with the `signal-button` class raises a signal named after the element. An explicit `SignalButton` can also provide an argument.
 
 ~~~xml
 <ui:UXML xmlns:ui="UnityEngine.UIElements" xmlns:sig="Exerussus.AppCore.Signals">
@@ -196,6 +212,8 @@ The Nexus App page ships inside this package (`Editor/NexusPlugins/app`, root ma
 `VersionBumper` (`Exerussus.AppCore.Editor.Build`) writes the X.Y.Z version, Android versionCode, and iOS buildNumber to every carrier at once: Project Settings, build profiles that override Player Settings, and the active settings. It re-reads them afterwards, retries once, and reports the carriers that still differ. The Build tab, `nexus app.version`, and the Android step all use it.
 
 The built-in pre-step **Android: build number and signing** (`android-signing`) goes first in an Android profile's pipeline. It raises versionCode by 1 in every carrier and applies the keystore, alias, and both passwords from the personal `UserSettings/…/android-signing.json`, which stays out of git. Its settings can pick a keystore, create one in a popup (PKCS12, RSA 2048, through the `keytool` of Unity's JDK), and check it (`keytool -list` and `-certreq`). Other platforms skip the step.
+
+The built-in post-step **Publish to proto-host** (`proto-host-site`) goes after `version.json` and runs `ph -s <server> site publish <site> <folder>` for a WebGL build. It needs `ph` on PATH and proto-host 1.0.0-alpha.6 or later, which serves Unity's compressed files with the right headers. Turn Decompression Fallback off; with Name Files As Hashes the browser keeps build files for a year. Assign a domain once with `ph site domain <site> <domain>`; the step warns when there is none. `ph site rollback <site>` brings the previous release back.
 
 `TextSettings` defines character sets, source scanning, and font fallbacks. Apply the settings on the Nexus **Text** tab to update panel text settings and bake atlases. The build check also bakes fonts and stops if no configured font contains a required character.
 
@@ -226,7 +244,7 @@ Named and positional arguments share the same template. Numeric formats include 
 
 Views translate their trees when they mount and rebuild the localized text when the language changes; hidden views rebuild once when shown. Controllers expose `Text` (a repeated `Set` with the same template and values costs nothing) and `OnLanguageChanged()`. Outside an AppCore view, own and dispose a `LocBinder`.
 
-`LocBinder` stores bindings flat: one struct per text in an array, with arguments, decoration, and processor state kept separately only where needed. Plain texts are rebuilt on a language change even while detached from the panel; entries detached for more than 300 frames are pruned, so set the text again when you reattach such an element. The time counts from detaching, or for plain texts from the first cleanup that finds them detached, so an element removed for a moment (a template pool, tabs) is kept. A text whose data a processor subscribed to listens for panel attach and detach, as does a text that changed while detached, so it rebuilds when it returns.
+`LocBinder` stores bindings flat: one struct per text in an array, with arguments, decoration, and processor state kept separately only where needed. Plain texts are rebuilt on a language change even while detached from the panel; entries detached for more than 300 frames are pruned, and an element that returns to the panel is bound again by itself unless its text was changed meanwhile. The time counts from detaching, or for plain texts from the first cleanup that finds them detached, so an element removed for a moment (a template pool, tabs) is kept. A text whose data a processor subscribed to listens for panel attach and detach, as does a text that changed while detached, so it rebuilds when it returns.
 
 An `ILocTextProcessor` prepares a translation once (parsing, subscriptions through `LocBinding.Track`) and rebuilds live values when data changes (after `LocBinding.Invalidate`). `LocBinding` is a lightweight `readonly struct` handle that implements `IEquatable`: you can keep it and use it in lists and dictionaries without boxing, and once its element is unbound it becomes stale (`IsValid`) and does nothing. `ILocalizedElement` lets a composite element update some of its own text.
 
@@ -386,7 +404,7 @@ AppAnalytics.SetAdapter(new MyAdapter());
 
 Respond once to each delivery through `AppAnalytics.Complete(id)` or `Fail(id, retryAfterSeconds)`, on the main thread. Use the attempt-aware failure overload with `packet.Attempt` to discard failures from an earlier delivery. On lease expiry the module queues the packet again. `maxInFlight` limits normal concurrent delivery. `RetryNow()` bypasses the retry delay for waiting packets when connectivity returns.
 
-On pause and quit, the module delivers all closed packets before `OnFlush`. On WebGL, hiding the page triggers pause via `visibilitychange`. With **Explicitly Thrown Exceptions Only**, guard input and array accesses in adapters, game clocks, and custom stores. Implicit exceptions can terminate the page.
+On pause and quit, the module delivers all new closed packets before `OnFlush`; packets already waiting for a retry are limited to `maxInFlight` per flush while the store works. `SetStore` may be called after start: packets of earlier runs go to the front of the queue, and a store that rejects a packet is refused while the previous one stays intact. Refusing collection with `discardQueueOnDisable` clears the queue even when the refusal came before start. On WebGL, hiding the page triggers pause via `visibilitychange`. With **Explicitly Thrown Exceptions Only**, guard input and array accesses in adapters, game clocks, and custom stores. Implicit exceptions can terminate the page.
 
 ### Queue, memory, and reports
 

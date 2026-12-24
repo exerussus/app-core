@@ -10,8 +10,8 @@ namespace Exerussus.AppCore
     /// Фрагменты: сменное содержимое внутри страницы или попапа. Владелец и хост по умолчанию — из реестра.
     /// </summary>
     /// <remarks>
-    /// Переключать фрагменты одного хоста должен один владелец: параллельные показы в одном хосте переплетутся —
-    /// показ ждёт <c>OnDeactivate</c> прежнего фрагмента.
+    /// Показ ждёт <c>OnDeactivate</c> прежнего фрагмента. Новый запрос к тому же хосту перебивает ждущий: побеждает
+    /// последний, на экране всегда один фрагмент хоста.
     /// </remarks>
     public partial class AppRunner
     {
@@ -36,6 +36,13 @@ namespace Exerussus.AppCore
                 return;
             }
 
+            // Показ из OnUnmount или отмены MountToken самого фрагмента: снос доехал бы уже по показанному.
+            if (_unmounting == slot)
+            {
+                Debug.LogWarning($"[AppCore] Фрагмент \"{_views.Ids[slot]}\" не показан: он прямо сейчас сносится.");
+                return;
+            }
+
             var position = _views.FragmentPosition(slot);
             if (_views.FragmentOwnerSlot[position] != owner)
             {
@@ -52,19 +59,30 @@ namespace Exerussus.AppCore
             var index = ResolveHost(owner, hostId ?? _views.FragmentHost[position]);
             if (index < 0) return;
 
-            var shown = _shownInHost[owner];
-            var host = _hosts[owner][index];
-
-            if (shown[index] == slot)
+            // Фрагмент без вёрстки не показать: проверяем до того, как снимать прежний.
+            if (!_mounted[slot] && _views.Trees[slot] == null)
             {
-                await ShowFragmentCore(slot);   // no-op, если уже показан
+                Debug.LogError($"[AppCore] Фрагмент \"{_views.Ids[slot]}\" не показан: у него не задана вёрстка.", this);
                 return;
             }
 
-            if (shown[index] >= 0)
+            var shown = _shownInHost[owner];
+            var host = _hosts[owner][index];
+
+            // Последний запрос хоста главный: перебитый показ после своих ожиданий выходит.
+            var version = ++_hostVersion[owner][index];
+
+            // И последний запрос самого фрагмента: показ в другой хост, который ещё чего-то ждёт, отменён.
+            var request = ++_fragmentRequest[slot];
+            if (shown[index] == slot && _visible[slot]) return;
+
+            var previous = shown[index];
+            if (previous >= 0 && previous != slot)
             {
-                await HideFragmentCore(shown[index]);
+                shown[index] = -1;
+                await HideFragmentCore(previous);
                 ThrowIfDestroyed();   // раннер уничтожили во время OnDeactivate — не монтируем
+                if (_hostVersion[owner][index] != version || _fragmentRequest[slot] != request) return;
             }
 
             // Фрагмент показан в другом хосте этого вью: снимаем его оттуда штатно.
@@ -72,17 +90,30 @@ namespace Exerussus.AppCore
             {
                 if (i == index || shown[i] != slot) continue;
                 shown[i] = -1;
+                _hostVersion[owner][i]++;
                 await HideFragmentCore(slot);
                 ThrowIfDestroyed();
+                if (_hostVersion[owner][index] != version || _fragmentRequest[slot] != request) return;
                 break;
             }
 
-            shown[index] = slot;
+            // Прежний фрагмент, чей OnDeactivate ещё идёт (быстрое переключение вкладок), место уже уступил.
+            ConcealLeaving(host, slot);
 
             // Тот же фрагмент попросили в другой хост: сносим и разворачиваем заново.
             if (_mounted[slot] && !ReferenceEquals(_fragmentParent[slot], host)) UnmountView(slot);
 
             MountView(slot, host);
+            if (_roots[slot] == null) return;   // вёрстка не собралась — ошибка в логе, хост свободен
+
+            // Initialize сам показал в этом хосте другой фрагмент: побеждает последний запрос.
+            if (_hostVersion[owner][index] != version)
+            {
+                if (!_visible[slot]) _roots[slot].style.display = DisplayStyle.None;
+                return;
+            }
+
+            shown[index] = slot;
             await ShowFragmentCore(slot);
         }
 
@@ -94,6 +125,7 @@ namespace Exerussus.AppCore
             var index = ResolveHost(owner, hostId);
             if (index < 0) return;
 
+            _hostVersion[owner][index]++;   // показ, который ещё ждёт ухода прежнего фрагмента, отменяется
             var shown = _shownInHost[owner];
             var slot = shown[index];
             if (slot < 0) return;
@@ -119,26 +151,43 @@ namespace Exerussus.AppCore
             var root = _roots[slot];
             if (root == null || _visible[slot]) return;
 
+            _fragmentVersion[slot]++;   // скрытие, которое ещё ждёт OnDeactivate, показанный фрагмент не тронет
             root.style.display = DisplayStyle.Flex;
             SetVisible(slot, true);
 
-            if (_controllers[slot] is AppFragmentController controller) await controller.OnActivate();
+            await RunHook(slot, ViewHook.Activate);
         }
 
+        /// <summary>Скрытие фрагмента. Упавший или зависший <c>OnDeactivate</c> его не отменяет.</summary>
         private async UniTask HideFragmentCore(int slot)
         {
             if (_roots[slot] == null || !_visible[slot]) return;
 
+            var version = ++_fragmentVersion[slot];
             SetVisible(slot, false);
 
-            // Контроллеру даём отработать ДО сноса: в OnDeactivate он ещё может читать вёрстку.
-            if (_controllers[slot] is AppFragmentController controller) await controller.OnDeactivate();
+            // Незаконченный OnActivate спрятанного фрагмента никого больше не держит: ждут его без срока.
+            ReleaseHooksOf(slot, ViewHook.Activate);
 
+            // Контроллеру даём отработать ДО сноса: в OnDeactivate он ещё может читать вёрстку.
+            await RunHook(slot, ViewHook.Deactivate);
+
+            // Снесли, пока ждали, либо показали снова — скрывать уже нечего.
             var root = _roots[slot];
-            if (root == null) return;   // снесли, пока ждали
+            if (root == null || IsStopping || _fragmentVersion[slot] != version) return;
 
             if (_views.FragmentUnmountOnHide[_views.FragmentPosition(slot)]) UnmountView(slot);
             else root.style.display = DisplayStyle.None;
+        }
+
+        private void ConcealLeaving(FragmentHost host, int except)
+        {
+            for (var slot = 0; slot < _views.Count; slot++)
+            {
+                if (slot == except || _visible[slot] || !ReferenceEquals(_fragmentParent[slot], host)) continue;
+                var root = _roots[slot];
+                if (root != null) root.style.display = DisplayStyle.None;
+            }
         }
 
         private int ResolveHost(int owner, string hostId, bool quiet = false)

@@ -27,6 +27,9 @@ namespace Exerussus.AppCore.Localization
             public bool Missing;
             public LocTemplate Template;
             public int[] TextPasses;
+            public bool Stale;            // просили обновить посреди заполнения
+            public bool Shared;           // спросили изнутри его же заполнения: слот уже у кого-то на руках
+            public bool Stub;             // Text — заглушка для вложенного запроса, а не ответ
         }
 
         // Один и тот же слот по «^KEY» и по «KEY»: Get и GetKey не склеивают строк.
@@ -61,10 +64,16 @@ namespace Exerussus.AppCore.Localization
         /// Ключи пересчитаны проходом (<see cref="RefreshPass(string,string)"/>): строки с ними пора обновить.
         /// <see cref="LocBinder"/> подписан сам; ключи — без <c>^</c>.
         /// </summary>
-        public static event Action<IReadOnlyCollection<string>> KeysRefreshed;
+        public static event Action<IReadOnlyCollection<string>> KeysRefreshed
+        {
+            add => KeysRefreshedListeners.Add(value);
+            remove => KeysRefreshedListeners.Remove(value);
+        }
+
+        private static readonly Internal.ListenerList<IReadOnlyCollection<string>> KeysRefreshedListeners = new();
 
         /// <summary>Подписчиков <see cref="KeysRefreshed"/> — для проверки утечек после перезапуска.</summary>
-        internal static int KeysRefreshedListenerCount => KeysRefreshed?.GetInvocationList().Length ?? 0;
+        internal static int KeysRefreshedListenerCount => KeysRefreshedListeners.Count;
 
         // Тот же слот по индексу ключа: Get(LocKey) — без словаря и без хэша строки.
         private static Slot[] _slotsById = new Slot[256];
@@ -83,16 +92,27 @@ namespace Exerussus.AppCore.Localization
             ReportedFormat.Clear();
             ReportedTokens.Clear();
             ResolverMisses.Clear();
+            Refused.Clear();
             TryMisses.Clear();
             ResolvedBy.Clear();
             TracedPasses.Clear();
-            for (var i = 0; i < PatternPasses.Count; i++) PatternPasses[i].Index.Clear();
-            for (var i = 0; i < TextPasses.Count; i++) TextPasses[i].Index.Clear();
+            for (var i = 0; i < PatternPasses.Count; i++) Forget(PatternPasses[i]);
+            for (var i = 0; i < TextPasses.Count; i++) Forget(TextPasses[i]);
+        }
+
+        private static void Forget(PassReg reg)
+        {
+            reg.Index.Clear();
+            reg.Failed.Clear();
         }
 
         private static void ClearResolved()
         {
             _culture = null;
+
+            // Слот, который заполняется прямо сейчас (сброс пришёл из резолвера или прохода), после этого устарел: внешний
+            // вызов положит его в уже очищенный кэш, и без новой эпохи он считался бы свежим.
+            _epoch++;
             Array.Clear(_slotsById, 0, _slotsById.Length);
             Array.Clear(RefKeys, 0, RefKeys.Length);
             Array.Clear(RefSlots, 0, RefSlots.Length);
@@ -104,11 +124,12 @@ namespace Exerussus.AppCore.Localization
             ReportedFormat.Clear();
             ReportedTokens.Clear();
             ResolverMisses.Clear();
+            Refused.Clear();
             TryMisses.Clear();
             ResolvedBy.Clear();
             TracedPasses.Clear();
-            for (var i = 0; i < PatternPasses.Count; i++) PatternPasses[i].Index.Clear();
-            for (var i = 0; i < TextPasses.Count; i++) TextPasses[i].Index.Clear();
+            for (var i = 0; i < PatternPasses.Count; i++) Forget(PatternPasses[i]);
+            for (var i = 0; i < TextPasses.Count; i++) Forget(TextPasses[i]);
         }
 
         // ================================================================ поток (отладка)
@@ -158,7 +179,16 @@ namespace Exerussus.AppCore.Localization
             TextPasses.Clear();
             Resolvers.Clear();
             ReportedPassFailures.Clear();
-            KeysRefreshed = null;
+            KeysRefreshedListeners.Clear();
+            Filling.Clear();
+            Resolving.Clear();
+            Refused.Clear();
+            _fillCalls = _resolveCalls = 0;
+            _cutAt = int.MaxValue;
+            _resolveCycle = false;
+            Incomplete.Clear();
+            Applying.Clear();
+            _fillCycle = _applyCycle = false;
         }
 
         // Кэш по ссылке на строку перед словарём: шаблоны из вёрстки и L.X почти всегда одни и те же экземпляры,
@@ -199,25 +229,153 @@ namespace Exerussus.AppCore.Localization
             CheckThread();
             if (ByKey.TryGetValue(key, out var slot)) return Fresh(slot, true);
 
-            slot = BuildSlot(key, null, true);
+            // В словарь — до заполнения: запрос того же ключа изнутри найдёт этот же слот.
+            slot = new Slot { Key = key };
             ByKey[key] = slot;
+            Fill(slot, true);
+
+            // Резолвер мог сбросить кэш посреди заполнения, а надпись с тем же ключом — тут же завести новый слот. У ключа он
+            // должен быть один: второй не нашёл бы RefreshPass.
+            if (!ByKey.TryGetValue(key, out var kept)) ByKey[key] = slot;
+            else if (!ReferenceEquals(kept, slot)) return Fresh(kept, true);
             return slot;
         }
 
         private static Slot Fresh(Slot slot, bool reportMissing)
         {
-            if (slot.Epoch != _epoch) Fill(slot, reportMissing);
+            // Пропавший ключ, спрошенный через TryGetKey, заглушки ещё не получил: её (и предупреждение) даёт первый Get.
+            if (slot.Epoch != _epoch || (reportMissing && slot.Missing && slot.Text == null)) Fill(slot, reportMissing);
+
+            // Слот заполняется прямо сейчас, а его просят изнутри: полного текста ещё нет. Отдаём то, что готово.
+            else if (Filling.Count > 0 && Filling.Contains(slot))
+            {
+                ReportCycle(slot.Key);
+                _fillCycle = true;
+                slot.Shared = true;
+                if (reportMissing && slot.Text == null)
+                {
+                    slot.Text = Missing(slot.Key);
+                    slot.Stub = true;
+                }
+            }
+
             return slot;
         }
 
-        private static Slot BuildSlot(string key, string form, bool reportMissing)
+        // Ключи, чьи слоты заполняются прямо сейчас. Проход или резолвер, который при заполнении ключа (прямо или по
+        // кругу) снова просит его же, получил бы бесконечную рекурсию — и переполнение стека уронило бы приложение.
+        private static readonly List<Slot> Filling = new();
+
+        // Нашёлся круг: слоты, собранные внутри внешнего заполнения, могли получить недособранного соседа. До конца внешнего
+        // заполнения они помнятся (иначе N взаимно ссылающихся ключей перебирались бы N! раз), потом собираются заново.
+        private static bool _fillCycle;
+        private static readonly List<Slot> Incomplete = new();
+
+        // Ключи, которые каждый раз просят новый ключ, круга не дают, но стек кончился бы и на них; два таких резолвера —
+        // это ещё и 2^глубина вызовов. Глубже второго уровня вызовов не больше этого на один внешний запрос.
+        private const int MaxNestedCalls = 1024;
+        private static int _fillCalls;
+        private static int _resolveCalls;
+
+        private static int FillingIndex(string key, string form)
         {
-            var slot = new Slot { Key = key, Form = form };
-            Fill(slot, reportMissing);
-            return slot;
+            for (var i = 0; i < Filling.Count; i++)
+                if (Filling[i].Key == key && Filling[i].Form == form) return i;
+            return -1;
+        }
+
+        private static void ReportDeep(string key)
+        {
+            if (ReportedPassFailures.Add(("deep", string.Empty, 0)))
+                Debug.LogError($"[Loc] Проходы и резолверы просят друг у друга всё новые ключи (сейчас «{key}») — перебор прерван, часть строк без перевода.");
+        }
+
+        private static void ReportCycle(string key)
+        {
+            if (ReportedPassFailures.Add(("cycle", key, 0)))
+                Debug.LogError($"[Loc] Ключ «{key}» просит сам себя через проход или резолвер — вложенный запрос получил неполный перевод.");
         }
 
         private static void Fill(Slot slot, bool reportMissing)
+        {
+            // Без проходов и резолверов чужого кода внутри нет — и круга быть не может.
+            if (PatternPasses.Count == 0 && TextPasses.Count == 0 && Resolvers.Count == 0)
+            {
+                FillCore(slot, true);
+                if (slot.Missing && reportMissing) slot.Text = Missing(slot.Key);
+                return;
+            }
+
+            // Предел — на каждый запрос верхнего уровня: сотни надписей, которые обновляет один сброс, делить его не должны.
+            if (Filling.Count <= 2) _fillCalls = 0;
+            var outer = FillingIndex(slot.Key, slot.Form);
+            var deep = outer < 0 && (Filling.Count >= MaxResolveDepth || (Filling.Count > 2 && ++_fillCalls > MaxNestedCalls));
+            if (outer >= 0 || deep)
+            {
+                // Круг через новый слот того же ключа: отдаём перевод без проходов. Полный соберёт внешний вызов. Кэш с тех пор
+                // сбросили (резолвер догрузил таблицу, надпись обновляется) — это не круг: перевод уже есть.
+                var reloaded = outer >= 0 && Filling[outer].Epoch != _epoch;
+                _fillCycle = true;
+                FillCore(slot, false);
+                if (deep) ReportDeep(slot.Key);
+                else if (!reloaded) ReportCycle(slot.Key);
+
+                // После сброса окончательный ответ даст внешний вызов: ни предупреждать, ни записывать ключ в пропавшие рано.
+                if (slot.Missing && reportMissing) slot.Text = reloaded ? MissingText() : Missing(slot.Key);
+                Incomplete.Add(slot);
+                return;
+            }
+
+            Filling.Add(slot);
+            try
+            {
+                FillCore(slot, true);
+
+                // Резолвер догрузил каталог (AddLayer, RefreshResolvers) и сбросил кэш: ключ теперь может быть в таблице.
+                // Проход сменил своё состояние и позвал RefreshPass — готовая строка уже старая. Повтор — один.
+                if (slot.Stale && Filling.Count > 1)
+                {
+                    slot.Stale = false;
+                    slot.Epoch = 0;
+                }
+                else if (slot.Stale || (Filling.Count == 1 && slot.Epoch != _epoch))
+                {
+                    // Про кого уже известно, что он сбрасывает кэш каждый раз, второй раз не спрашиваем: на экране надписей каждый
+                    // сброс обновляет все остальные. Ключ, которого не нашлось, — исключение: сброс мог принести его в таблицу.
+                    if (slot.Missing || !ReportedPassFailures.Contains(("reset", slot.Key, 0))) FillCore(slot, true);
+                    slot.Stale = false;
+                    if (slot.Epoch != _epoch)
+                    {
+                        // Сбрасывает при каждом вызове: кэша у такого ключа не было бы вовсе, а каждый показ пересобирал бы всё.
+                        slot.Epoch = _epoch;
+                        if (ReportedPassFailures.Add(("reset", slot.Key, 0)))
+                            Debug.LogError($"[Loc] Ключ «{slot.Key}»: проход или резолвер сбрасывает кэш переводов при каждом вызове — он закреплён с последним результатом.");
+                    }
+                }
+
+                // Только теперь: в первый раз ключа могло не быть, а загруженная резолвером таблица его принесла.
+                if (slot.Missing && reportMissing) slot.Text = Missing(slot.Key);
+            }
+            finally
+            {
+                Filling.RemoveAt(Filling.Count - 1);
+                if (Filling.Count == 0) _fillCalls = 0;
+                if (_fillCycle)
+                {
+                    if (Filling.Count > 0) Incomplete.Add(slot);
+                    else
+                    {
+                        for (var i = 0; i < Incomplete.Count; i++)
+                            if (!ReferenceEquals(Incomplete[i], slot)) Incomplete[i].Epoch = 0;
+                        Incomplete.Clear();
+                        _fillCycle = false;
+                    }
+                }
+            }
+        }
+
+        // Ключа нет — Missing без текста: заглушку и предупреждение ставит тот, кто знает, окончательный ли это ответ.
+        private static void FillCore(Slot slot, bool passes)
         {
             var key = slot.Key;
             var form = slot.Form;
@@ -225,20 +383,24 @@ namespace Exerussus.AppCore.Localization
             slot.Text = null;
             slot.Language = null;
             slot.Missing = false;
+            slot.Stub = false;
             slot.Template = null;
             slot.TextPasses = null;
 
-            var text = Resolve(key, _language, form, out var used) ?? TryResolvers(key, _language, out _);
+            var text = Resolve(key, _language, form, out var used) ?? (passes ? TryResolvers(key, _language, out _) : null);
 
             if (text == null)
             {
                 slot.Missing = true;
-                slot.Text = reportMissing ? Missing(key) : null;
+                slot.Text = null;   // могла остаться заглушка вложенного запроса
+                slot.Stub = false;
                 return;
             }
 
             slot.Text = text;
+            slot.Stub = false;   // её мог поставить вложенный запрос, пока резолвер искал ответ
             slot.Language = used ?? _language;
+            if (!passes) return;
             if (PatternPasses.Count > 0) ApplyPatternPasses(slot);
             if (TextPasses.Count > 0) PlanTextPasses(slot);
         }
@@ -282,15 +444,26 @@ namespace Exerussus.AppCore.Localization
             if (slot != null) return Fresh(slot, true);
 
             var form = category == PluralCategory.Other ? null : LocSlots.FormOf(category);
-            slot = BuildSlot(entry.Key, form, true);
+
+            // Место занимается до заполнения: проход, сменивший своё состояние, найдёт этот слот и пометит его устаревшим.
+            slot = new Slot { Key = entry.Key, Form = form };
             entry.Slots[(int)category] = slot;
+            Fill(slot, true);
             return slot;
         }
+
+        private const int MaxTemplates = 4096;
+
+        // Запомненных промахов не больше: ключи, собранные из id объектов, иначе копились бы всю сессию.
+        private const int MaxMisses = 4096;
 
         private static LocTemplate TemplateOf(string pattern)
         {
             if (Templates.TryGetValue(pattern, out var template)) return template;
 
+            // Текст с живым значением (проход Pattern, FormatPattern) каждый раз новый: кэш, доросший до предела, начинается
+            // заново, а не растёт всю сессию.
+            if (Templates.Count >= MaxTemplates) Templates.Clear();
             template = LocTemplate.Parse(pattern);
             Templates[pattern] = template;
             return template;
@@ -359,17 +532,37 @@ namespace Exerussus.AppCore.Localization
                 // (без заглушки и без предупреждения — их даст Get, если ключ всё же попросят).
                 if (TryMisses.Contains(key)) return false;
 
-                slot = BuildSlot(key, null, false);
-                if (slot.Missing)
+                slot = new Slot { Key = key };
+                ByKey[key] = slot;
+                Fill(slot, false);
+
+                if (ByKey.TryGetValue(key, out var kept) && !ReferenceEquals(kept, slot))
                 {
-                    TryMisses.Add(key);
+                    slot = kept;   // кэш сбросили посреди заполнения, и ключ уже спросили заново
+                    Fresh(slot, false);
+                }
+                else if (slot.Missing)
+                {
+                    if (!slot.Shared) ByKey.Remove(key);
+
+                    // Внутри круга «нет» ещё не окончательное, а после сброса кэша — уже устаревшее.
+                    if (!_fillCycle && !_resolveCycle && slot.Epoch == _epoch)
+                    {
+                        if (TryMisses.Count >= MaxMisses) TryMisses.Clear();
+                        TryMisses.Add(key);
+                    }
+
                     return false;
                 }
-
-                ByKey[key] = slot;
+                else
+                {
+                    ByKey[key] = slot;
+                }
             }
 
-            if (slot.Missing) return false;
+            // Без текста — ключ спросили изнутри его же заполнения; заглушку этот метод не подставляет.
+            if (slot.Missing || slot.Stub || slot.Text == null) return false;
+
             text = slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, null);
             return true;
         }
@@ -581,16 +774,25 @@ namespace Exerussus.AppCore.Localization
         /// <summary>Сборка для <see cref="LocBinder"/>: позиционные и именованные аргументы, окончания, владелец.</summary>
         internal static string ComposeBinding(string template, object[] args, (string name, object value)[] named, bool plural, double count, object owner)
         {
+            LocTemplate parsed = null;
+            return ComposeBinding(template, args, named, plural, count, owner, ref parsed);
+        }
+
+        /// <param name="parsed">Разобранный литерал (не ключ) — хранит его запись биндера: строка у неё постоянна.</param>
+        internal static string ComposeBinding(string template, object[] args, (string name, object value)[] named, bool plural, double count,
+                                              object owner, ref LocTemplate parsed)
+        {
             var source = new MixedArgs(args, named);
             var hasArgs = (args != null && args.Length > 0) || (named != null && named.Length > 0);
 
             if (plural)
             {
                 var pluralArgs = new PluralArgs<MixedArgs>(count, source);
+                if (!IsKey(template)) return RenderLoose(template, ref pluralArgs, ref parsed);
                 return ComposePlural(template, ref pluralArgs, count, owner);
             }
 
-            if (!IsKey(template) || !EnsureInitialized()) return hasArgs ? RenderLoose(template, ref source) : template;
+            if (!IsKey(template) || !EnsureInitialized()) return hasArgs ? RenderLoose(template, ref source, ref parsed) : template;
 
             var slot = SlotOf(template);
             if (!hasArgs) return slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, owner);
@@ -612,6 +814,12 @@ namespace Exerussus.AppCore.Localization
         {
             if (string.IsNullOrEmpty(text) || text.IndexOf('{') < 0) return text;
             return Render(LocTemplate.Parse(text), ref args, null);
+        }
+
+        private static string RenderLoose<TArgs>(string text, ref TArgs args, ref LocTemplate parsed) where TArgs : struct, ILocArgs
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf('{') < 0) return text;
+            return Render(parsed ??= LocTemplate.Parse(text), ref args, null);
         }
 
         private static string Render<TArgs>(LocTemplate template, ref TArgs args, string key) where TArgs : struct, ILocArgs
@@ -655,12 +863,15 @@ namespace Exerussus.AppCore.Localization
 
             // зависимость → ключи, которым она нужна
             public readonly Dictionary<string, HashSet<string>> Index = new(StringComparer.Ordinal);
+
+            // ключи, на которых Wants упал: их переспросит полное обновление
+            public readonly HashSet<string> Failed = new(StringComparer.Ordinal);
         }
 
         private static readonly List<PassReg> PatternPasses = new();
         private static readonly List<PassReg> TextPasses = new();
-        private static readonly List<string> Dependencies = new();
-        private static readonly HashSet<string> ReportedPassFailures = new(StringComparer.Ordinal);
+        private static List<string> _dependencies;
+        private static readonly HashSet<(string, string, int)> ReportedPassFailures = new();
         private static readonly HashSet<string> TracedPasses = new(StringComparer.Ordinal);
 
         /// <summary>
@@ -726,7 +937,7 @@ namespace Exerussus.AppCore.Localization
             if (!_initialized || !_active) return;
 
             var reg = FindPass(id);
-            if (reg == null || reg.Index.Count == 0) return;
+            if (reg == null || (reg.Index.Count == 0 && reg.Failed.Count == 0)) return;
 
             // Набор ключей переиспользуется; слушатель, который сам зовёт RefreshPass, получит новый.
             var keys = _refreshBusy ? new HashSet<string>(StringComparer.Ordinal) : RefreshKeys;
@@ -734,6 +945,12 @@ namespace Exerussus.AppCore.Localization
             if (dependency == null)
             {
                 foreach (var set in reg.Index.Values) keys.UnionWith(set);
+
+                // Состояние сменилось целиком: проход заново решает, нужна ли ему строка и от чего она зависит, — и те ключи, на
+                // которых он в прошлый раз упал (спросили раньше, чем он был готов).
+                keys.UnionWith(reg.Failed);
+                reg.Index.Clear();
+                reg.Failed.Clear();
             }
             else
             {
@@ -743,28 +960,16 @@ namespace Exerussus.AppCore.Localization
 
             if (keys.Count == 0) return;
 
-            // Pattern — результат лежит в кэше перевода: выбрасываем, пересоберётся при показе. Кэш по ссылке на
-            // строку ключом не найти — он чистится целиком, один раз на проход.
-            if (reg.Stage == LocPassStage.Pattern)
-            {
+            // Pattern — результат лежит в кэше перевода: слот устаревает и пересоберётся при показе на том же месте, кэши по
+            // ссылке и по индексу остаются верными. Text — только при полном обновлении: там переспрашивается и Wants.
+            if (reg.Stage == LocPassStage.Pattern || dependency == null)
                 foreach (var key in keys) ForgetKey(key);
-                Array.Clear(RefKeys, 0, RefKeys.Length);
-                Array.Clear(RefSlots, 0, RefSlots.Length);
-            }
 
-            var handler = KeysRefreshed;
-            if (handler == null) return;
+            if (KeysRefreshedListeners.IsEmpty) return;
 
             var owner = !_refreshBusy;
             _refreshBusy = true;
-            try
-            {
-                foreach (var listener in handler.GetInvocationList())
-                {
-                    try { ((Action<IReadOnlyCollection<string>>)listener)(keys); }
-                    catch (Exception e) { Debug.LogException(e); }
-                }
-            }
+            try { KeysRefreshedListeners.Invoke(keys); }
             finally
             {
                 if (owner) _refreshBusy = false;
@@ -776,11 +981,17 @@ namespace Exerussus.AppCore.Localization
 
         private static void ForgetKey(string key)
         {
-            if (KeyIds.TryGetValue(key, out var id) && id < _slotsById.Length) _slotsById[id] = null;
-            ByKey.Remove(key);
-            ByPrefixed.Remove(Prefix + key);
-            PluralByKey.Remove(key);
-            PluralByPrefixed.Remove(Prefix + key);
+            // Слот, который заполняется прямо сейчас, только помечаем: его соберёт заново тот, кто начал.
+            if (ByKey.TryGetValue(key, out var slot)) Expire(slot);
+            if (!PluralByKey.TryGetValue(key, out var plural)) return;
+            for (var i = 0; i < plural.Slots.Length; i++)
+                if (plural.Slots[i] != null) Expire(plural.Slots[i]);
+        }
+
+        private static void Expire(Slot slot)
+        {
+            if (Filling.Contains(slot)) slot.Stale = true;
+            else slot.Epoch = 0;
         }
 
         /// <summary>Подключённые проходы: сначала стадии Pattern, затем Text, по порядку применения.</summary>
@@ -829,19 +1040,29 @@ namespace Exerussus.AppCore.Localization
 
         private static bool Wants(PassReg reg, Slot slot)
         {
-            Dependencies.Clear();
-            try { reg.Pass.Wants(slot.Key, slot.Text, Dependencies); }
+            // Буфер на время вызова забирается: проход может сам обратиться к Loc, и вложенный Wants чистил бы его.
+            var dependencies = _dependencies ?? new List<string>();
+            _dependencies = null;
+            dependencies.Clear();
+            try { return CollectDependencies(reg, slot, dependencies); }
+            finally { _dependencies = dependencies; }
+        }
+
+        private static bool CollectDependencies(PassReg reg, Slot slot, List<string> dependencies)
+        {
+            try { reg.Pass.Wants(slot.Key, slot.Text, dependencies); }
             catch (Exception e)
             {
                 ReportPassFailure(reg, slot.Key, e);
+                reg.Failed.Add(slot.Key);
                 return false;
             }
 
-            if (Dependencies.Count == 0) return false;
+            if (dependencies.Count == 0) return false;
 
-            for (var i = 0; i < Dependencies.Count; i++)
+            for (var i = 0; i < dependencies.Count; i++)
             {
-                var dependency = Dependencies[i] ?? string.Empty;
+                var dependency = dependencies[i] ?? string.Empty;
                 if (!reg.Index.TryGetValue(dependency, out var keys))
                 {
                     keys = new HashSet<string>(StringComparer.Ordinal);
@@ -879,15 +1100,37 @@ namespace Exerussus.AppCore.Localization
 
         private static string ApplyTextPasses(Slot slot, string text, object owner)
         {
-            var plan = slot.TextPasses;
-            for (var i = 0; i < plan.Length; i++)
+            // Проход, который сам просит переводы, мог прийти сюда по кругу. После первого круга вложенные строки до конца
+            // внешней отдаются без проходов: иначе взаимные ссылки N ключей дали бы N! вызовов.
+            if (_applyCycle || Applying.Contains(slot))
             {
-                if (plan[i] >= TextPasses.Count) break;
-                text = RunPass(TextPasses[plan[i]], slot, text, owner, LocPassStage.Text);
+                if (!_applyCycle) ReportCycle(slot.Key);
+                _applyCycle = true;
+                return text;
+            }
+
+            Applying.Add(slot);
+            try
+            {
+                var plan = slot.TextPasses;
+                for (var i = 0; i < plan.Length; i++)
+                {
+                    if (plan[i] >= TextPasses.Count) break;
+                    text = RunPass(TextPasses[plan[i]], slot, text, owner, LocPassStage.Text);
+                }
+            }
+            finally
+            {
+                Applying.RemoveAt(Applying.Count - 1);
+                if (Applying.Count == 0) _applyCycle = false;
             }
 
             return text;
         }
+
+        // Слоты, чьи проходы стадии Text исполняются прямо сейчас.
+        private static readonly List<Slot> Applying = new();
+        private static bool _applyCycle;
 
         private static string RunPass(PassReg reg, Slot slot, string text, object owner, LocPassStage stage)
         {
@@ -941,13 +1184,13 @@ namespace Exerussus.AppCore.Localization
 
         private static void ReportPassFailure(PassReg reg, string key, Exception e)
         {
-            if (ReportedPassFailures.Add(reg.Id + "\n" + key))
+            if (ReportedPassFailures.Add((reg.Id, key, 1)))
                 Debug.LogError($"[Loc] Проход «{reg.Id}» упал на ключе «{key}» — строка показана без него.\n{e}");
         }
 
         private static void ReportPassRejected(PassReg reg, string key, string reason)
         {
-            if (!ReportedPassFailures.Add(reg.Id + "\n" + key + "\nrejected")) return;
+            if (!ReportedPassFailures.Add((reg.Id, key, 2))) return;
 
             Debug.LogWarning($"[Loc] Проход мода «{reg.Id}», ключ «{key}»: изменение отклонено — {reason}.");
             if (_traceActive)
@@ -963,7 +1206,7 @@ namespace Exerussus.AppCore.Localization
         internal static void UseLanguageForTests(string code)
         {
             if (!EnsureInitialized()) return;
-            _language = FindLanguage(code)?.Code ?? code;
+            _language = _wantedLanguage = FindLanguage(code)?.Code ?? code;
             ClearResolved();
             RaiseChanged();
         }
@@ -979,8 +1222,19 @@ namespace Exerussus.AppCore.Localization
 
         private static readonly List<ResolverReg> Resolvers = new();
 
-        // Промахи «ключ\nязык»: ни один резолвер не дал — не спрашиваем снова до сброса.
-        private static readonly HashSet<string> ResolverMisses = new(StringComparer.Ordinal);
+        // Промахи: ни один резолвер не дал — не спрашиваем снова до сброса.
+        private static readonly HashSet<(string key, string language)> ResolverMisses = new();
+
+        // Что резолверы ищут прямо сейчас. Резолвер вправе сам обратиться к Loc (алиас, запасной язык, ключ с суффиксом), и по
+        // кругу или по всё удлиняющемуся ключу это была бы бесконечная рекурсия: переполнение стека уронило бы приложение.
+        private static readonly List<(string key, string language)> Resolving = new();
+
+        // Отказы внутри идущего запроса: ключ → уровень Resolving, на котором замкнулся круг. Уровень завершился — отказ забыт.
+        private static readonly Dictionary<(string key, string language), int> Refused = new();
+        private static readonly List<(string key, string language)> RefusedDone = new();
+        private static int _cutAt = int.MaxValue;
+        private static bool _resolveCycle;
+        private const int MaxResolveDepth = 32;
 
         // Ключ → резолвер, который дал значение (для WhereFrom и History).
         private static readonly Dictionary<string, string> ResolvedBy = new(StringComparer.Ordinal);
@@ -1056,9 +1310,86 @@ namespace Exerussus.AppCore.Localization
             resolverId = null;
             if (Resolvers.Count == 0 || string.IsNullOrEmpty(key)) return null;
 
-            var miss = key + "\n" + language;
-            if (ResolverMisses.Contains(miss)) return null;
+            var request = (key, language);
+            if (ResolverMisses.Contains(request)) return null;
 
+            // Внутри этого же запроса уже отказали: перебирать соседей в другом порядке незачем (у N синонимов порядков N!).
+            if (Refused.TryGetValue(request, out var cutAt))
+            {
+                _resolveCycle = true;
+                _cutAt = Math.Min(_cutAt, cutAt);
+                return null;
+            }
+
+            var above = Resolving.IndexOf(request);
+            if (above >= 0)
+            {
+                ReportCycle(key);
+                _resolveCycle = true;
+                _cutAt = Math.Min(_cutAt, above);
+                return null;
+            }
+
+            if (Resolving.Count <= 2) _resolveCalls = 0;
+            if (Resolving.Count >= MaxResolveDepth || (Resolving.Count > 2 && ++_resolveCalls > MaxNestedCalls))
+            {
+                ReportDeep(key);
+                _resolveCycle = true;
+                _cutAt = 0;
+                return null;
+            }
+
+            var epoch = _epoch;
+            var depth = Resolving.Count;
+            var outerCut = _cutAt;
+            _cutAt = int.MaxValue;
+            Resolving.Add(request);
+            try
+            {
+                var text = AskResolvers(key, language, out resolverId);
+                if (text != null) return text;
+
+                // Отказ, полученный внутри круга, — не окончательный: снаружи тот же ключ может найтись.
+                var outermost = Resolving.Count == 1 && Filling.Count <= 1;
+                if (_epoch == epoch && (outermost || (!_resolveCycle && !_fillCycle)))
+                {
+                    if (ResolverMisses.Count >= MaxMisses) ResolverMisses.Clear();
+                    ResolverMisses.Add(request);
+                }
+                else if (_epoch == epoch)
+                {
+                    Refused[request] = Math.Min(_cutAt, depth);
+                }
+
+                return null;
+            }
+            finally
+            {
+                Resolving.RemoveAt(Resolving.Count - 1);
+                _cutAt = Math.Min(outerCut, _cutAt >= depth ? int.MaxValue : _cutAt);
+                if (Refused.Count > 0) ForgetRefused(request, depth);
+                if (Resolving.Count == 0)
+                {
+                    _resolveCycle = false;
+                    _resolveCalls = 0;
+                    _cutAt = int.MaxValue;
+                    Refused.Clear();
+                }
+            }
+        }
+
+        // Ответ на этом уровне получен: отказы, причиной которых был круг через него, больше ничего не значат.
+        private static void ForgetRefused((string key, string language) own, int depth)
+        {
+            RefusedDone.Clear();
+            foreach (var pair in Refused)
+                if (pair.Value >= depth && pair.Key != own) RefusedDone.Add(pair.Key);
+            for (var i = 0; i < RefusedDone.Count; i++) Refused.Remove(RefusedDone[i]);
+        }
+
+        private static string AskResolvers(string key, string language, out string resolverId)
+        {
+            resolverId = null;
             for (var i = 0; i < Resolvers.Count; i++)
             {
                 var reg = Resolvers[i];
@@ -1067,7 +1398,7 @@ namespace Exerussus.AppCore.Localization
                 try { found = reg.Resolver(key, language, out text); }
                 catch (Exception e)
                 {
-                    if (ReportedPassFailures.Add("resolver\n" + reg.Id + "\n" + key))
+                    if (ReportedPassFailures.Add((reg.Id, key, 3)))
                         Debug.LogError($"[Loc] Резолвер «{reg.Id}» упал на ключе «{key}».\n{e}");
                     continue;
                 }
@@ -1079,7 +1410,6 @@ namespace Exerussus.AppCore.Localization
                 return text;
             }
 
-            ResolverMisses.Add(miss);
             return null;
         }
     }

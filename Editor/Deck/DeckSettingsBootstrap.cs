@@ -40,6 +40,13 @@ namespace Exerussus.AppCore.Deck.Editor
                     return null;
                 }
 
+                // файл есть, но не загружается (конфликт слияния, битый YAML): создать поверх — стереть настройки
+                if (System.IO.File.Exists(DeckSettings.AssetPath))
+                {
+                    Debug.LogError($"[AppDeck] {DeckSettings.AssetPath} есть на диске, но не загружается. Файл не тронут: почините или верните его из git.");
+                    return null;
+                }
+
                 settings = ScriptableObject.CreateInstance<DeckSettings>();
                 AssetDatabase.CreateAsset(settings, DeckSettings.AssetPath);
                 Debug.Log($"[AppDeck] Создан ассет настроек: {DeckSettings.AssetPath}");
@@ -83,19 +90,16 @@ namespace Exerussus.AppCore.Deck.Editor
         internal static bool EnsurePreloaded(DeckSettings settings)
         {
             Object[] current = PlayerSettings.GetPreloadedAssets();
+
+            // Уже на месте — список не переписываем: пустая запись может быть чужим ассетом, чей скрипт сейчас выключен define.
+            if (System.Array.IndexOf(current, settings) >= 0) return false;
             var list = new List<Object>(current.Length + 1);
             var present = false;
             var dirty = false;
 
             foreach (Object asset in current)
             {
-                // битые ссылки (удалённые ассеты) вычищаем заодно
-                if (asset == null)
-                {
-                    dirty = true;
-                    continue;
-                }
-
+                // пустые записи остаются: чей это ассет и почему он сейчас не грузится, отсюда не видно
                 if (asset == settings) present = true;
                 list.Add(asset);
             }

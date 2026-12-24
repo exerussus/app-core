@@ -30,6 +30,22 @@ namespace Exerussus.AppCore.Views
     }
 
     /// <summary>
+    /// Класс действия, готовый к проверке элемента: номер строки вместо самой строки — проверка сравнивает числа, без
+    /// поиска в словарях на каждую пару «элемент × класс проекта».
+    /// </summary>
+    internal readonly struct ActionClass
+    {
+        public readonly UniqueStyleString Name;
+        public readonly ViewAction Action;
+
+        public ActionClass(string name, ViewAction action)
+        {
+            Name = new UniqueStyleString(name);
+            Action = action;
+        }
+    }
+
+    /// <summary>
     /// Реестр вью, развёрнутый в плоские массивы. Строится раннером один раз на старте.
     /// </summary>
     /// <remarks>
@@ -56,7 +72,7 @@ namespace Exerussus.AppCore.Views
         public bool[] Excluded;
 
         /// <summary>Классы действий, встречающиеся в вёрстке вью. <c>null</c> — генератор не записал, проверяются все.</summary>
-        public string[][] ActionClasses;
+        public ActionClass[][] ActionClasses;
 
         /// <summary>Элементов с действием, которые не кнопки, в вёрстке вью. −1 — неизвестно, проверяются все элементы.</summary>
         public int[] ActionElements;
@@ -77,7 +93,10 @@ namespace Exerussus.AppCore.Views
         // ------------------------------------------------------------ классы действий
 
         public Dictionary<string, ViewAction> ActionByClass;
-        public string[] AllActionClasses;
+        public ActionClass[] AllActionClasses;
+
+        // Колонки «Действия» строк реестра — только на время сборки таблицы.
+        private string[] _actionNames;
 
         private Dictionary<string, int>[] _byName;
 
@@ -172,7 +191,8 @@ namespace Exerussus.AppCore.Views
             t.Kinds = new ViewKind[t.Count];
             t.Trees = new VisualTreeAsset[t.Count];
             t.Excluded = new bool[t.Count];
-            t.ActionClasses = new string[t.Count][];
+            t.ActionClasses = new ActionClass[t.Count][];
+            t._actionNames = new string[t.Count];
             t.ActionElements = new int[t.Count];
             t.Back = new PageBackAction[t.PageCount];
             t.BackTarget = new PageId[t.PageCount];
@@ -268,9 +288,7 @@ namespace Exerussus.AppCore.Views
             Kinds[slot] = kind;
             Trees[slot] = tree;
             ActionElements[slot] = actionElements ?? -1;
-            ActionClasses[slot] = string.IsNullOrWhiteSpace(actions)
-                ? null
-                : actions.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            _actionNames[slot] = actions;
             return true;
         }
 
@@ -304,8 +322,22 @@ namespace Exerussus.AppCore.Views
                     ActionByClass[entry.ClassName] = new ViewAction(ViewActionKind.OpenPopup, popup + 1);
             }
 
-            AllActionClasses = new string[ActionByClass.Count];
-            ActionByClass.Keys.CopyTo(AllActionClasses, 0);
+            AllActionClasses = new ActionClass[ActionByClass.Count];
+            var index = 0;
+            foreach (var pair in ActionByClass) AllActionClasses[index++] = new ActionClass(pair.Key, pair.Value);
+
+            var own = new List<ActionClass>();
+            for (var slot = 0; slot < Count; slot++)
+            {
+                if (string.IsNullOrWhiteSpace(_actionNames[slot])) continue;   // null — проверяются все
+
+                own.Clear();
+                foreach (var name in _actionNames[slot].Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                    if (ActionByClass.TryGetValue(name, out var action)) own.Add(new ActionClass(name, action));
+                ActionClasses[slot] = own.ToArray();
+            }
+
+            _actionNames = null;
         }
     }
 }

@@ -44,7 +44,14 @@ namespace Exerussus.Nexus.Pages.App
 
             var write = _kit.Btn(NexusRole.Primary, "Переписать Navigation.uss", () =>
             {
-                AppNav.WriteNavigationUss(AppCoreAssets.EnsureNavigationSettings());
+                var registry = AppCoreAssets.EnsureNavigationSettings();
+                if (registry == null)
+                {
+                    _kit.Context.SetStatus($"{AppCorePaths.NavigationSettingsPath} не читается — ничего не записано.", StatusKind.Error);
+                    return;
+                }
+
+                AppNav.WriteNavigationUss(registry);
                 AssetDatabase.SaveAssets();
                 _kit.Context.SetStatus($"Navigation.uss переписан: {AppCorePaths.NavigationUssPath}", StatusKind.Ok);
                 Render();
@@ -56,7 +63,7 @@ namespace Exerussus.Nexus.Pages.App
 
             var row = _kit.ListRow();
             row.Add(_kit.Dot(NexusToken.Accent));
-            var cls = _kit.Mono("." + AppNav.Compose(prefix, postfix, AppNav.BackTargetId));
+            var cls = _kit.Mono("." + AppNavigation.BackClassName);
             cls.style.width = 240f;
             row.Add(cls);
             row.Add(_kit.Hint("Кнопка «назад»: закрывает верхний попап или возвращает на предыдущую страницу. " +

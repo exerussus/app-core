@@ -69,9 +69,10 @@ namespace Exerussus.AppCore.Signals
         {
             public readonly string Id;
             public readonly int Index;
-            public readonly List<Action<string>> Handlers = new();
+            public readonly List<Subscription> Handlers = new();
             public int Dispatching;
             public bool HasHoles;
+            public bool InCut;   // часть круга, который уже обрывали в этой рассылке
 
             public Bucket(string id, int index)
             {
@@ -100,9 +101,12 @@ namespace Exerussus.AppCore.Signals
         private sealed class Subscription : IDisposable
         {
             private Bucket _bucket;
-            private Action<string> _handler;
-            private List<Action<AppSignal>> _anyList;
-            private Action<AppSignal> _anyHandler;
+            private readonly bool _any;
+
+            // В списке лежит сама подписка, а не её делегат: отписка снимает ровно свою запись, даже если тот же метод
+            // подписан ещё раз (или подпиской прошлого запуска).
+            public Action<string> Handler;
+            public Action<AppSignal> AnyHandler;
 
 #if UNITY_EDITOR
             private readonly string _file;
@@ -113,7 +117,7 @@ namespace Exerussus.AppCore.Signals
             public Subscription(Bucket bucket, Action<string> handler, string file, int line, string member)
             {
                 _bucket = bucket;
-                _handler = handler;
+                Handler = handler;
 #if UNITY_EDITOR
                 _file = file;
                 _line = line;
@@ -121,10 +125,10 @@ namespace Exerussus.AppCore.Signals
 #endif
             }
 
-            public Subscription(List<Action<AppSignal>> anyList, Action<AppSignal> anyHandler)
+            public Subscription(Action<AppSignal> anyHandler)
             {
-                _anyList = anyList;
-                _anyHandler = anyHandler;
+                _any = true;
+                AnyHandler = anyHandler;
             }
 
             public void Dispose()
@@ -134,8 +138,8 @@ namespace Exerussus.AppCore.Signals
                     var bucket = _bucket;
                     _bucket = null;
 
-                    var index = bucket.Handlers.IndexOf(_handler);
-                    _handler = null;
+                    var index = bucket.Handlers.IndexOf(this);
+                    Handler = null;
                     if (index < 0) return;
 
                     // Во время рассылки индексы трогать нельзя — оставляем дырку и чистим после.
@@ -155,31 +159,26 @@ namespace Exerussus.AppCore.Signals
                     return;
                 }
 
-                if (_anyList != null)
-                {
-                    var index = _anyList.IndexOf(_anyHandler);
-                    if (index >= 0)
-                    {
-                        if (_anyDispatching > 0)
-                        {
-                            _anyList[index] = null;
-                            _anyHasHoles = true;
-                        }
-                        else
-                        {
-                            _anyList.RemoveAt(index);
-                        }
-                    }
+                if (!_any || AnyHandler == null) return;
+                AnyHandler = null;
 
-                    _anyList = null;
-                    _anyHandler = null;
+                var at = AppSignals._any.IndexOf(this);
+                if (at < 0) return;
+                if (_anyDispatching > 0)
+                {
+                    AppSignals._any[at] = null;
+                    _anyHasHoles = true;
+                }
+                else
+                {
+                    AppSignals._any.RemoveAt(at);
                 }
             }
         }
 
         private static readonly Dictionary<string, Bucket> _buckets = new(StringComparer.Ordinal);
         private static readonly List<Bucket> _byIndex = new();
-        private static readonly List<Action<AppSignal>> _any = new();
+        private static readonly List<Subscription> _any = new();
         private static int _anyDispatching;
         private static bool _anyHasHoles;
 
@@ -199,6 +198,8 @@ namespace Exerussus.AppCore.Signals
             }
 
             _any.Clear();
+            _depth = 0;
+            _cut = false;
             _anyDispatching = 0;
             _anyHasHoles = false;
         }
@@ -300,22 +301,24 @@ namespace Exerussus.AppCore.Signals
 #endif
         )
         {
-            bucket.Handlers.Add(handler);
-
 #if UNITY_EDITOR
+            var subscription = new Subscription(bucket, handler, callerFile, callerLine, callerMember);
+            bucket.Handlers.Add(subscription);
             EditorHook.Subscribed?.Invoke(bucket.Id, bucket.ActiveCount, callerFile, callerLine, callerMember);
-            return new Subscription(bucket, handler, callerFile, callerLine, callerMember);
 #else
-            return new Subscription(bucket, handler, null, 0, null);
+            var subscription = new Subscription(bucket, handler, null, 0, null);
+            bucket.Handlers.Add(subscription);
 #endif
+            return subscription;
         }
 
         /// <summary>Подписка на все сигналы подряд — для логов, аналитики, отладки.</summary>
         public static IDisposable SubscribeAll(Action<AppSignal> handler)
         {
             if (handler == null) throw new ArgumentNullException(nameof(handler));
-            _any.Add(handler);
-            return new Subscription(_any, handler);
+            var subscription = new Subscription(handler);
+            _any.Add(subscription);
+            return subscription;
         }
 
         /// <summary>Поднимает сигнал. Исключения обработчиков логируются и не прерывают рассылку.</summary>
@@ -363,6 +366,73 @@ namespace Exerussus.AppCore.Signals
 #endif
         )
         {
+            // Модули, поднимающие сигналы друг через друга, уронили бы стек, а с ним приложение: круг обрывается.
+            if (_cut) return;
+            if (_depth >= MaxDepth)
+            {
+                // Обрывается весь круг: обработчики выше по стеку продолжили бы его каждый со своей ветки, и вызовов было бы 2^64.
+                _cut = true;
+                _cutAgain = bucket != null && bucket.InCut;
+                MarkCircle();
+                _cutBucket = bucket != null && bucket.Dispatching > 0 && _anyDispatching == 0 ? bucket : null;
+                Debug.LogError($"[AppSignals] «{id}» поднят внутри {MaxDepth} вложенных рассылок — вероятно, сигналы вызывают друг друга по кругу. Рассылка прервана.");
+                return;
+            }
+
+            _depth++;
+            try
+            {
+                RaiseNested(bucket, id, arg
+#if UNITY_EDITOR
+                    , callerFile, callerLine, callerMember
+#endif
+                );
+            }
+            finally
+            {
+                // Круг размотан до сигнала, на котором его оборвали: дальше — уже не он (клик, который следом поднимает «close»).
+                // Второй обрыв того же круга значит, что обработчики выше запустили его снова: теперь — до самого верха, иначе
+                // k обработчиков на d сигналов дали бы k^d кругов.
+                if (--_depth == 0 || (_cut && !_cutAgain && _cutBucket != null && _cutBucket.Dispatching == 0))
+                {
+                    _cut = false;
+                    _cutBucket = null;
+                }
+                if (_depth == 0 && _circle.Count > 0) UnmarkCircle();
+            }
+        }
+
+        private const int MaxDepth = 64;
+        private static int _depth;
+        private static bool _cut;
+        private static bool _cutAgain;
+        private static readonly List<Bucket> _circle = new();
+
+        // Круг — сигналы, которые в стеке не по одному разу.
+        private static void MarkCircle()
+        {
+            foreach (var bucket in _buckets.Values)
+            {
+                if (bucket.Dispatching < 2 || bucket.InCut) continue;
+                bucket.InCut = true;
+                _circle.Add(bucket);
+            }
+        }
+
+        private static void UnmarkCircle()
+        {
+            for (var i = 0; i < _circle.Count; i++) _circle[i].InCut = false;
+            _circle.Clear();
+        }
+
+        private static Bucket _cutBucket;
+
+        private static void RaiseNested(Bucket bucket, string id, string arg
+#if UNITY_EDITOR
+            , string callerFile, int callerLine, string callerMember
+#endif
+        )
+        {
 #if UNITY_EDITOR
             List<string> errors = null;
             var countBefore = bucket?.ActiveCount ?? 0;
@@ -378,9 +448,9 @@ namespace Exerussus.AppCore.Signals
                     {
                         // Верхняя граница фиксируется: подписанные во время рассылки ждут следующей.
                         var count = bucket.Handlers.Count;
-                        for (var i = 0; i < count; i++)
+                        for (var i = 0; i < count && !_cut; i++)
                         {
-                            var handler = bucket.Handlers[i];
+                            var handler = bucket.Handlers[i]?.Handler;
                             if (handler == null) continue;
 
                             try { handler(arg); }
@@ -407,9 +477,9 @@ namespace Exerussus.AppCore.Signals
                     try
                     {
                         var count = _any.Count;
-                        for (var i = 0; i < count; i++)
+                        for (var i = 0; i < count && !_cut; i++)
                         {
-                            var handler = _any[i];
+                            var handler = _any[i]?.AnyHandler;
                             if (handler == null) continue;
 
                             try { handler(signal); }

@@ -25,6 +25,12 @@ namespace Exerussus.AppCore.Editor
 
         public const string DefaultPostfix = "__navigation";
 
+        /// <summary>Класс «назад» — свой у AppCore, аффиксы проекта на него не действуют.</summary>
+        public const string BackClassName = global::Exerussus.AppCore.Views.ViewTable.BackClass;
+
+        /// <summary>Класс кнопки-сигнала.</summary>
+        public const string SignalClassName = global::Exerussus.AppCore.Views.ViewTable.SignalClass;
+
         public static readonly Regex ValidClassRx = new(@"^[A-Za-z_][A-Za-z0-9_\-]*$", RegexOptions.Compiled);
 
         /// <summary>Допустимый id: латиница, цифры, «_» и «-», не пустой, без пробелов.</summary>
@@ -81,6 +87,7 @@ namespace Exerussus.AppCore.Editor
             var cls = ClassOf(s, kind, id);
             if (cls == null) return null;
             if (!ValidClassRx.IsMatch(cls)) return $"класс «{cls}» недопустим";
+            if (cls is global::Exerussus.AppCore.Views.ViewTable.BackClass or global::Exerussus.AppCore.Views.ViewTable.SignalClass) return $"класс «{cls}» занят самим AppCore («назад», сигнал)";
             foreach (var other in new[] { ViewKind.Page, ViewKind.Popup })
                 foreach (var existing in s.GetIds(other))
                     if (string.Equals(ClassOf(s, other, existing), cls, StringComparison.Ordinal))
@@ -92,7 +99,7 @@ namespace Exerussus.AppCore.Editor
         public static bool Register(ViewKind kind, string id)
         {
             id = (id ?? string.Empty).Trim();
-            var s = AppCoreAssets.EnsureNavigationSettings();
+            var s = AppCoreAssets.RequireNavigationSettings();
             if (s.GetIds(kind).Contains(id)) return false;
 
             var problem = CheckNewId(kind, id);
@@ -130,7 +137,7 @@ namespace Exerussus.AppCore.Editor
         /// <summary>Перезаписать записи навигации, <c>Navigation.uss</c> и <c>NavTargets.cs</c> из реестра.</summary>
         public static string Regenerate(NavigationSettings s = null)
         {
-            s ??= AppCoreAssets.EnsureNavigationSettings();
+            s ??= AppCoreAssets.RequireNavigationSettings();
             s.EditorSetEntries(BuildEntries(s));
             EditorUtility.SetDirty(s);
             AssetDatabase.SaveAssetIfDirty(s);
@@ -163,9 +170,9 @@ namespace Exerussus.AppCore.Editor
             AppendSection(sb, s, ViewKind.Page, "Pages (PageId)", "PageId");
             AppendSection(sb, s, ViewKind.Popup, "Popups (PopupId)", "PopupId");
 
-            var (prefix, postfix) = Affixes(s, ViewKind.Page);
+            // Имя «назад» от аффиксов проекта не зависит: раннер знает только его.
             sb.AppendLine("/* ----- standard navigation classes (always present) ----- */");
-            sb.Append('.').Append(Compose(prefix, postfix, BackTargetId)).AppendLine(" {");
+            sb.Append('.').Append(global::Exerussus.AppCore.Views.ViewTable.BackClass).AppendLine(" {");
             sb.AppendLine("}");
 
             var changed = AppCoreAssets.WriteTextIfChanged(AppCorePaths.NavigationUssPath, sb.ToString());

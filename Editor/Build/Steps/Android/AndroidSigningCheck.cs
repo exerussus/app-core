@@ -78,11 +78,15 @@ namespace Exerussus.AppCore.Editor.Build
             }
         }
 
+        // Правила командной строки Windows: косые перед кавычкой (и перед закрывающей) удваиваются.
+        private static string Escape(string arg) =>
+            System.Text.RegularExpressions.Regex.Replace(arg ?? "", @"(\\*)(""|$)", m => m.Groups[1].Value + m.Groups[1].Value + (m.Groups[2].Length > 0 ? "\\\"" : ""));
+
         /// <summary>Запуск keytool; вывод (stdout + stderr) — в output; ответ на английском, чтобы разбирать ошибки.</summary>
         public static int Exec(string file, out string output, params string[] args)
         {
             var line = new StringBuilder();
-            foreach (var a in args) line.Append(line.Length == 0 ? "" : " ").Append('"').Append(a.Replace("\"", "\\\"")).Append('"');
+            foreach (var a in args) line.Append(line.Length == 0 ? "" : " ").Append('"').Append(Escape(a)).Append('"');
             var psi = new ProcessStartInfo(file, line.ToString())
             {
                 UseShellExecute = false,
@@ -94,7 +98,7 @@ namespace Exerussus.AppCore.Editor.Build
             using (var p = Process.Start(psi))
             {
                 var err = p.StandardError.ReadToEndAsync();
-                var outText = p.StandardOutput.ReadToEnd();
+                var outText = p.StandardOutput.ReadToEndAsync();
                 if (!p.WaitForExit(30000))
                 {
                     try
@@ -109,7 +113,7 @@ namespace Exerussus.AppCore.Editor.Build
                     return -1;
                 }
 
-                output = outText + err.Result;
+                output = (outText.Wait(5000) ? outText.Result : "") + (err.Wait(5000) ? err.Result : "");
                 return p.ExitCode;
             }
         }

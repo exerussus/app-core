@@ -44,10 +44,22 @@ namespace Exerussus.AppCore.Views
             if (IsBuilt) return true;
             if (tree == null) return false;
 
-            Root = CreateRoot(name);
-            tree.CloneTree(Root);
-            ResolveLayers(name);
-            return true;
+            // Исключение конструктора своего элемента не должно оставить обёртку наполовину построенной: вторая попытка
+            // показала бы затемнение без кнопок.
+            try
+            {
+                Root = CreateRoot(name);
+                tree.CloneTree(Root);
+                ResolveLayers(name);
+                return true;
+            }
+            catch
+            {
+                Root = null;
+                Full = null;
+                Safe = null;
+                throw;
+            }
         }
 
         /// <summary>

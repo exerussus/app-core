@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+using Exerussus.AppCore.Internal;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Cursor = UnityEngine.Cursor;
@@ -36,9 +39,6 @@ namespace Exerussus.AppCore.Deck
         private int _focusFrame = -1;
         private int _refocusFrame = -1;
 
-        private bool _cursorCaptured;
-        private CursorLockMode _restoreLock;
-        private bool _restoreVisible;
 
         private DeckBuiltinMetrics _builtinMetrics;
 
@@ -46,8 +46,8 @@ namespace Exerussus.AppCore.Deck
         private Rect _safeSeen;
         private int _safeScreenW, _safeScreenH;
         private float _safePanelW, _safePanelH;
-        private float _metricsClock;
-        private float _metricsNext;
+        private double _metricsClock;
+        private double _metricsNext;
 
         public static DeckHost Create(DeckSettings settings)
         {
@@ -70,9 +70,10 @@ namespace Exerussus.AppCore.Deck
             DeckBuiltinTabs.Register(settings);
 
             AppDeck.TargetChanged += host.OnTargetChanged;
-            AppRunner.GlobalsReset += host.ForgetCursor;
+            AppRunner.GlobalsReset += AppDeck.OnAppRestarted;
 
             host._builtinMetrics = new DeckBuiltinMetrics(AppDeck.BuiltinOwner);
+            AppRunner.GlobalsReset += host._builtinMetrics.OnAppRestarted;
             host._builtinMetrics.Register();
 
             go.SetActive(true);
@@ -106,7 +107,19 @@ namespace Exerussus.AppCore.Deck
 
         public bool IsOpen => _open;
 
-        public bool IsTyping => _open && _window?.ActiveTab != null && _window.ActiveTab.IsTyping;
+        public bool IsTyping
+        {
+            get
+            {
+                // Опрашивает ввод игры каждый кадр: упавшая вкладка не должна его остановить.
+                try { return _open && _window?.ActiveTab != null && _window.ActiveTab.IsTyping; }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    return false;
+                }
+            }
+        }
 
         /// <summary>Окно закрылось в этом кадре — игра ещё не должна реагировать на ту же клавишу (Escape).</summary>
         public bool ClosedThisFrame => _closedFrame == Time.frameCount;
@@ -126,11 +139,19 @@ namespace Exerussus.AppCore.Deck
                 {
                     _root = root;
                     PrepareRoot(root);
-                    if (_hud != null) root.Add(_hud);
-                    root.Add(_window);
+                    try
+                    {
+                        if (_hud != null) root.Add(_hud);
+                        root.Add(_window);
+                        return;
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Движок освободил прежнее дерево вместе с корнем (Live Reload окна Game): окно строится заново.
+                        AbandonWindow();
+                    }
                 }
-
-                return;
+                else return;
             }
 
             _root = root;
@@ -191,30 +212,88 @@ namespace Exerussus.AppCore.Deck
 
         // ---------------------------------------------------------------- открыть / закрыть
 
+        /// <summary>
+        /// Просьба открыть или закрыть. Из колбэка вкладки или слушателя <see cref="AppDeck.OpenChanged"/> — выполнится сразу
+        /// после текущего переключения: каждый слушатель видит события по порядку, и последнее совпадает с окном на экране.
+        /// </summary>
         public void SetOpen(bool open)
         {
             _wantOpen = open;
-            if (_window == null || open == _open) return;
+            if (_window == null || _switching) return;
 
+            _switching = true;
+            try
+            {
+                for (var i = 0; _open != _wantOpen; i++)
+                {
+                    if (i == MaxSwitches)
+                    {
+                        _wantOpen = _open;
+                        Debug.LogError("[AppDeck] Окно открывают и закрывают из собственных колбэков по кругу — оставлено как есть.");
+                        break;
+                    }
+
+                    Switch(_wantOpen);
+                }
+            }
+            finally
+            {
+                _switching = false;
+            }
+        }
+
+        private const int MaxSwitches = 8;
+        private bool _switching;
+
+        private void Switch(bool open)
+        {
             _open = open;
             _window.style.display = open ? DisplayStyle.Flex : DisplayStyle.None;
 
             if (open)
             {
-                _window.OnOpened();
+                CaptureCursor();
+                try { _window.OnOpened(); }
+                catch (Exception e) { Debug.LogException(e); }   // курсор уже забран: игра обязана узнать, что окно открыто
                 // фокус — в следующем кадре: в этом ещё летит событие клавиши открытия
                 _focusFrame = Time.frameCount + 1;
-                CaptureCursor();
             }
             else
             {
-                _window.OnClosed();
                 _closedFrame = Time.frameCount;
-                _window.focusController?.focusedElement?.Blur();
                 ReleaseCursor();
+                _window.OnClosed();
+                // Потеря фокуса и отсоединение зовут колбэки вкладок: их сбой не вправе отнять у игры OpenChanged.
+                try { _window.focusController?.focusedElement?.Blur(); }
+                catch (Exception e) { Debug.LogException(e); }
+
+                try { CloseMenus(); }
+                catch (Exception e) { Debug.LogException(e); }
             }
 
             AppDeck.RaiseOpenChanged(open);
+        }
+
+        /// <summary>
+        /// Выпадающие меню живут в самом корне панели (visualTree), рядом с корнем рендерера, и вместе с окном не прячутся:
+        /// раскрытый список остался бы поверх игры и ел её ввод. Меню закрывается само, когда его поле отсоединяют от панели.
+        /// </summary>
+        private void CloseMenus()
+        {
+            VisualElement tree = _root?.panel?.visualTree;
+            VisualElement tab = _window.ActiveTab?.Root;
+            if (tree == null || tab?.parent == null) return;
+
+            // Панель своя: кроме ветки с корнем рендерера в ней бывают только меню.
+            var hasMenu = false;
+            for (var i = 0; i < tree.childCount && !hasMenu; i++)
+                hasMenu = tree[i] != _root && !tree[i].Contains(_root) && tree[i] != _hud && tree[i] != _window;
+            if (!hasMenu) return;
+
+            VisualElement parent = tab.parent;
+            int index = parent.IndexOf(tab);
+            try { tab.RemoveFromHierarchy(); }
+            finally { parent.Insert(index, tab); }
         }
 
         public void SetLayout(DeckLayout layout) => _window?.SetLayout(layout);
@@ -225,52 +304,49 @@ namespace Exerussus.AppCore.Deck
 
         private void OnTargetChanged(DeckTarget target) => _window?.SetTarget(target);
 
+        private void AbandonWindow()
+        {
+            bool wasOpen = _open;
+            IReadOnlyList<DeckTab> tabs = AppDeck.Tabs;
+            for (var i = 0; i < tabs.Count; i++) _window.OnTabRemoved(tabs[i]);
+            _window = null;
+            _hud = null;
+            _safeScreenW = _safeScreenH = 0;   // новому окну отступы безопасной зоны ставятся заново
+            _open = _wantOpen = false;
+            if (!wasOpen) return;
+            ReleaseCursor();
+            AppDeck.RaiseOpenChanged(false);
+        }
+
         // ---------------------------------------------------------------- курсор
 
         private void CaptureCursor()
         {
             if (_settings != null && !_settings.UnlockCursor) return;
 
-            _restoreLock = Cursor.lockState;
-            _restoreVisible = Cursor.visible;
-            _cursorCaptured = true;
+            AppCursor.Hold();
             EnforceCursor();
         }
 
-        /// <summary>Игра могла захватить курсор, пока окно открыто (смена страницы) — запоминаем её желание и держим свободным.</summary>
+        /// <summary>Игра могла захватить курсор сама, мимо AppCore, пока окно открыто, — запоминаем её желание и держим свободным.</summary>
         private void EnforceCursor()
         {
-            if (!_cursorCaptured) return;
+            if (!AppCursor.IsHeld) return;
 
             if (Cursor.lockState != CursorLockMode.None)
             {
-                _restoreLock = Cursor.lockState;
+                AppCursor.Set(Cursor.lockState, AppCursor.Visible);
                 Cursor.lockState = CursorLockMode.None;
             }
 
+            if (Cursor.visible) return;
+            AppCursor.Set(AppCursor.Lock, false);
+
             // курсор рисует проект (свой, поверх всего) — системную стрелку не показываем
-            if (!Cursor.visible && !AppDeck.HardwareCursorHidden)
-            {
-                _restoreVisible = false;
-                Cursor.visible = true;
-            }
+            if (!AppDeck.HardwareCursorHidden) Cursor.visible = true;
         }
 
-        /// <summary>Курсор, который вернётся при закрытии, — свободный: прошлая сессия разобрана перезапуском.</summary>
-        private void ForgetCursor()
-        {
-            _restoreLock = CursorLockMode.None;
-            _restoreVisible = true;
-        }
-
-        private void ReleaseCursor()
-        {
-            if (!_cursorCaptured) return;
-
-            _cursorCaptured = false;
-            Cursor.lockState = _restoreLock;
-            Cursor.visible = _restoreVisible;
-        }
+        private static void ReleaseCursor() => AppCursor.Release();
 
         // ---------------------------------------------------------------- кадр
 
@@ -298,15 +374,15 @@ namespace Exerussus.AppCore.Deck
 
             if (_open)
             {
-                if (DeckInput.EscapePressed && (_window.ActiveTab == null || !_window.ActiveTab.HandleEscape())) SetOpen(false);
+                if (DeckInput.EscapePressed && !_window.HandleEscape()) SetOpen(false);
             }
 
             if (_open)
             {
                 EnforceCursor();
 
-                if (Time.frameCount == _focusFrame) _window.ActiveTab?.Focus();
-                else if (Time.frameCount == _refocusFrame) _window.ActiveTab?.Refocus();
+                if (Time.frameCount == _focusFrame) _window.FocusTab(false);
+                else if (Time.frameCount == _refocusFrame) _window.FocusTab(true);
 
                 _window.Tick(dt);
             }
@@ -412,7 +488,8 @@ namespace Exerussus.AppCore.Deck
         private void OnDestroy()
         {
             AppDeck.TargetChanged -= OnTargetChanged;
-            AppRunner.GlobalsReset -= ForgetCursor;
+            AppRunner.GlobalsReset -= AppDeck.OnAppRestarted;
+            if (_builtinMetrics != null) AppRunner.GlobalsReset -= _builtinMetrics.OnAppRestarted;
             _builtinMetrics?.Dispose();
             if (_renderer != null) _renderer.UnregisterUIReloadCallback(OnUIReload);
 

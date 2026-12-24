@@ -77,6 +77,9 @@ namespace Exerussus.Nexus.Pages.App
                 }
             }
 
+            /// <summary>Папка версии пуста («/» — тоже: слэши по краям отбрасываются).</summary>
+            public bool HasNoVersion => (versionFolder ?? "").Trim('/', '\\', ' ').Length == 0;
+
             /// <summary>Старый единый шаблон «a/b/c» → главная папка «a/b» + папка версии «c». true — перенесено.</summary>
             public bool MigrateLegacyPrefix()
             {
@@ -111,6 +114,16 @@ namespace Exerussus.Nexus.Pages.App
                 ctx.Log("S3: заливка пропущена — " + msg);
                 Debug.LogWarning("[Build] S3: заливка пропущена — " + msg);
                 return;
+            }
+
+            // sync приводит папку к содержимому этой сборки: без версии в пути он стёр бы все прежние.
+            if (s.mirror && s.uploadFolder && !(ctx.OutputIsSingleFile && File.Exists(ctx.OutputPath)))
+            {
+                if (s.HasNoVersion)
+                    throw new InvalidOperationException("папка версии пуста: в режиме sync заливка стёрла бы все версии в главной папке.");
+                var empty = BuildTokens.EmptyToken(s.versionFolder, ctx);
+                if (empty != null)
+                    throw new InvalidOperationException($"папка версии «{s.versionFolder}»: у {empty} нет значения — в режиме sync заливка стёрла бы другие версии.");
             }
 
             var rclone = Rclone.Executable(creds);
@@ -264,6 +277,9 @@ namespace Exerussus.Nexus.Pages.App
                         "1a2b3c4", "<профиль>", EditorUserBuildSettings.activeBuildTarget.ToString(), DateTime.Now);
                     preview.text = $"Будет: {Or(s.bucket, "<бакет>")}/{ResolvePrefix(template, expanded)}/  ·  {BuildTokens.Help}";
                     NexusClass.SetFg(preview, NexusToken.TextFaint);
+                    if (!s.mirror || !s.uploadFolder || !s.HasNoVersion) return;
+                    preview.text = "Папка версии пуста: в режиме sync заливка стёрла бы все версии в главной папке — шаг откажет.";
+                    NexusClass.SetFg(preview, NexusToken.Error);
                 }
                 catch (Exception ex)
                 {
@@ -289,11 +305,11 @@ namespace Exerussus.Nexus.Pages.App
 
             // --- что ---
             root.Add(Section(kit, "Что заливать"));
-            root.Add(kit.Check("Папку сборки", s.uploadFolder, v => { s.uploadFolder = v; changed(); }));
+            root.Add(kit.Check("Папку сборки", s.uploadFolder, v => { s.uploadFolder = v; changed(); UpdatePreview(); }));
             root.Add(kit.Check("Zip-архив (шаг Zip должен стоять раньше)", s.uploadZip, v => { s.uploadZip = v; changed(); }));
             root.Add(kit.Labeled("Режим", kit.Dropdown(null,
                 new List<string> { "sync — точная копия (лишнее в папке бакета удаляется)", "copy — только добавить и перезаписать" },
-                s.mirror ? 0 : 1, i => { s.mirror = i == 0; changed(); }), 130f));
+                s.mirror ? 0 : 1, i => { s.mirror = i == 0; changed(); UpdatePreview(); }), 130f));
             root.Add(new Label("Исключить из папки (маска на строку, * и ?):"));
             var masks = kit.Context.Ui.Input(s.excludeMasks, v => { s.excludeMasks = v; changed(); });
             masks.multiline = true;

@@ -48,6 +48,10 @@ namespace Exerussus.AppCore.Deck
         private readonly int[] _repeat;
         private readonly int[] _counts = new int[TypeCount];
 
+        // Предел по объёму: записей может быть мало, а каждая — мегабайты (дамп, ответ сервера).
+        private const long MaxChars = 8 * 1024 * 1024;
+        private long _chars;
+
         private long _next;
         private long _oldest;
 
@@ -106,11 +110,10 @@ namespace Exerussus.AppCore.Deck
             int i = (int)(_next & _mask);
 
             // вытесняем самую старую: её вклад в счётчики уходит вместе с ней
-            if (_next - _oldest >= Capacity)
-            {
-                _counts[_type[i]] -= _repeat[i];
-                _oldest++;
-            }
+            if (_next - _oldest >= Capacity) Evict();
+
+            _chars += message.Length + (stack?.Length ?? 0);
+            while (_chars > MaxChars && _oldest < _next) Evict();
 
             _message[i] = message;
             _stack[i] = stack;
@@ -125,8 +128,20 @@ namespace Exerussus.AppCore.Deck
             Version++;
         }
 
+        private void Evict()
+        {
+            int i = (int)(_oldest & _mask);
+            _counts[_type[i]] -= _repeat[i];
+            _chars -= _message[i].Length + (_stack[i]?.Length ?? 0);
+            _message[i] = null;
+            _stack[i] = null;
+            _head[i] = null;
+            _oldest++;
+        }
+
         public void Clear()
         {
+            _chars = 0;
             for (int i = 0; i < Capacity; i++)
             {
                 _message[i] = null;

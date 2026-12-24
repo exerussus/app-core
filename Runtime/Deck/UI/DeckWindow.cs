@@ -234,7 +234,7 @@ namespace Exerussus.AppCore.Deck
             for (var i = 0; i < tabs.Count; i++)
             {
                 DeckTab tab = tabs[i];
-                var button = new Button(() => ShowTab(tab)) { text = tab.Title };
+                var button = new Button(() => ShowTab(tab)) { text = TitleOf(tab) };
                 button.AddToClassList("appdeck__tab");
                 _tabsBar.Add(button);
                 _tabButtons.Add(button);
@@ -252,6 +252,17 @@ namespace Exerussus.AppCore.Deck
             HighlightActive();
         }
 
+        // Подпись — свойство проекта (локализация, сервис): её сбой не вправе оставить консоль без остальных вкладок.
+        private static string TitleOf(DeckTab tab)
+        {
+            try { return tab.Title; }
+            catch (System.Exception e)
+            {
+                Report(tab, "Title", e);
+                return tab.Id;
+            }
+        }
+
         public void ShowTab(string tabId)
         {
             SyncTabs();
@@ -266,11 +277,19 @@ namespace Exerussus.AppCore.Deck
 
             if (_active != null && _active.IsBuilt)
             {
-                _active.Root.style.display = DisplayStyle.None;
-                if (_active.IsVisible)
+                DeckTab leaving = _active;
+                leaving.Root.style.display = DisplayStyle.None;
+                Hide(leaving);
+
+                // OnHide сам показал другую вкладку (последняя просьба главнее) или снял эту.
+                if (_active != leaving && _active != null) return;
+                if (!Contains(AppDeck.Tabs, tab))
                 {
-                    _active.IsVisible = false;
-                    _active.OnHide();
+                    // Цель сняли из OnHide прежней вкладки: её саму уже спрятали, вернуть её — дело ближайшей сверки.
+                    _wantedTab = leaving.Id;
+                    _active = null;
+                    _tabsVersion = -1;
+                    return;
                 }
             }
 
@@ -284,24 +303,37 @@ namespace Exerussus.AppCore.Deck
                 root.AddToClassList("appdeck__tab-root");
                 root.style.flexGrow = 1;
                 _body.Add(root);
+                tab.IsBroken = false;
                 tab.Root = root;
-                tab.Build(root);
+                try { tab.Build(root); }
+                catch (System.Exception e)
+                {
+                    // недостроенная вкладка не вправе ни сорвать открытие окна, ни получать дальше колбэки
+                    tab.IsBroken = true;
+                    Report(tab, "Build", e);
+                    root.Clear();
+                    root.Add(new Label($"Вкладка «{tab.Id}» не построилась: {e.GetType().Name}: {e.Message}"));
+                }
+
+                // Build сам показал другую вкладку или снял эту.
+                if (_active != tab)
+                {
+                    if (tab.Root != null) tab.Root.style.display = DisplayStyle.None;
+                    return;
+                }
             }
 
             tab.Root.style.display = DisplayStyle.Flex;
 
             // OnShow/OnHide — только при открытом окне и ровно по разу
-            if (_isOpen && !tab.IsVisible)
-            {
-                tab.IsVisible = true;
-                tab.OnShow();
-            }
+            if (_isOpen) Show(tab);
 
             HighlightActive();
         }
 
         public void OnTabRemoved(DeckTab tab)
         {
+            Hide(tab);   // пока вёрстка на месте: вкладка отписывается в OnHide от того, на что подписалась в OnShow
             if (tab.IsBuilt)
             {
                 tab.Root.RemoveFromHierarchy();
@@ -309,7 +341,6 @@ namespace Exerussus.AppCore.Deck
             }
 
             tab.IsVisible = false;
-            tab.Dispose();
 
             if (_active == tab) _active = null;
             _tabsVersion = -1;
@@ -350,23 +381,62 @@ namespace Exerussus.AppCore.Deck
             _isOpen = true;
             SyncTabs();
 
-            if (_active != null && _active.IsBuilt && !_active.IsVisible)
-            {
-                _active.IsVisible = true;
-                _active.OnShow();
-            }
+            if (_active != null && _active.IsBuilt) Show(_active);
         }
 
         public void OnClosed()
         {
             _isOpen = false;
 
-            if (_active != null && _active.IsVisible)
+            if (_active != null) Hide(_active);
+        }
+
+        // Вкладка — код проекта: её сбой не вправе оставить игру без курсора и ввода, окно — без закрытия, а кадр — без метрик.
+
+        private static void Show(DeckTab tab)
+        {
+            if (tab.IsVisible || tab.IsBroken) return;
+            tab.IsVisible = true;
+            tab.IsTickOff = false;
+            try { tab.OnShow(); }
+            catch (System.Exception e) { Report(tab, "OnShow", e); }
+        }
+
+        private static void Hide(DeckTab tab)
+        {
+            if (!tab.IsVisible) return;
+            tab.IsVisible = false;
+            try { tab.OnHide(); }
+            catch (System.Exception e) { Report(tab, "OnHide", e); }
+        }
+
+        /// <summary>Escape: <c>true</c> — вкладка обработала сама, окно не закрывать.</summary>
+        public bool HandleEscape()
+        {
+            DeckTab tab = _active;
+            if (tab == null || tab.IsBroken) return false;
+            try { return tab.HandleEscape(); }
+            catch (System.Exception e)
             {
-                _active.IsVisible = false;
-                _active.OnHide();
+                Report(tab, "HandleEscape", e);
+                return false;
             }
         }
+
+        public void FocusTab(bool refocus)
+        {
+            DeckTab tab = _active;
+            if (tab == null || tab.IsBroken) return;
+            try
+            {
+                if (refocus) tab.Refocus();
+                else tab.Focus();
+            }
+            catch (System.Exception e) { Report(tab, "Focus", e); }
+        }
+
+        private static void Report(DeckTab tab, string stage, System.Exception e) =>
+            AppDeck.Print($"Вкладка «{tab.Id}»: {stage} упал: {e.GetType().Name}: {e.Message}", DeckLogType.Error, e.ToString());
 
         /// <summary>Подставить аргумент в строку консоли (если вкладка консоли построена).</summary>
         public bool InsertArgument(string text)
@@ -383,7 +453,16 @@ namespace Exerussus.AppCore.Deck
         public void Tick(float deltaTime)
         {
             SyncTabs();
-            if (_active != null && _active.IsVisible) _active.Tick(deltaTime);
+            if (_active == null || !_active.IsVisible || _active.IsTickOff) return;
+
+            DeckTab tab = _active;   // вкладка вправе снять себя в своём Tick
+            try { tab.Tick(deltaTime); }
+            catch (System.Exception e)
+            {
+                // раз в кадр одно и то же исключение залило бы лог: до следующего показа вкладка стоит
+                tab.IsTickOff = true;
+                Report(tab, "Tick", e);
+            }
         }
 
     }

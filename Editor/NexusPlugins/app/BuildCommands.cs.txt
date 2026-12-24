@@ -45,7 +45,16 @@ namespace Exerussus.Nexus.Pages.App
         static BuildCommands()
         {
             // После перезагрузки домена (смена профиля) CLI-сборка ещё идёт — ждём её итог.
-            if (!string.IsNullOrEmpty(SessionState.GetString(RunningKey, ""))) Listen(true);
+            if (string.IsNullOrEmpty(SessionState.GetString(RunningKey, ""))) return;
+            Listen(true);
+            EditorApplication.delayCall += DropLost;
+        }
+
+        // Домен перезагрузился между app.build и стартом сборки: запрос жил только в памяти, и флаг не снял бы никто.
+        private static void DropLost()
+        {
+            if (_queued != null || BuildRunner.IsBusy || string.IsNullOrEmpty(SessionState.GetString(RunningKey, ""))) return;
+            Done(false, "Сборка не начата: домен перезагружен до её старта. Повторите app.build.");
         }
 
         private static string UserPath(string file) => Path.GetFullPath(Path.Combine(GitInfo.ProjectRoot, UserDir, file));
@@ -78,6 +87,8 @@ namespace Exerussus.Nexus.Pages.App
             }
 
             var config = JsonStore.Load<BuildConfig>(AppCorePaths.BuildConfigPath);
+            if (JsonStore.IsBroken(AppCorePaths.BuildConfigPath))
+                throw new NexusCommandException($"{AppCorePaths.BuildConfigPath} не читается (конфликт слияния?) — почините файл.", NexusCommandContext.Exit.Failed);
             config.Migrate();
             var git = GitInfo.Read(config.hashLength, true);
             if (git.DirtyKnown && git.IsDirty && !ctx.Flag("allow-dirty"))

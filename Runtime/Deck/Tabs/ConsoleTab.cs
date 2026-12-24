@@ -357,17 +357,26 @@ namespace Exerussus.AppCore.Deck
             _detailsScroll.scrollOffset = Vector2.zero;
         }
 
+        // Раскладка мегабайтной строки остановила бы кадр на секунды; «Копировать» отдаёт запись целиком.
+        private const int MaxDetails = 16 * 1024;
+
+        private static void AppendCut(StringBuilder sb, string text)
+        {
+            if (text.Length <= MaxDetails) sb.Append(text);
+            else sb.Append(text, 0, MaxDetails).Append("\n… показано ").Append(MaxDetails).Append(" из ").Append(text.Length).Append(" символов, целиком — «Копировать»");
+        }
+
         private static string DetailsOf(LogBuffer log, long seq)
         {
             string message = log.MessageOf(seq);
             string stack = log.StackOf(seq);
             int repeat = log.RepeatOf(seq);
 
-            var sb = new StringBuilder(message.Length + (stack?.Length ?? 0) + 32);
-            sb.Append(message);
+            var sb = new StringBuilder(Mathf.Min(message.Length, MaxDetails) + Mathf.Min(stack?.Length ?? 0, MaxDetails) + 128);
+            AppendCut(sb, message);
             if (repeat > 1) sb.Append("\n\n×").Append(repeat).Append(", последний — кадр ").Append(log.FrameOf(seq));
             else sb.Append("\n\nКадр ").Append(log.FrameOf(seq));
-            if (!string.IsNullOrEmpty(stack)) sb.Append("\n\n").Append(stack);
+            if (!string.IsNullOrEmpty(stack)) AppendCut(sb.Append("\n\n"), stack);
             return sb.ToString();
         }
 

@@ -558,8 +558,14 @@ namespace Exerussus.AppCore.Analytics.Reports
 
         private static void Replace(string temp, string path)
         {
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(temp, path);
+            if (!File.Exists(path))
+            {
+                File.Move(temp, path);
+                return;
+            }
+
+            // Не «удалить и перенести»: удаление занятого файла Windows откладывает, перенос падает, и нет ни старого, ни нового.
+            File.Replace(temp, path, null);
         }
 
         private static void TryDelete(string path)

@@ -83,6 +83,11 @@ namespace Exerussus.AppCore.Deck
 
             _viewport.RegisterCallback<GeometryChangedEvent>(OnViewportGeometry);
             RegisterCallback<WheelEvent>(OnWheel);
+            RegisterCallback<PointerDownEvent>(OnTouchDown, TrickleDown.TrickleDown);
+            RegisterCallback<PointerMoveEvent>(OnTouchMove);
+            RegisterCallback<PointerUpEvent>(OnTouchEnd, TrickleDown.TrickleDown);
+            RegisterCallback<PointerCancelEvent>(OnTouchCancel);
+            RegisterCallback<PointerLeaveEvent>(OnTouchLeave);
         }
 
         /// <summary>Высота строки в точках. Все строки одной высоты — на этом держится виртуализация.</summary>
@@ -297,6 +302,7 @@ namespace Exerussus.AppCore.Deck
                     row.AddToClassList(RowUssClass);
                     row.userData = r;
                     row.RegisterCallback<PointerDownEvent>(OnRowPointerDown);
+                    row.RegisterCallback<PointerUpEvent>(OnRowPointerUp);
                     PlaceRow(row, r);
                     row.style.visibility = Visibility.Hidden;
                     _bound[r] = -1;
@@ -359,6 +365,60 @@ namespace Exerussus.AppCore.Deck
             evt.StopPropagation();
         }
 
+        // Прокрутка пальцем: колеса на телефоне нет, а ползунок узкий.
+        private const float TouchSlop = 8f;
+        private int _touchId = -1;
+        private float _touchY;
+        private bool _touchScrolls;
+
+        /// <summary>Последнее касание листало список: его отпускание — не нажатие. Держится до следующего касания.</summary>
+        internal bool TouchScrolled { get; private set; }
+
+        // Палец ушёл со списка: отпускание снаружи сюда не придёт, а следующее касание получит тот же номер.
+        private void OnTouchLeave(PointerLeaveEvent evt)
+        {
+            if (evt.pointerId == _touchId) _touchId = -1;
+        }
+
+        private void OnTouchDown(PointerDownEvent evt)
+        {
+            if (evt.pointerType != UnityEngine.UIElements.PointerType.touch || (_touchId >= 0 && _touchId != evt.pointerId && !evt.isPrimary)) return;
+            if (evt.target is VisualElement hit && _scroller.Contains(hit)) return;
+
+            _touchId = evt.pointerId;
+            _touchY = evt.position.y;
+            _touchScrolls = false;
+            TouchScrolled = false;
+        }
+
+        private void OnTouchMove(PointerMoveEvent evt)
+        {
+            if (evt.pointerId != _touchId) return;
+
+            float delta = _touchY - evt.position.y;
+            if (!_touchScrolls && Mathf.Abs(delta) < TouchSlop) return;
+
+            _touchScrolls = true;
+            TouchScrolled = true;
+            _touchY = evt.position.y;
+            if (MaxOffset <= 0f) return;
+
+            _offset = Mathf.Clamp(_offset + delta, 0f, MaxOffset);
+            UpdateStick();
+            SyncScroller();
+            Refresh(false);
+        }
+
+        private void OnTouchEnd(PointerUpEvent evt)
+        {
+            if (evt.pointerId == _touchId) _touchId = -1;
+        }
+
+        private void OnTouchCancel(PointerCancelEvent evt)
+        {
+            if (evt.pointerId == _touchId) _touchId = -1;
+        }
+
         private void UpdateStick()
         {
             bool atEnd = _offset >= MaxOffset - 0.5f;
@@ -368,9 +428,20 @@ namespace Exerussus.AppCore.Deck
             StickChanged?.Invoke(atEnd);
         }
 
+        // Мышь выбирает нажатием, палец — отпусканием: иначе выбор менялся бы от каждой прокрутки.
         private void OnRowPointerDown(PointerDownEvent evt)
         {
-            if (!_selectable || evt.button != 0 || !(evt.currentTarget is VisualElement row) || !(row.userData is int r)) return;
+            if (evt.pointerType != UnityEngine.UIElements.PointerType.touch && evt.button == 0) ToggleRow(evt.currentTarget);
+        }
+
+        private void OnRowPointerUp(PointerUpEvent evt)
+        {
+            if (evt.pointerType == UnityEngine.UIElements.PointerType.touch && !TouchScrolled) ToggleRow(evt.currentTarget);
+        }
+
+        private void ToggleRow(object target)
+        {
+            if (!_selectable || !(target is VisualElement row) || !(row.userData is int r)) return;
             if (r < 0 || r >= _bound.Length || _bound[r] < 0) return;
 
             SetSelected(_bound[r] == _selected ? -1 : _bound[r]);

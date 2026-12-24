@@ -38,18 +38,16 @@ namespace Exerussus.AppCore.Audio.Editor
         internal static bool EnsurePreloaded(SoundSettings settings)
         {
             UnityEngine.Object[] current = PlayerSettings.GetPreloadedAssets();
+
+            // Уже на месте — список не переписываем: пустая запись может быть чужим ассетом, чей скрипт сейчас выключен define.
+            if (System.Array.IndexOf(current, settings) >= 0) return false;
             var list = new List<UnityEngine.Object>(current.Length + 1);
             var present = false;
             var dirty = false;
 
             foreach (UnityEngine.Object asset in current)
             {
-                if (asset == null)
-                {
-                    dirty = true;
-                    continue;
-                }
-
+                // пустые записи остаются: чей это ассет и почему он сейчас не грузится, отсюда не видно
                 if (asset == settings) present = true;
                 list.Add(asset);
             }

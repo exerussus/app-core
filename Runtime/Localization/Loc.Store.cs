@@ -105,11 +105,17 @@ namespace Exerussus.AppCore.Localization
             form = f == 0 ? null : LocSlots.Forms[f - 1];
         }
 
-        private static void ClearValues() => Array.Clear(_values, 0, _values.Length);
+        private static void ClearValues()
+        {
+            lock (KeyIds) Array.Clear(_values, 0, _values.Length);
+        }
 
         /// <summary>Есть ли у ключа хоть одно значение.</summary>
-        private static bool TryKeyId(string key, out int id) =>
-            KeyIds.TryGetValue(key, out id) && _values[id] != null;
+        /// <remarks>Под замком <see cref="Intern"/>: словарь и массив значений может растить фоновый поток.</remarks>
+        private static bool TryKeyId(string key, out int id)
+        {
+            lock (KeyIds) return KeyIds.TryGetValue(key, out id) && _values[id] != null;
+        }
 
         private static bool TryGetSlot(SlotValue[] values, int slot, out string text)
         {
@@ -125,21 +131,42 @@ namespace Exerussus.AppCore.Localization
         }
 
         /// <summary>Ставит значение слота; возвращает прежнее. Только сборка таблицы — массив растёт на один.</summary>
-        private static string SetSlot(int id, int slot, string text)
+        /// <param name="expected">Сколько значений у ключа в этом слое: место берётся сразу, а не по одному на язык.</param>
+        private static string SetSlot(int id, int slot, string text, int expected = 1)
+        {
+            // Рост массива в Intern с другого потока скопировал бы его без этой записи.
+            lock (KeyIds) return SetSlotCore(id, slot, text, expected);
+        }
+
+        // Свободное место в массиве значений: такого слота не бывает, чтение его не находит.
+        private const int EmptySlot = -1;
+
+        private static string SetSlotCore(int id, int slot, string text, int expected)
         {
             var values = _values[id];
             if (values == null)
             {
-                _values[id] = new[] { new SlotValue { Slot = slot, Text = text } };
+                values = _values[id] = new SlotValue[Math.Max(1, expected)];
+                values[0] = new SlotValue { Slot = slot, Text = text };
+                for (var i = 1; i < values.Length; i++) values[i].Slot = EmptySlot;
                 return null;
             }
 
+            var free = -1;
+
             for (var i = 0; i < values.Length; i++)
             {
+                if (free < 0 && values[i].Slot == EmptySlot) free = i;
                 if (values[i].Slot != slot) continue;
                 var previous = values[i].Text;
                 values[i].Text = text;
                 return previous;
+            }
+
+            if (free >= 0)
+            {
+                values[free] = new SlotValue { Slot = slot, Text = text };
+                return null;
             }
 
             Array.Resize(ref values, values.Length + 1);
@@ -151,6 +178,11 @@ namespace Exerussus.AppCore.Localization
         /// <summary>Снимает значение слота; возвращает снятое или null.</summary>
         private static string RemoveSlot(int id, int slot)
         {
+            lock (KeyIds) return RemoveSlotCore(id, slot);
+        }
+
+        private static string RemoveSlotCore(int id, int slot)
+        {
             var values = _values[id];
             if (values == null) return null;
 
@@ -159,16 +191,12 @@ namespace Exerussus.AppCore.Localization
                 if (values[i].Slot != slot) continue;
 
                 var removed = values[i].Text;
-                if (values.Length == 1)
-                {
-                    _values[id] = null;
-                    return removed;
-                }
+                values[i] = new SlotValue { Slot = EmptySlot };
 
-                var next = new SlotValue[values.Length - 1];
-                if (i > 0) Array.Copy(values, 0, next, 0, i);
-                if (i < values.Length - 1) Array.Copy(values, i + 1, next, i, values.Length - i - 1);
-                _values[id] = next;
+                // Ключ без единого значения — ключа нет.
+                for (var k = 0; k < values.Length; k++)
+                    if (values[k].Slot != EmptySlot) return removed;
+                _values[id] = null;
                 return removed;
             }
 

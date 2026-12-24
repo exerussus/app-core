@@ -615,7 +615,8 @@ namespace Exerussus.AppCore.Deck
             ShowPopup(false);
 
             Submitted?.Invoke(line);
-            FocusField(true);
+            // команда закрыла консоль — фокус теперь игры
+            if (AppDeck.IsOpen) FocusField(true);
         }
 
         private void PushHistory(string line)
