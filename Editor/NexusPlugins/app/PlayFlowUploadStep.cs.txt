@@ -143,6 +143,7 @@ namespace Exerussus.Nexus.Pages.App
                     }
                 }
                 while (job.Lines.TryDequeue(out var line)) ctx.Log("PlayFlow: " + line);
+                if (task.IsCanceled) throw new OperationCanceledException("PlayFlow: заливка прервана или сервер не ответил вовремя.");
                 if (task.IsFaulted) throw Unwrap(task.Exception);
             }
             finally
@@ -494,7 +495,7 @@ namespace Exerussus.Nexus.Pages.App
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                 if (body != null) req.Content = new StringContent(body.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json");
 
-                using (var r = await Http.SendAsync(req, timeout.Token).ConfigureAwait(false))
+                using (var r = await SendOrTimeout(req, path, timeout.Token, ct).ConfigureAwait(false))
                 {
                     var text = r.Content == null ? "" : await r.Content.ReadAsStringAsync().ConfigureAwait(false);
                     if (!r.IsSuccessStatusCode)
@@ -502,6 +503,16 @@ namespace Exerussus.Nexus.Pages.App
                     try { return string.IsNullOrWhiteSpace(text) ? new JObject() : JObject.Parse(text); }
                     catch (Exception) { throw new InvalidOperationException($"PlayFlow API: {method} {path} — ответ не JSON"); }
                 }
+            }
+        }
+
+        // Истёкший срок запроса приходит отменой, а отменённая задача для шага — не ошибка: сборка отчиталась бы «Готово».
+        private static async Task<HttpResponseMessage> SendOrTimeout(HttpRequestMessage req, string path, CancellationToken timeout, CancellationToken ct)
+        {
+            try { return await Http.SendAsync(req, timeout).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"PlayFlow API: {req.Method} {path} — сервер не ответил вовремя.");
             }
         }
 

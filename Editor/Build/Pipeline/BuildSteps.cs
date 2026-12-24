@@ -213,6 +213,17 @@ namespace Exerussus.AppCore.Editor.Build
         public static string Expand(string template, BuildStepContext ctx, DateTime now)
             => Expand(template, ctx.ProductName, ctx.Version, ctx.CommitHash, ctx.ProfileName, ctx.Target.ToString(), now);
 
+        /// <summary>Первый токен шаблона без значения (нет git, пустая версия) или <c>null</c>.</summary>
+        public static string EmptyToken(string template, BuildStepContext ctx)
+        {
+            template ??= "";
+            if (template.Contains("{product}") && string.IsNullOrEmpty(ctx.ProductName)) return "{product}";
+            if (template.Contains("{version}") && string.IsNullOrEmpty(ctx.Version)) return "{version}";
+            if (template.Contains("{hash}") && string.IsNullOrEmpty(ctx.CommitHash)) return "{hash}";
+            if (template.Contains("{profile}") && string.IsNullOrEmpty(ctx.ProfileName)) return "{profile}";
+            return null;
+        }
+
         /// <summary>Предпросмотр в UI: текущие продукт, версия и платформа, хэш — для примера.</summary>
         public static string Preview(string template)
             => Expand(template, PlayerSettings.productName, PlayerSettings.bundleVersion, "1a2b3c4", "<профиль>",

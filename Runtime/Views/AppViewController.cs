@@ -53,9 +53,23 @@ namespace Exerussus.AppCore.Views
 
         /// <summary>
         /// Тексты вью: ключи «^» вёрстки уже переведены и сменятся вместе с языком. Строки из кода —
-        /// <c>Text.Set(label, "^KEY", args)</c>. При выключенной локализации — пустышка, ставящая текст как есть.
+        /// <c>Text.Set(label, "^KEY", args)</c>. При выключенной локализации ставит текст как есть, а повторный вызов с
+        /// теми же аргументами по-прежнему ничего не стоит.
         /// </summary>
-        protected LocBinder Text => _text ?? LocBinder.Passthrough;
+        protected LocBinder Text
+        {
+            get
+            {
+                if (_text != null) return _text;
+                if (_ownText != null) return _ownText;
+
+                // Локализация выключена, раннер биндера не завёл. Свой — на время вёрстки: общая пустышка не помнит
+                // прошлых аргументов и собирала бы строку на каждый вызов из Tick.
+                return _root != null ? _ownText = new LocBinder(Runner) : LocBinder.Passthrough;
+            }
+        }
+
+        private LocBinder _ownText;
 
         /// <summary>Привязанные элементы вью. Переопределяется сгенерированным <c>.Elements.cs</c>.</summary>
         protected internal virtual string[] ElementNames => null;
@@ -143,10 +157,19 @@ namespace Exerussus.AppCore.Views
             catch (Exception e) { Debug.LogException(e); }
 
             _mountScope.Release(Runner);
+
             _root = null;
             _full = null;
             _safe = null;
             _text = null;
+            _ownText?.Dispose();
+            _ownText = null;
+        }
+
+        /// <summary>Разборка раннера: вью так и не смонтировали, но подписки и токен оно уже взять могло.</summary>
+        internal void ReleaseUnmounted()
+        {
+            if (!_mountScope.IsMounted) _mountScope.Release(Runner);
         }
     }
 }

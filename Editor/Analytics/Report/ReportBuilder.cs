@@ -604,6 +604,9 @@ namespace Exerussus.AppCore.Analytics.Reports
 
         // ============================================================ обезличивание
 
+        private static readonly System.Text.RegularExpressions.Regex ProfileFieldRx =
+            new(@"(""(?:profile|previous)"":)(""(?:[^""\\]|\\.)*"")", System.Text.RegularExpressions.RegexOptions.Compiled);
+
         private static void Anonymize(ReportData data)
         {
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -639,20 +642,13 @@ namespace Exerussus.AppCore.Analytics.Reports
             }
 
             // в сырых строках — только значения полей profile и previous, как их пишет AppCore ("ключ":"значение")
+            var quoted = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var pair in map)
+                if (pair.Key.Length >= 3) quoted[JsonQuoted(pair.Key)] = JsonQuoted(pair.Value);
+
             for (var i = 0; i < data.RawLines.Count; i++)
-            {
-                var line = data.RawLines[i];
-                foreach (var pair in map)
-                {
-                    if (pair.Key.Length < 3) continue;
-                    var quoted = JsonQuoted(pair.Key);
-                    if (line.IndexOf(quoted, StringComparison.Ordinal) < 0) continue;
-                    var hashed = JsonQuoted(pair.Value);
-                    line = line.Replace("\"profile\":" + quoted, "\"profile\":" + hashed)
-                               .Replace("\"previous\":" + quoted, "\"previous\":" + hashed);
-                }
-                data.RawLines[i] = line;
-            }
+                data.RawLines[i] = ProfileFieldRx.Replace(data.RawLines[i],
+                    m => quoted.TryGetValue(m.Groups[2].Value, out var hashed) ? m.Groups[1].Value + hashed : m.Value);
         }
     }
 

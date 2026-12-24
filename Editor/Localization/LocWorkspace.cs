@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using UnityEditor;
 using Exerussus.AppCore.Localization;
@@ -350,6 +351,24 @@ namespace Exerussus.AppCore.Editor.Localization
             return true;
         }
 
+        /// <summary>
+        /// Добавить пачку ключей. Ключ, чья константа <c>L.X</c> уже занята другим, пропускается: он забрал бы её, и код
+        /// молча показал бы чужой текст. Возвращает приписку к сообщению — что пропущено, или пусто.
+        /// </summary>
+        public string AddUnknown(IEnumerable<string> keys, File file, out int added)
+        {
+            added = 0;
+            var skipped = new List<string>();
+            foreach (var key in keys)
+            {
+                var clash = LocEditor.ConstClash(null, key, Merged.Entries.Select(e => e.Key));
+                if (clash != null) skipped.Add($"{key} (константа занята ключом {clash})");
+                else if (AddKey(key, file)) added++;
+            }
+
+            return skipped.Count == 0 ? string.Empty : " Пропущены: " + string.Join(", ", skipped) + ".";
+        }
+
         /// <summary>Переименование ключа во всех записываемых файлах.</summary>
         public bool RenameKey(string from, string to)
         {
@@ -425,9 +444,13 @@ namespace Exerussus.AppCore.Editor.Localization
 
         /// <summary>
         /// Раскладывает правки по файлам и пишет изменённые (LF, без BOM). Изменённый на диске файл — конфликт,
-        /// ничего не пишется. После успеха рабочая копия перечитана.
+        /// ничего не пишется. Запись — всё или ничего: сбой на одном файле возвращает прежний текст уже записанных, правки
+        /// остаются в рабочей копии. После успеха рабочая копия перечитана.
         /// </summary>
-        public SaveResult Save()
+        /// <param name="allowLossy">
+        /// Переписывать и файлы, прочитанные с ошибками: непонятые строки из них пропадут. По умолчанию это ошибка сохранения.
+        /// </param>
+        public SaveResult Save(bool allowLossy = false)
         {
             var result = new SaveResult();
 
@@ -559,6 +582,7 @@ namespace Exerussus.AppCore.Editor.Localization
             if (!result.Ok) return result;
 
             // 4. запись
+            var written = new List<File>();
             foreach (var file in _files)
             {
                 if (!file.Writable) continue;
@@ -569,20 +593,35 @@ namespace Exerussus.AppCore.Editor.Localization
                 var text = LocFormat.Write(table);
                 if (text == file.LoadedText) continue;
 
+                if (!allowLossy && file.Errors.Count > 0)
+                {
+                    result.Errors.Add($"{file.Info.Path}: прочитан с ошибками ({file.Errors[0].Message}) — перезапись стёрла бы непонятые строки, сначала почините файл");
+                    break;
+                }
+
                 try
                 {
                     var dir = Path.GetDirectoryName(file.Info.FullPath);
                     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     System.IO.File.WriteAllText(file.Info.FullPath, text, new UTF8Encoding(false));
                     result.Written.Add(file.Info.Path);
+                    written.Add(file);
                 }
                 catch (Exception e)
                 {
                     result.Errors.Add($"{file.Info.Path}: {e.Message}");
+                    written.Add(file);   // запись могла оборваться посередине
+                    break;
                 }
 
                 if (!file.Exists && !LocPackageCatalog.MatchesMasks(file.Info.Path) && !file.Info.IsBase)
                     result.Warnings.Add($"{file.Info.Path} не подходит под маски пакетов — добавьте маску, иначе редактор его не увидит");
+            }
+
+            if (!result.Ok)
+            {
+                RollBack(written, result);
+                return result;
             }
 
             foreach (var path in result.Written)
@@ -591,6 +630,27 @@ namespace Exerussus.AppCore.Editor.Localization
 
             Reload();
             return result;
+        }
+
+        // Половина записанных файлов хуже несохранённых: перенос ключа между файлами потерял бы его совсем.
+        private static void RollBack(List<File> written, SaveResult result)
+        {
+            foreach (var file in written)
+            {
+                try
+                {
+                    // Файл не тронут (только для чтения): возвращать нечего.
+                    if (file.LoadedText != null && SafeRead(file.Info.FullPath) == file.LoadedText) continue;
+                    if (file.LoadedText != null) System.IO.File.WriteAllText(file.Info.FullPath, file.LoadedText, new UTF8Encoding(false));
+                    else if (System.IO.File.Exists(file.Info.FullPath)) System.IO.File.Delete(file.Info.FullPath);
+                }
+                catch (Exception e)
+                {
+                    result.Errors.Add($"{file.Info.Path}: не вернуть прежний текст — {e.Message}");
+                }
+            }
+
+            result.Written.Clear();
         }
 
         private void SaveLanguages(Func<File, LocTable> edit, SaveResult result)

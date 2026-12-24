@@ -5,7 +5,6 @@ using UnityEngine;
 using Exerussus.AppCore.Services;
 using Exerussus.AppCore.Input;
 using Exerussus.AppCore.Views;
-using Cursor = UnityEngine.Cursor;
 
 namespace Exerussus.AppCore.Navigation
 {
@@ -31,6 +30,7 @@ namespace Exerussus.AppCore.Navigation
         public UniTask Initialize(CancellationToken token)
         {
             _appRunner.OnPageChanged += OnPageChanged;
+            _appRunner.OnPopupClosed += OnPopupClosed;
             _pageChangedSubscribed = true;
             return UniTask.CompletedTask;
         }
@@ -47,32 +47,40 @@ namespace Exerussus.AppCore.Navigation
             if (_pageChangedSubscribed && _appRunner is not null)
             {
                 _appRunner.OnPageChanged -= OnPageChanged;
+                _appRunner.OnPopupClosed -= OnPopupClosed;
                 _pageChangedSubscribed = false;
             }
         }
 
         /// <summary>
         /// Аппаратная кнопка «назад»: страница без настроенного «назад» ничего не делает, иначе системная кнопка
-        /// выкидывала бы с корневых страниц. Попап закрывается всегда.
+        /// выкидывала бы с корневых страниц. Попап закрывается, если согласен (<see cref="AppPopupController.ClosesOnBack"/>).
         /// </summary>
-        private void OnBackPressed() => _appRunner.Back(fallbackToPrevPage: false);
+        private void OnBackPressed() => _appRunner.BackFromDevice();
 
         private void OnPageChanged((PageId prev, PageId current) ctx)
         {
+            _lockAfterPopups = false;
             if (ctx.current.IsEmpty()) return;
 
             switch (_appRunner.GetCursorMode(ctx.current))
             {
                 case PageCursorMode.Lock:
-                    Cursor.lockState = CursorLockMode.Locked;
-                    Cursor.visible = false;
+                    // Страница открыла попап ещё из OnShow: захват поверх него отнял бы у пользователя мышь.
+                    if (_appRunner.IsActiveAnyPopup()) _lockAfterPopups = true;
+                    else _appRunner.SetCursor(CursorLockMode.Locked, false);
                     break;
-
-                case PageCursorMode.Unlock:
-                    Cursor.lockState = CursorLockMode.None;
-                    Cursor.visible = true;
-                    break;
+                case PageCursorMode.Unlock: _appRunner.SetCursor(CursorLockMode.None, true); break;
             }
+        }
+
+        private bool _lockAfterPopups;
+
+        private void OnPopupClosed(PopupId popup)
+        {
+            if (!_lockAfterPopups || _appRunner.IsActiveAnyPopup()) return;
+            _lockAfterPopups = false;
+            _appRunner.SetCursor(CursorLockMode.Locked, false);
         }
     }
 }

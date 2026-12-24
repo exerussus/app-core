@@ -34,8 +34,9 @@ namespace Exerussus.AppCore.UI
                 _tabs[i]?.RegisterCallback<NavigationSubmitEvent, (TabGroup group, int index)>(static (_, a) => a.group.Select(a.index), (this, i));
             }
 
+            // Сохранённый индекс мог остаться от версии, где вкладок было больше: без выбора видны были бы все панели сразу.
             Selected = -1;
-            Select(selected, false);
+            Select(Math.Clamp(selected, 0, Math.Max(0, _tabs.Length - 1)), false);
         }
 
         public int Selected { get; private set; }

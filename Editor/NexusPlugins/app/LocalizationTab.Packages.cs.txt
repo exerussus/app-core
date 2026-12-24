@@ -293,11 +293,11 @@ namespace Exerussus.Nexus.Pages.App
                 right.Add(_kit.Btn(NexusRole.Warning, "Добавить все", () =>
                 {
                     var file = targets[Mathf.Clamp(_unknownTarget, 0, targets.Count - 1)];
-                    foreach (var key in unknown) Workspace.AddKey(key, file);
+                    var skipped = Workspace.AddUnknown(unknown, file, out var added);
                     MarkDirty();
                     _tableView.CollectUnknown();
                     RenderBody();
-                    Context.SetStatus($"Ключей добавлено в {PackageLabel(file)}: {unknown.Count} — без переводов, заполните и сохраните.", StatusKind.Warning);
+                    Context.SetStatus($"Ключей добавлено в {PackageLabel(file)}: {added} — без переводов, заполните и сохраните.{skipped}", StatusKind.Warning);
                 }, small: true));
             }
 

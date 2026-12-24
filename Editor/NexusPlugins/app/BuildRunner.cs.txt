@@ -261,6 +261,7 @@ namespace Exerussus.Nexus.Pages.App
                 SessionState.EraseString(PendingKey);
                 EditorApplication.update -= Poll;
                 NexusDiagnostics.Error("Build: повреждённый запрос сборки", ex);
+                Report(new BuildRequest(), Fail(null, "Повреждённый запрос сборки."));
                 return;
             }
 
@@ -273,6 +274,7 @@ namespace Exerussus.Nexus.Pages.App
 
             if (EditorUtility.scriptCompilationFailed)
             {
+                if (req.restoreProfile) RestoreProfile(req);
                 Report(req, Fail(req, "После смены профиля в проекте ошибки компиляции — сборка отменена."));
                 return;
             }
@@ -280,11 +282,18 @@ namespace Exerussus.Nexus.Pages.App
             Execute(req);
         }
 
-        /// <summary>Отменить отложенную сборку (профиль остаётся переключённым).</summary>
+        /// <summary>Отменить отложенную сборку (профиль остаётся переключённым). Ждущие итога узнают об отмене.</summary>
         public static void CancelPending()
         {
+            var json = SessionState.GetString(PendingKey, "");
             SessionState.EraseString(PendingKey);
             EditorApplication.update -= Poll;
+            if (string.IsNullOrEmpty(json)) return;
+
+            BuildRequest req;
+            try { req = JsonUtility.FromJson<BuildRequest>(json); }
+            catch (Exception) { req = new BuildRequest(); }
+            Report(req, Fail(req, "Сборка отменена до начала."));
         }
 
         // ============================================================ выполнение
@@ -299,6 +308,13 @@ namespace Exerussus.Nexus.Pages.App
 
             try
             {
+                if (JsonStore.IsBroken(req.configPath))
+                {
+                    // с умолчаниями сборка прошла бы без единого шага конвейера и отчиталась «Готово»
+                    Fill(entry, false, $"{req.configPath} не читается (конфликт слияния?) — сборка не начата.");
+                    return;
+                }
+
                 SyncVersions();   // страховка: после свитча/перезагрузки домена версия профиля = версии игры
 
                 var profile = string.IsNullOrEmpty(req.profilePath) ? null : BuildProfile.GetBuildProfileAtPath(req.profilePath);

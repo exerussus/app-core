@@ -4,6 +4,65 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.5.1]
+
+### Fixed
+
+- The App page did not compile after Restore + Apply: the Save button on the Analytics tab (CS0407). App page 5.2.1.
+
+## [7.5.0]
+
+Navigation, popups, and screens survive failures in project code: a callback that throws, is cancelled, or hangs no longer leaves the application locked under the loading screen, on an empty screen, or under a popup outside the stack.
+
+### Added
+
+- Limits for view callbacks: `hookTimeoutSeconds` (15 s, leaving pages and popups) and `enterTimeoutSeconds` (120 s, entering under the loading screen, where a restart is offered instead of aborting). `AppRunner.InterruptTransition()`.
+- Popup queue: requests made while a popup opens or closes run in order instead of being lost.
+- `AppRunner.AddBackHandler` / `RemoveBackHandler`, `AppPopupController.ClosesOnBack`.
+- `AppRunner.ClosePopup(id)` closes a specific popup anywhere in the stack or queue. `AppRunner.SetCursor` sets the cursor the application wants (honoured while the console is open).
+- A last resort against endless loading: a loading screen that stays without movement longer than `enterTimeoutSeconds`, whoever holds it (a boot service, a forgotten `RaiseCover`), gets the critical screen with Restart on top.
+- `ConfirmService.Cancel(handle)`; the confirm dialog is modal for the keyboard and gamepad and answers to Back.
+- Sound: a setting to keep playing while the listener is paused.
+- Tests `AppRunnerResilienceTests`, `AppSignalsTests`, `DeckCommandRegistryTests`.
+
+### Changed
+
+- `OnPageChanged`, `OnPagePostChanged`, `OnPopupOpened`, and `OnPopupClosed` fire after a failed callback too. `ShowFragment` logs a failed callback instead of throwing.
+- An `OperationCanceledException` from project code during boot fails the step with the critical screen instead of an endless loading screen.
+- Back does nothing under the loading and critical screens and closes the error screen; keyboard and gamepad input does not pass below them.
+- Hardware Back does not close a popup until the application is ready (`ClosesOnBack`).
+- Translating labels no longer sends `ChangeEvent`; buttons and fields behave as before.
+- `SetForceScreen(false)` from an entering page releases the screen at once.
+- The critical screen returns if a custom `onReboot` throws.
+- The confirm dialog ignores answers within 0.25 s of opening and frees a cursor locked by the page.
+- A stuck page entry no longer rejects navigation forever: after `hookTimeoutSeconds` it gives way to the requested page.
+- A held loading screen is released if the page it was raised for fails to enter or build, and if the callback that raised it throws or hangs. `SetForceScreen(true)` after a boot gate popup returns the screen to boot.
+- A custom `onReboot` that navigates away also releases the hold raised by the failed load.
+- A `Halted` boot whose popup or error was closed shows the critical screen with the reason instead of a blank frame.
+- `LocBinder.Set(literal, decorate)` with the same delegate and text is not rebuilt, as with keys: pass a new delegate when a decoration depends on its own state.
+- Neither `HideCritical()` nor a custom `onReboot` removes the critical screen of a failed boot.
+- `SetLoadingProgress` extends limits only with a new value; it extends the boot step limit too.
+- `CloseActivePopup` from code follows the queue: when the top popup is already closing, the next one closes too. The second press of a double click and Back do not close the neighbour.
+- Keyboard and gamepad do not press what an open popup covers; focus returns after a popup and a confirm dialog. Back and the keyboard do nothing under a fading loading screen. Back closes an open field dropdown instead of the popup.
+- `SwitchToPage` from `OnPageChanged` runs instead of being rejected; repeating the page that is entering does not interrupt it.
+- The System start language knows every Unity language code; pt finds pt-BR, zh-TW finds zh.
+- Drag and hold work on the button itself and give no click afterwards.
+- `LocBinder.Set` with arguments does nothing for the same values on strings without a key too.
+- On mobile, losing focus (keyboard, notification shade) no longer mutes sound; while the listener is paused, new sounds are skipped instead of piling up. An application restart clears `AppSound.Muted`.
+- Analytics: `app.session.start` is written once writing becomes possible (consent, adapter); repeated delivery when going to background is limited to `maxInFlight`.
+
+### Fixed
+
+- A popup opened and closed before controllers existed stayed without its controller forever; an exception in a blur handler broke the loading screen halfway; error and critical screens with a failed controller had no buttons; limits of hung popups added up to minutes; `InterruptTransition` could lock navigation; a confirm dialog opened by Back was closed by the same press.
+- Hold and drag are cancelled when a screen, dialog, or popup covers the element or it is hidden; a drag gives no click.
+- A popup whose `OnHide` or `OnDeactivate` threw stayed above the page outside the stack; navigation from a callback of the entering page was lost; an endless await in a service or page locked input; pages redirecting to each other froze the frame.
+- A broken page or screen layout no longer leaves an empty screen.
+- Localization: keys that refer to each other through passes and resolvers neither overflow the stack nor freeze the frame; one failing text does not affect the others; composed strings do not grow without a limit; key access from other threads is safe. A resolver that asks `Loc` itself does not crash the application; a layer loaded from a resolver is visible at once; a literal with arguments is not parsed on every value change; a tab kept outside the tree for long returns in the current language.
+- AppDeck: cursor of a page changed while the console was open; a failing tab or `OpenChanged` subscriber does not leave the game without input; an open dropdown does not stay above the game; a scroll gesture does not press an action, and lists scroll by touch; registering hundreds of commands is no longer cubic. A button does not run another command when the registry changes under the finger; a gap in the middle of a form works; probe records in memory keep their frame time and dictionary.
+- Signals: disposing a subscription removes that subscription, not the first one with the same method; signals after a cut circle are delivered.
+- Analytics: `SetStore` with a failing store does not erase the queue; a player's refusal is saved even after a module fault; a temporary disk error does not disable the store. A refusal equal to the default is saved too; delivered packets are deleted from disk even after a write failure; damaged queue files are removed; a new adapter gets the packets of the previous one at once.
+- Editor: an unreadable registry or catalog (merge conflict) and `build-config.json` are not overwritten with empty ones; an expired upload is a step error; cancelling a deferred build releases `app.build.wait`; a localization key that is a C# keyword compiles; saving tables is all or nothing. Save on closing the App page keeps it open if saving failed; a copy of unsaved edits before a recompile goes to `Library/AppCoreDrafts`; S3 upload in sync mode requires a non-empty version folder; a named table column does not break `.Elements.cs`; renaming a key does not take another key's constant; a sound file that is not imported is not moved to the trash; the Back class does not depend on project affixes. App page 5.2.0.
+
 ## [7.4.0]
 
 ### Added

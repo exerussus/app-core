@@ -260,7 +260,7 @@ namespace Exerussus.AppCore.Deck
         {
             if (_spec == null) return;
 
-            // позиционные аргументы: хвост пустых отбрасываем, пустые в середине — умолчание или ""
+            // позиционные аргументы: хвост пустых отбрасываем, пустые в середине — умолчание или пропуск
             var values = new string[_bindings.Count];
             int last = -1;
 
@@ -271,13 +271,23 @@ namespace Exerussus.AppCore.Deck
             }
 
             var sb = new StringBuilder(_spec.Name);
+            var gap = false;
             for (var i = 0; i <= last; i++)
             {
+                ArgSpec arg = _bindings[i].Arg;
                 string value = values[i];
-                if (string.IsNullOrEmpty(value)) value = _bindings[i].Arg.DefaultText ?? string.Empty;
+                if (string.IsNullOrEmpty(value)) value = arg.DefaultText;
+
+                // Пустое необязательное поле не отправляется, а всё, что за ним, — по имени: «""» не число и не вариант.
+                if (string.IsNullOrEmpty(value))
+                {
+                    gap = true;
+                    continue;
+                }
 
                 sb.Append(' ');
-                sb.Append(_bindings[i].Arg.Kind == ArgKind.Rest ? RestValue(value) : CommandLine.Quote(value));
+                if (gap) sb.Append(arg.Name).Append('=').Append(CommandLine.Quote(value));
+                else sb.Append(arg.Kind == ArgKind.Rest ? RestValue(value) : CommandLine.Quote(value));
             }
 
             _lastValues[_spec.Name] = values;

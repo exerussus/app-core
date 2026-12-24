@@ -155,6 +155,8 @@ namespace Exerussus.Nexus.Pages.App
 
             var keys = new HashSet<string>(LocEditor.BuiltinKeys, StringComparer.Ordinal);
             foreach (var entry in workspace.Merged.Entries) keys.Add(entry.Key);
+            var clash = LocEditor.ConstClash(from, to, keys);
+            if (clash != null) throw new NexusCommandException($"константа L.{LocEditor.IdentifierOf(to)} уже у ключа {clash} — выберите другое имя", NexusCommandContext.Exit.Failed);
 
             var errors = new List<string>();
             var warnings = new List<string>();

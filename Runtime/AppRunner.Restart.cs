@@ -192,7 +192,7 @@ namespace Exerussus.AppCore
             try
             {
                 _error?.HideNow();
-                _critical?.HideNow();
+                HideCriticalNow();
                 if (_loading != null) _loading.ShowLoading(true).Forget(LogFault);
             }
             catch (Exception e) { Debug.LogException(e); }
@@ -229,6 +229,12 @@ namespace Exerussus.AppCore
 
             // 5. Стартовая сцена заново. Single выгружает и аддитивные.
             AppRestartState.LoadBootScene();
+
+            // Смена сцены раннер не выгрузит, если проект держит его в DontDestroyOnLoad: старая панель с экраном загрузки осталась
+            // бы поверх новой навсегда.
+            if (gameObject.scene.name != "DontDestroyOnLoad") return;
+            Debug.LogError("[AppCore] AppRunner лежит в DontDestroyOnLoad: перезапуск рассчитан на объект сцены. Прежний раннер уничтожен.", this);
+            Destroy(gameObject);
         }
 
         /// <summary>
@@ -246,6 +252,13 @@ namespace Exerussus.AppCore
                 _bootCts.Dispose();
                 _bootCts = null;
             }
+
+            // Ожидания колбэков, срок шага и перехватчики «назад» — этой сессии.
+            _stepExpired?.TrySetCanceled();
+            _stepExpired = null;
+            DropHooks();
+            _backHandlers.Clear();
+            _armedButton = null;
 
             // Снимаем ожидающих готовности, если бут не дошёл до Ready.
             if (!IsAppReady) _readySource.TrySetCanceled();
@@ -276,8 +289,10 @@ namespace Exerussus.AppCore
         {
             Time.timeScale = 1f;
             AudioListener.pause = false;
-            Cursor.lockState = CursorLockMode.None;
-            Cursor.visible = true;
+            AppCursor.Set(CursorLockMode.None, true);
+
+            try { Localization.Loc.AbandonBatches(); }
+            catch (Exception e) { Debug.LogException(e); }
 
             // Консоль живёт через перезапуск и помнит курсор, который вернёт при закрытии, — он уже чужой.
             try { GlobalsReset?.Invoke(); }
@@ -409,6 +424,18 @@ namespace Exerussus.AppCore
                 SceneManager.LoadScene(_bootSceneIndex, LoadSceneMode.Single);
                 return;
             }
+
+            // Сцена из бандла, который к перезапуску выгрузили: LoadScene только написал бы в лог, и экран загрузки остался
+            // бы навсегда.
+#if !UNITY_EDITOR
+            if (!string.IsNullOrEmpty(_bootScenePath) && !Application.CanStreamedLevelBeLoaded(_bootScenePath)
+                                                      && SceneManager.sceneCountInBuildSettings > 0)
+            {
+                Debug.LogError($"[AppCore] Перезапуск: стартовая сцена \"{_bootScenePath}\" недоступна — грузится первая сцена Build Settings.");
+                SceneManager.LoadScene(0, LoadSceneMode.Single);
+                return;
+            }
+#endif
 
             if (!string.IsNullOrEmpty(_bootScenePath))
             {

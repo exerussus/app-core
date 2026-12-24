@@ -28,6 +28,12 @@ namespace Exerussus.AppCore.Deck
 
         public bool IsVisible { get; internal set; }
 
+        /// <summary>Вёрстка не построилась: вместо вкладки показана ошибка, колбэки ей не приходят.</summary>
+        internal bool IsBroken { get; set; }
+
+        /// <summary>Кадровый тик упал: до следующего показа вкладки не зовётся.</summary>
+        internal bool IsTickOff { get; set; }
+
         /// <summary>Построить вёрстку в <paramref name="root"/>. Один раз, при первом показе.</summary>
         protected internal abstract void Build(VisualElement root);
 

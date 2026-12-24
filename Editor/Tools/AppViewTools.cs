@@ -267,7 +267,7 @@ namespace Exerussus.AppCore.Editor
             }
 
             // Платформа. У уже зарегистрированного вью без явной — остаётся прежней.
-            var settings = AppCoreAssets.EnsureNavigationSettings();
+            var settings = AppCoreAssets.RequireNavigationSettings();
             var platform = options.Platform;
             if (string.IsNullOrWhiteSpace(platform))
             {

@@ -89,6 +89,17 @@ namespace Exerussus.AppCore.Audio.Editor
             int self = IndexOf(entries, draft.OriginalKey);
             int clash = IndexOf(entries, key);
             if (clash >= 0 && clash != self) return $"ключ {key} уже есть";
+
+            // Папка ключа на Windows и macOS регистра не различает: у «UI.Click» и «UI.click» она была бы общей.
+            for (int i = 0; i < entries.Length; i++)
+                if (i != self && string.Equals(entries[i].key, key, StringComparison.OrdinalIgnoreCase))
+                    return $"ключ {key} отличается от {entries[i].key} только регистром — у них была бы одна папка";
+
+            string unread = UnreadClip(SoundKeys.FolderOf(draft.OriginalKey ?? key));
+            if (unread != null) return $"{unread} лежит в папке ключа, но не импортирован (git lfs pull?) — правки не применены, иначе он ушёл бы в корзину";
+            string foreign = ForeignFile(SoundKeys.FolderOf(draft.OriginalKey ?? key), draft, self >= 0 ? entries[self].clips : null);
+            if (foreign != null)
+                return $"{foreign} в каталоге не записан — сначала «Синхронизировать»: ключ его подхватит, а так он ушёл бы в корзину";
             if (HasDescendantOrAncestorAsFileConflict(key)) return $"путь {SoundKeys.FolderOf(key)} занят файлом";
 
             if (draft.Entry.isDefault && draft.Entry.mode == SoundMode.Default) draft.Entry.mode = SoundMode.Custom;
@@ -99,12 +110,13 @@ namespace Exerussus.AppCore.Audio.Editor
             // ---- перенос папки
             if (renamed)
             {
+                // И у ключа без своей папки: чужие файлы новой ушли бы в корзину.
+                if (AssetDatabase.IsValidFolder(folder) && HasOwnFiles(folder))
+                    return $"в {folder} уже лежат файлы — выберите другой ключ";
+
                 string oldFolder = SoundKeys.FolderOf(draft.OriginalKey);
                 if (AssetDatabase.IsValidFolder(oldFolder))
                 {
-                    if (AssetDatabase.IsValidFolder(folder) && HasOwnFiles(folder))
-                        return $"в {folder} уже лежат файлы — выберите другой ключ";
-
                     string moveError = MoveOwnFiles(oldFolder, folder);
                     if (moveError != null) return moveError;
                     DeleteEmptyUp(oldFolder);
@@ -140,9 +152,15 @@ namespace Exerussus.AppCore.Audio.Editor
                     }
                 }
 
-                keepPaths.Add(path);
                 var clip = AssetDatabase.LoadAssetAtPath<AudioClip>(path);
-                if (clip == null) { report?.Add($"не аудио: {path}"); continue; }
+                if (clip == null)
+                {
+                    // копия битого файла в папке ключа запирала бы следующие правки; сам файл остался у звуковика
+                    AssetDatabase.DeleteAsset(path);
+                    report?.Add($"не аудио: {(string.IsNullOrEmpty(d.ExternalPath) ? path : d.ExternalPath)}");
+                    continue;
+                }
+                keepPaths.Add(path);
                 finalClips.Add(new SoundClip { clip = clip, volume = Mathf.Clamp01(d.Volume) });
             }
 
@@ -243,6 +261,15 @@ namespace Exerussus.AppCore.Audio.Editor
 
         // ---------------------------------------------------------------- файлы
 
+        /// <summary>Аудиофайл папки ключа, который на диске есть, а клипом не загружается; <c>null</c> — таких нет.</summary>
+        internal static string UnreadClip(string folder)
+        {
+            if (!AssetDatabase.IsValidFolder(folder)) return null;
+            foreach (string path in OwnAudioFiles(folder))
+                if (AssetDatabase.LoadAssetAtPath<AudioClip>(path) == null) return path;
+            return null;
+        }
+
         public static int IndexOf(SoundEntry[] entries, string key)
         {
             if (string.IsNullOrEmpty(key)) return -1;
@@ -260,6 +287,24 @@ namespace Exerussus.AppCore.Audio.Editor
                 if (SoundCatalog.IsAudioFile(file)) files.Add(file.Replace('\\', '/'));
             files.Sort(string.CompareOrdinal);
             return files;
+        }
+
+        // Файл папки, которого нет ни в черновике, ни в записи каталога: его положили мимо страницы. Убранный в черновике клип в
+        // записи есть — он уходит в корзину, как и просили.
+        private static string ForeignFile(string folder, SoundDraft draft, SoundClip[] recorded)
+        {
+            if (!AssetDatabase.IsValidFolder(folder)) return null;
+
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (DraftClip d in draft.Clips)
+                if (d.Clip != null) known.Add(AssetDatabase.GetAssetPath(d.Clip));
+            if (recorded != null)
+                foreach (SoundClip c in recorded)
+                    if (c.clip != null) known.Add(AssetDatabase.GetAssetPath(c.clip));
+
+            foreach (string path in OwnAudioFiles(folder))
+                if (!known.Contains(path)) return path;
+            return null;
         }
 
         private static bool HasOwnFiles(string folder) => OwnAudioFiles(folder).Count > 0;

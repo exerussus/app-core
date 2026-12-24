@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using Exerussus.AppCore.Internal;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Unity.Scripting.LifecycleManagement;
@@ -71,8 +72,8 @@ namespace Exerussus.AppCore.Deck
             _tabs.Clear();
             _tabOwners.Clear();
             _tabsVersion++;
-            OpenChanged = null;
-            TargetChanged = null;
+            _openChanged.Clear();
+            _targetChanged.Clear();
             _capture = null;
             _captureThread = 0;
 
@@ -143,7 +144,11 @@ namespace Exerussus.AppCore.Deck
         }
 
         /// <summary>Перелить накопленные логи в консоль. Хост зовёт раз в кадр.</summary>
-        internal static void PumpLogs() => _intake?.Drain(_log, Time.frameCount);
+        internal static void PumpLogs()
+        {
+            // до Boot буфера ещё нет: забранные логи пропали бы
+            if (_log != null) _intake?.Drain(_log, Time.frameCount);
+        }
 
         internal static LogBuffer Log => _log;
 
@@ -209,7 +214,8 @@ namespace Exerussus.AppCore.Deck
 
             for (int i = _tabs.Count - 1; i >= 0; i--)
             {
-                if (!ReferenceEquals(_tabOwners[i], owner)) continue;
+                // OnHide и Dispose вкладки — код проекта: он мог снять и остальные.
+                if (i >= _tabs.Count || !ReferenceEquals(_tabOwners[i], owner)) continue;
 
                 RemoveTabAt(i);
                 removed++;
@@ -402,14 +408,18 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Выбранная цель (ставит владелец механизма выбора). Команды получают её аргументом <see cref="ArgKind.Target"/>.</summary>
         public static DeckTarget Target => _target.IsValid ? _target : default;
 
-        public static event Action<DeckTarget> TargetChanged;
+        public static event Action<DeckTarget> TargetChanged
+        {
+            add => _targetChanged.Add(value);
+            remove => _targetChanged.Remove(value);
+        }
+
+        private static readonly ListenerList<DeckTarget> _targetChanged = new ListenerList<DeckTarget>();
 
         public static void SetTarget(DeckTarget target)
         {
             _target = target;
-
-            try { TargetChanged?.Invoke(target); }
-            catch (Exception e) { Debug.LogException(e); }
+            _targetChanged.Invoke(target);
         }
 
         public static void ClearTarget() => SetTarget(default);
@@ -473,12 +483,22 @@ namespace Exerussus.AppCore.Deck
         /// </summary>
         public static bool BlocksInput => _host != null && (_host.IsOpen || _host.ClosedThisFrame);
 
-        public static event Action<bool> OpenChanged;
-
-        internal static void RaiseOpenChanged(bool open)
+        /// <summary>Окно открылось или закрылось. Упавший слушатель не отнимает событие у остальных.</summary>
+        public static event Action<bool> OpenChanged
         {
-            try { OpenChanged?.Invoke(open); }
-            catch (Exception e) { Debug.LogException(e); }
+            add => _openChanged.Add(value);
+            remove => _openChanged.Remove(value);
+        }
+
+        private static readonly ListenerList<bool> _openChanged = new ListenerList<bool>();
+
+        internal static void RaiseOpenChanged(bool open) => _openChanged.Invoke(open);
+
+        /// <summary>Приложение перезапущено: выбранная цель принадлежала разобранной сессии.</summary>
+        internal static void OnAppRestarted()
+        {
+            if (_target.IsValid) ClearTarget();
+            else _target = default;
         }
 
         public static void Open() => _host?.SetOpen(true);
@@ -569,6 +589,10 @@ namespace Exerussus.AppCore.Deck
             _tabOwners.RemoveAt(index);
             _tabsVersion++;
             _host?.OnTabRemoved(tab);
+
+            // и без поднятого окна: вкладка могла подписаться в конструкторе
+            try { tab.Dispose(); }
+            catch (Exception e) { Print($"Вкладка «{tab.Id}»: Dispose упал: {e.GetType().Name}: {e.Message}", DeckLogType.Error, e.ToString()); }
         }
 
         internal static IReadOnlyList<DeckTab> Tabs => _tabs;

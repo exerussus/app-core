@@ -98,9 +98,19 @@ namespace Exerussus.AppCore.Editor
                     continue;
                 }
 
+                // Свой элемент без xmlns UI Toolkit пишет полным именем в самом теге.
+                var fullTag = string.IsNullOrEmpty(el.Name.NamespaceName) && local.IndexOf('.') > 0 ? local : $"{ns}.{local}";
+
+                // Имя есть и у того, что элементом не является (колонка MultiColumnListView): поле такого типа не скомпилируется.
+                if (local != "Instance" && !TryGetFieldType(fullTag, out fullTag))
+                {
+                    skipped.Add(name);
+                    continue;
+                }
+
                 var typeName = local == "Instance"
                     ? "global::UnityEngine.UIElements.TemplateContainer"
-                    : $"global::{ns}.{local}";
+                    : $"global::{fullTag}";
 
                 if (!emitted.Add(name)) continue;
 
@@ -113,6 +123,39 @@ namespace Exerussus.AppCore.Editor
             }
 
             return result;
+        }
+
+        // Тип, которого ещё нет (uxml и .cs пришли вместе), пропускать нельзя — контроллер не собрался бы, и он так и не
+        // появился бы. Пропускается найденный тип, который не элемент, и тег, который именем типа быть не может.
+        private static bool TryGetFieldType(string tag, out string typeName)
+        {
+            typeName = tag;
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type type;
+                try { type = assembly.GetType(tag, false); }
+                catch (Exception) { continue; }
+                if (type != null) return typeof(UnityEngine.UIElements.VisualElement).IsAssignableFrom(type);
+            }
+
+            // [UxmlElement("mana-bar")]: в теге имя из атрибута, а не имя типа
+            var dot = tag.LastIndexOf('.');
+            var ns = dot > 0 ? tag.Substring(0, dot) : string.Empty;
+            var local = tag.Substring(dot + 1);
+            foreach (var type in TypeCache.GetTypesWithAttribute<UnityEngine.UIElements.UxmlElementAttribute>())
+            {
+                if ((type.Namespace ?? string.Empty) != ns || type.FullName == null) continue;
+                foreach (var attribute in type.GetCustomAttributes(typeof(UnityEngine.UIElements.UxmlElementAttribute), false))
+                {
+                    if (((UnityEngine.UIElements.UxmlElementAttribute)attribute).name != local) continue;
+                    typeName = type.FullName.Replace('+', '.');
+                    return true;
+                }
+            }
+
+            foreach (var c in local)
+                if (!char.IsLetterOrDigit(c) && c != '_') return false;
+            return true;
         }
 
         // ============================================================ контроллер

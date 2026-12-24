@@ -23,6 +23,11 @@ namespace Exerussus.AppCore.Editor
         public static AppTextSettings FindTextSettings()
             => AssetDatabase.LoadAssetAtPath<AppTextSettings>(AppCorePaths.TextSettingsPath);
 
+        /// <summary>Реестр для правки: как <see cref="EnsureNavigationSettings"/>, но нечитаемый файл — исключение с причиной.</summary>
+        internal static NavigationSettings RequireNavigationSettings() =>
+            EnsureNavigationSettings() ?? throw new System.InvalidOperationException(
+                $"{AppCorePaths.NavigationSettingsPath} не читается — почините файл или верните его из git.");
+
         public static NavigationSettings EnsureNavigationSettings() => Ensure<NavigationSettings>(AppCorePaths.NavigationSettingsPath);
 
         public static BuildInfo EnsureBuildInfo()
@@ -31,6 +36,7 @@ namespace Exerussus.AppCore.Editor
             if (existing != null) return existing;
 
             var info = Ensure<BuildInfo>(AppCorePaths.BuildInfoPath);
+            if (info == null) return null;
             info.EditorReset();
             EditorUtility.SetDirty(info);
             AssetDatabase.SaveAssetIfDirty(info);
@@ -58,10 +64,23 @@ namespace Exerussus.AppCore.Editor
             return result;
         }
 
+        /// <summary>
+        /// Файл есть, а ассет не загружается: конфликт слияния, битый YAML, сломанный скрипт. Создавать поверх нельзя —
+        /// реестр стёрся бы молча, вместе с id всех вью. Ошибка — в лог.
+        /// </summary>
+        public static bool IsUnreadable(string path)
+        {
+            if (!File.Exists(path)) return false;
+            Debug.LogError($"[AppCore] {path} есть на диске, но не загружается (конфликт слияния? битый YAML?). Файл не тронут: почините или верните его из git.");
+            return true;
+        }
+
+        /// <summary>Ассет по пути; нет — создаётся. <c>null</c> — файл есть, но не читается (<see cref="IsUnreadable"/>).</summary>
         public static T Ensure<T>(string path) where T : ScriptableObject
         {
             var existing = AssetDatabase.LoadAssetAtPath<T>(path);
             if (existing != null) return existing;
+            if (IsUnreadable(path)) return null;
 
             EnsureFolder(Path.GetDirectoryName(path));
             var asset = ScriptableObject.CreateInstance<T>();

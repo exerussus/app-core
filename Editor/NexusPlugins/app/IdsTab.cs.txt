@@ -69,6 +69,7 @@ namespace Exerussus.Nexus.Pages.App
         private Button _apply;
         private Label _summary;
         private bool _dirty;
+        private bool _loaded;   // реестр прочитан: иначе Apply записал бы пустые строки поверх починенного файла
 
         public string Title => "Editor";
 
@@ -231,10 +232,19 @@ namespace Exerussus.Nexus.Pages.App
 
         // ============================================================ проверка
 
+        // «main_menu» → «main-menu»: папка у строки та же и своя
+        private static bool SameFolder(string from, string to) =>
+            from != null && string.Equals(AppNaming.TypeName(from), AppNaming.TypeName(to), StringComparison.OrdinalIgnoreCase);
+
         private int Validate()
         {
             // Класс уникален глобально (один uss), id — внутри реестра.
-            var classes = new Dictionary<string, int>(StringComparer.Ordinal);
+            // «Назад» и сигнал — классы самого AppCore, они заняты заранее.
+            var classes = new Dictionary<string, int>(StringComparer.Ordinal)
+            {
+                [AppNavigation.BackClassName] = 1,
+                [AppNavigation.SignalClassName] = 1,
+            };
             foreach (var reg in _regs)
             {
                 if (!reg.HasClasses) continue;
@@ -251,19 +261,33 @@ namespace Exerussus.Nexus.Pages.App
             var errors = 0;
             foreach (var reg in _regs)
             {
+                // Цель — прежний id другой переименованной строки (a → b, b → c): папка ещё занята, и вью осталось бы без
+                // контроллера. Папку называет имя типа, а не id. Такое — в два Apply.
+                var leaving = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in reg.Rows)
+                    if (row.OriginalId != null && row.OriginalId != (row.Id ?? "").Trim()) leaving.Add(AppNaming.TypeName(row.OriginalId));
+
                 var ids = new Dictionary<string, int>(StringComparer.Ordinal);
+
+                // имя типа — папка и контроллер вью: «game_over» и «GameOver» делили бы их
+                var types = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 foreach (var row in reg.Rows)
                 {
                     var id = (row.Id ?? "").Trim();
                     if (id.Length == 0) continue;
                     ids.TryGetValue(id, out var n);
                     ids[id] = n + 1;
+
+                    var type = AppNaming.TypeName(id);
+                    types.TryGetValue(type, out var t);
+                    types[type] = t + 1;
                 }
 
                 foreach (var row in reg.Rows)
                 {
                     var id = (row.Id ?? "").Trim();
-                    var conflict = id.Length == 0 || ids[id] > 1;
+                    var conflict = id.Length == 0 || ids[id] > 1 || types[AppNaming.TypeName(id)] > 1
+                                   || (row.OriginalId != id && leaving.Contains(AppNaming.TypeName(id)) && !SameFolder(row.OriginalId, id));
 
                     if (!conflict && reg.HasClasses)
                     {
@@ -278,11 +302,11 @@ namespace Exerussus.Nexus.Pages.App
                 }
             }
 
-            _apply?.SetEnabled(errors == 0);
+            _apply?.SetEnabled(errors == 0 && _loaded);
             if (_summary != null)
             {
                 _summary.text = errors > 0
-                    ? $"Проблем: {errors} — пустой или повторяющийся id, совпадающий или недопустимый класс."
+                    ? $"Проблем: {errors} — пустой или повторяющийся id, одинаковое имя типа, совпадающий или недопустимый класс, переименование цепочкой (a → b, b → c — в два Apply)."
                     : $"{_regs[0].Rows.Count} стр. · {_regs[1].Rows.Count} поп. · {_regs[2].Rows.Count} фрагм." + (_dirty ? " · есть неприменённые правки" : "");
                 NexusClass.SetFg(_summary, errors > 0 ? NexusToken.Error : NexusToken.TextDim);
             }
@@ -295,6 +319,13 @@ namespace Exerussus.Nexus.Pages.App
         private void Load()
         {
             var settings = AppCoreAssets.EnsureNavigationSettings();
+            _loaded = settings != null;
+            if (settings == null)
+            {
+                _apply?.SetEnabled(false);
+                Context.SetStatus($"{AppCorePaths.NavigationSettingsPath} не читается — почините файл или верните его из git.", StatusKind.Error);
+                return;
+            }
 
             foreach (var reg in _regs)
             {
@@ -324,6 +355,13 @@ namespace Exerussus.Nexus.Pages.App
 
         private void OnApply()
         {
+            if (!_loaded)
+            {
+                Load();
+                Context.SetStatus(_loaded ? "Реестр прочитан заново — повторите правку." : $"{AppCorePaths.NavigationSettingsPath} не читается — ничего не записано.", StatusKind.Warning);
+                return;
+            }
+
             if (Validate() > 0)
             {
                 Context.SetStatus("Сначала исправьте подсвеченные строки.", StatusKind.Error);
@@ -331,6 +369,11 @@ namespace Exerussus.Nexus.Pages.App
             }
 
             var settings = AppCoreAssets.EnsureNavigationSettings();
+            if (settings == null)
+            {
+                Context.SetStatus($"{AppCorePaths.NavigationSettingsPath} не читается — ничего не записано.", StatusKind.Error);
+                return;
+            }
 
             // ---- 1. миграции классов в uxml ----
             var migrations = new List<Migration>();
@@ -560,7 +603,7 @@ namespace Exerussus.Nexus.Pages.App
 
         public void Show()
         {
-            if (!_dirty) Load();
+            if (!_dirty || !_loaded) Load();
         }
 
         public void Hide() { }

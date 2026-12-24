@@ -234,6 +234,16 @@ namespace Exerussus.AppCore.Tests
             Assert.AreEqual("user-7", AppAnalytics.ProfileId);
         }
 
+        [Test]
+        public void Refusal_matching_the_default_is_stored()
+        {
+            PlayerPrefs.DeleteKey(PrefsCollect);
+            AppAnalytics.StartForTests(Settings(so => so.FindProperty("collectByDefault").boolValue = false));
+            AppAnalytics.SetCollecting(false);
+            Assert.IsTrue(PlayerPrefs.HasKey(PrefsCollect), "отказ, совпавший с умолчанием, потеряется при смене умолчания");
+            Assert.AreEqual(0, PlayerPrefs.GetInt(PrefsCollect));
+        }
+
         // ---------------------------------------------------------------- хранилище и адаптер проекта
 
         [Test]
@@ -259,6 +269,104 @@ namespace Exerussus.AppCore.Tests
             Assert.IsTrue(AppAnalytics.IsAvailable);
             Assert.IsFalse(AppAnalytics.IsFaultedForTests);
             Assert.Greater(recorder.Delivered.Count, 0);
+        }
+
+        private sealed class MemoryStore : IAnalyticsStore
+        {
+            public readonly Dictionary<string, string> Packets = new Dictionary<string, string>();
+            public int RejectAfter = int.MaxValue;
+
+            public void Save(string id, string content)
+            {
+                if (Packets.Count >= RejectAfter) throw new System.IO.IOException("disk full");
+                Packets[id] = content;
+            }
+
+            public void Delete(string id) => Packets.Remove(id);
+            public IEnumerable<KeyValuePair<string, string>> LoadAll() => new List<KeyValuePair<string, string>>(Packets);
+        }
+
+        private AnalyticsSettings FullSettings() => Settings(so =>
+        {
+            so.FindProperty("leanMode").enumValueIndex = (int)AnalyticsLeanMode.Never;
+            so.FindProperty("maxEventsPerPacket").intValue = 1;
+        });
+
+        [Test]
+        public void SetStore_RejectingStore_KeepsPreviousOne()
+        {
+            var first = new MemoryStore();
+            AppAnalytics.SetStore(first);
+            AppAnalytics.StartForTests(FullSettings());
+            Raise(3);
+            var before = first.Packets.Count;
+            Assert.Greater(before, 2);
+
+            LogAssert.ignoreFailingMessages = true;
+            var second = new MemoryStore { RejectAfter = 1 };
+            AppAnalytics.SetStore(second);
+            Assert.AreEqual(before, first.Packets.Count, "отказ нового хранилища не стирает прежнее");
+            Assert.AreEqual(0, second.Packets.Count, "в отвергнутом ничего не осталось");
+
+            Raise(1);
+            Assert.AreEqual(before + 1, first.Packets.Count, "дальше пишет прежнее");
+        }
+
+        [Test]
+        public void SetStore_AfterStart_DeliversItsStoredPacketsFirst()
+        {
+            AppAnalytics.SetStore(new MemoryStore());
+            AppAnalytics.StartForTests(FullSettings());
+            Raise(1);
+
+            var late = new MemoryStore();
+            late.Packets["old-00001"] = "{}\n";
+            AppAnalytics.SetStore(late);
+
+            var recorder = new Recorder { Ack = true };
+            AppAnalytics.SetAdapter(recorder);
+            AppAnalytics.Flush(AnalyticsFlushReason.Pause);
+            Assert.AreEqual("old-00001", recorder.Delivered[0].Id);
+            Assert.Greater(recorder.Delivered.Count, 1);
+            Assert.AreEqual(0, late.Packets.Count, "доставленное удалено");
+        }
+
+        [Test]
+        public void PauseFlush_WithStore_LimitsRepeatedDelivery()
+        {
+            AppAnalytics.SetStore(new MemoryStore());
+            var s = FullSettings();
+            var so = new SerializedObject(s);
+            so.FindProperty("maxInFlight").intValue = 2;
+            so.ApplyModifiedPropertiesWithoutUndo();
+            AppAnalytics.StartForTests(s);
+            LogAssert.ignoreFailingMessages = true;
+            var recorder = new Recorder { ThrowOnDeliver = true };   // отказ: пакеты возвращаются в очередь
+            AppAnalytics.SetAdapter(recorder);
+            Raise(10);
+
+            AppAnalytics.Flush(AnalyticsFlushReason.Pause);
+            var first = recorder.Delivered.Count;
+            Assert.GreaterOrEqual(first, 10, "новые пакеты — все");
+
+            AppAnalytics.Flush(AnalyticsFlushReason.Pause);
+            Assert.AreEqual(first + 2, recorder.Delivered.Count, "повторы при живом хранилище — не больше maxInFlight за сброс");
+        }
+
+        [Test]
+        public void RefusalBeforeStart_DiscardsStoredQueue()
+        {
+            var store = new MemoryStore();
+            store.Packets["old-00001"] = "{}\n";
+            AppAnalytics.SetStore(store);
+            AppAnalytics.SetCollecting(false);
+            AppAnalytics.StartForTests(Settings(so =>
+            {
+                so.FindProperty("leanMode").enumValueIndex = (int)AnalyticsLeanMode.Never;
+                so.FindProperty("discardQueueOnDisable").boolValue = true;
+            }));
+            Assert.AreEqual(0, AppAnalytics.QueuedPackets);
+            Assert.AreEqual(0, store.Packets.Count);
         }
 
         [Test]

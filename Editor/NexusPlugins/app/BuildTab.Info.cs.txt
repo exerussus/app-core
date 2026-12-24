@@ -30,6 +30,11 @@ namespace Exerussus.Nexus.Pages.App
         private void RenderInfoTab()
         {
             var info = AppCoreAssets.EnsureBuildInfo();
+            if (info == null)
+            {
+                _content.Add(new HelpBox($"{AppCorePaths.BuildInfoPath} не читается — почините файл или верните его из git.", HelpBoxMessageType.Error));
+                return;
+            }
 
             var columns = _kit.Columns(out var left, out var right, 452f);
             _content.Add(columns);
@@ -312,6 +317,12 @@ namespace Exerussus.Nexus.Pages.App
             if (File.Exists(oldConfig) && !File.Exists(AppCorePaths.BuildConfigPath))
             {
                 var migrated = JsonStore.Load<BuildConfig>(oldConfig);
+                if (JsonStore.IsBroken(oldConfig))
+                {
+                    Context.SetStatus($"{oldConfig} не читается — миграция остановлена, файлы не тронуты.", StatusKind.Error);
+                    return;
+                }
+
                 migrated.Migrate();
                 AppCoreEditorBridge.EnsureSettingsFolder();
                 JsonStore.SaveAsset(AppCorePaths.BuildConfigPath, migrated);

@@ -24,8 +24,8 @@ namespace Exerussus.AppCore.Deck
         private int _seenPins = -1;
         private int _seenMetrics = -1;
         private bool _shown;
-        private float _time;
-        private float _next;
+        private double _time;   // float за сутки работы стенда перестал бы расти
+        private double _next;
 
         public DeckHud(DeckSettings settings)
         {
@@ -78,7 +78,7 @@ namespace Exerussus.AppCore.Deck
                 _seenPins = MetricPins.Version;
                 _seenMetrics = metrics.Version;
                 Collect(metrics);
-                _next = 0f;
+                _next = 0d;
             }
 
             bool show = !deckOpen && _count > 0;
@@ -86,7 +86,7 @@ namespace Exerussus.AppCore.Deck
             {
                 _shown = show;
                 style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
-                _next = 0f;
+                _next = 0d;
             }
 
             if (!show || _time < _next) return;
@@ -117,7 +117,8 @@ namespace Exerussus.AppCore.Deck
             private readonly Label _unit;
             private string _shownName;
             private string _shownText;
-            private double _shownValue = double.NaN;
+            private double _shownValue;
+            private bool _valueShown;
 
             public HudRow()
             {
@@ -145,7 +146,7 @@ namespace Exerussus.AppCore.Deck
                     _shownName = name;
                     _name.text = name;
                     _unit.text = metrics.UnitOf(slot) ?? string.Empty;
-                    _shownValue = double.NaN;
+                    _valueShown = false;
                     _shownText = null;
                 }
 
@@ -160,8 +161,9 @@ namespace Exerussus.AppCore.Deck
                 }
 
                 double value = metrics.KindOf(slot) == MetricKind.Counter ? metrics.RateOf(slot) : metrics.ValueOf(slot);
-                if (value.Equals(_shownValue)) return;
+                if (_valueShown && value.Equals(_shownValue)) return;
 
+                _valueShown = true;
                 _shownValue = value;
                 _value.SetText((float)value, metrics.FormatOf(slot));
             }

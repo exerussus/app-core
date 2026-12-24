@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -310,6 +311,13 @@ namespace Exerussus.AppCore.Editor.Localization
                 // Свежая копия: таблицы могли измениться, пока форма была открыта.
                 var fresh = LocWorkspace.Load();
                 var file = fresh.FindFile(target.Info.Path);
+                var clash = LocEditor.ConstClash(null, name, fresh.Merged.Entries.Select(e => e.Key));
+                if (clash != null)
+                {
+                    EditorUtility.DisplayDialog("Новый ключ", $"Ключ «{name}» не создать: константа L.{LocEditor.IdentifierOf(name)} уже у ключа «{clash}».", "Ок");
+                    return;
+                }
+
                 if (!LocSlots.IsValidKey(name) || fresh.Merged.Contains(name) || file == null || !fresh.AddKey(name, file))
                 {
                     EditorUtility.DisplayDialog("Новый ключ", $"Ключ «{name}» не создать: занят, недопустим (латиница, цифры, _ . -) или пакет только для чтения.", "Ок");

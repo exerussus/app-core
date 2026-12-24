@@ -70,7 +70,14 @@ namespace Exerussus.AppCore.Localization
         public static PluralCategory Select(string rule, double n)
         {
             if (string.IsNullOrEmpty(rule) || !Rules.TryGetValue(rule, out var select)) select = English;
-            return select(Math.Abs(n));
+
+            // Правило проекта: сбой не должен оборвать пересборку остальных текстов.
+            try { return select(Math.Abs(n)); }
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogException(e);
+                return English(Math.Abs(n));
+            }
         }
 
         private static bool IsInteger(double n) => Math.Abs(n - Math.Floor(n)) < 1e-9;

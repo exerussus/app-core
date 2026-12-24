@@ -516,7 +516,7 @@ namespace Exerussus.AppCore.Localization
         }
 
         public bool Positional(int index, StringBuilder sb, string format, CultureInfo culture) =>
-            _positional.Positional(index, sb, format, culture);
+            _positional.Positional(index, sb, format, culture) || _named.Positional(index, sb, format, culture);
 
         public bool Named(string name, StringBuilder sb, string format, CultureInfo culture) =>
             _named.Named(name, sb, format, culture);
@@ -542,7 +542,9 @@ namespace Exerussus.AppCore.Localization
                 return true;
             }
 
-            return _inner.Positional(index - 1, sb, format, culture);
+            // («1», x) — это {1}: номер в имени уже сдвинут тем, кто его написал
+            return (index < LocWrite.IndexNames.Length && _inner.Named(LocWrite.IndexNames[index], sb, format, culture))
+                   || _inner.Positional(index - 1, sb, format, culture);
         }
 
         public bool Named(string name, StringBuilder sb, string format, CultureInfo culture) =>
@@ -553,6 +555,8 @@ namespace Exerussus.AppCore.Localization
 
     internal static class LocWrite
     {
+        public static readonly string[] IndexNames = { "0", "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+
         /// <summary>Имя аргумента — номер позиционного токена: <c>("0", value)</c> подставляется в <c>{0}</c>.</summary>
         public static bool IsIndex(string name, int index)
         {
@@ -622,6 +626,9 @@ namespace Exerussus.AppCore.Localization
                     sb.Append(buffer.Slice(0, written));
                     return;
                 }
+
+                sb.Append(value.ToString(format, culture));   // запись длиннее буфера
+                return;
             }
             catch (FormatException) { }
 
@@ -638,6 +645,9 @@ namespace Exerussus.AppCore.Localization
                     sb.Append(buffer.Slice(0, written));
                     return;
                 }
+
+                sb.Append(value.ToString(format, culture));   // запись длиннее буфера
+                return;
             }
             catch (FormatException) { }
 
@@ -654,6 +664,9 @@ namespace Exerussus.AppCore.Localization
                     sb.Append(buffer.Slice(0, written));
                     return;
                 }
+
+                sb.Append(value.ToString(format, culture));   // запись длиннее буфера
+                return;
             }
             catch (FormatException) { }
 
@@ -670,6 +683,9 @@ namespace Exerussus.AppCore.Localization
                     sb.Append(buffer.Slice(0, written));
                     return;
                 }
+
+                sb.Append(value.ToString(format, culture));   // запись длиннее буфера
+                return;
             }
             catch (FormatException) { }
 
@@ -686,6 +702,9 @@ namespace Exerussus.AppCore.Localization
                     sb.Append(buffer.Slice(0, written));
                     return;
                 }
+
+                sb.Append(value.ToString(format, culture));   // запись длиннее буфера
+                return;
             }
             catch (FormatException) { }
 
