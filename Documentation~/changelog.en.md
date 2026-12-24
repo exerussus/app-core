@@ -4,6 +4,12 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.5.1]
+
+### Fixed
+
+- The App page did not compile after Restore + Apply: the Save button on the Analytics tab (CS0407). App page 5.2.1.
+
 ## [7.5.0]
 
 Navigation, popups, and screens survive failures in project code: a callback that throws, is cancelled, or hangs no longer leaves the application locked under the loading screen, on an empty screen, or under a popup outside the stack.

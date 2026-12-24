@@ -511,7 +511,7 @@ namespace Exerussus.Nexus.Pages.App
                 Load();
                 RenderBody();
             }, small: true));
-            _saveButton = _kit.Btn(NexusRole.Primary, "Сохранить", Save, small: true);
+            _saveButton = _kit.Btn(NexusRole.Primary, "Сохранить", () => Save(), small: true);
             bar.Add(_saveButton);
         }
 
