@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using Exerussus.AppCore.Internal;
 using UnityEngine;
 
 namespace Exerussus.AppCore.Analytics
@@ -97,10 +98,31 @@ namespace Exerussus.AppCore.Analytics
         public static bool CollectEnabled => _pendingCollect ?? _collecting;
 
         /// <summary>Сменился профиль.</summary>
-        public static event Action ProfileChanged;
+        public static event Action ProfileChanged
+        {
+            add => _profileChanged.Add(value);
+            remove => _profileChanged.Remove(value);
+        }
+
+        private static readonly ListenerList _profileChanged = new();
+        private static readonly ListenerList _collectingChanged = new();
 
         /// <summary>Сбор включён/выключен.</summary>
-        public static event Action CollectingChanged;
+        public static event Action CollectingChanged
+        {
+            add => _collectingChanged.Add(value);
+            remove => _collectingChanged.Remove(value);
+        }
+
+        // Выбор игрока лежит в PlayerPrefs. Ключа нет — действует умолчание настроек.
+        private static bool _choiceStored;
+
+        private static void StoreChoice(bool on)
+        {
+            if (_choiceStored) return;
+            _choiceStored = true;
+            PrefsSetInt(PrefsCollect, on ? 1 : 0);
+        }
 
         /// <summary>
         /// Включить или выключить сбор (выбор игрока, хранится в PlayerPrefs). Тот же выбор — ничего не делает
@@ -109,14 +131,34 @@ namespace Exerussus.AppCore.Analytics
         /// </summary>
         public static void SetCollecting(bool on)
         {
-            if (_faulted) return;
+            if (_faulted)
+            {
+                // модуль выключен до конца запуска, но выбор игрока — нет: следующий запуск обязан его знать
+                if (_collecting == on)
+                {
+                    StoreChoice(on);
+                    return;
+                }
+
+                _collecting = on;
+                PrefsSetInt(PrefsCollect, on ? 1 : 0);
+                _choiceStored = true;
+                _collectingChanged.Invoke();
+                return;
+            }
+
             if (!_booted)
             {
                 _pendingCollect = on;
                 return;
             }
 
-            if (_collecting == on) return;
+            if (_collecting == on)
+            {
+                // Совпал с умолчанием — всё равно выбор: в обновлении умолчание может стать другим.
+                StoreChoice(on);
+                return;
+            }
 
             try
             {
@@ -132,11 +174,13 @@ namespace Exerussus.AppCore.Analytics
                 else
                 {
                     _collecting = true;
+                    WriteSessionStart();
                     WriteSystem("app.analytics.on");
                 }
 
                 if (!_booted) return;
                 PrefsSetInt(PrefsCollect, on ? 1 : 0);
+                _choiceStored = true;
                 UpdatePump();
             }
             catch (Exception e)
@@ -145,7 +189,7 @@ namespace Exerussus.AppCore.Analytics
                 return;
             }
 
-            Notify(CollectingChanged);
+            _collectingChanged.Invoke();
         }
 
         /// <summary>
@@ -209,7 +253,7 @@ namespace Exerussus.AppCore.Analytics
                 return;
             }
 
-            Notify(ProfileChanged);
+            _profileChanged.Invoke();
         }
 
         private static bool ValidProfileId(string id)
@@ -322,13 +366,13 @@ namespace Exerussus.AppCore.Analytics
         {
             if (!ValidPropName(name))
             {
-                WarnProp($"имя свойства «{name}»: 1–{MaxPropertyName} символов, латиница, цифры, «_», «-», «.»");
+                if (!_propWarned) WarnProp($"имя свойства «{name}»: 1–{MaxPropertyName} символов, латиница, цифры, «_», «-», «.»");
                 return;
             }
 
             if (value != null && !ValidPropValue(value))
             {
-                WarnProp($"значение свойства «{name}»: до {MaxPropertyValue} символов без управляющих — не записано");
+                if (!_propWarned) WarnProp($"значение свойства «{name}»: до {MaxPropertyValue} символов без управляющих — не записано");
                 return;
             }
 
@@ -344,7 +388,7 @@ namespace Exerussus.AppCore.Analytics
                 total += name.Length + 2 + value.Length + 6;
                 if (total > MaxPropertiesChars)
                 {
-                    WarnProp($"свойства вместе длиннее {MaxPropertiesChars} символов — «{name}» не записано");
+                    if (!_propWarned) WarnProp($"свойства вместе длиннее {MaxPropertiesChars} символов — «{name}» не записано");
                     return;
                 }
             }
@@ -353,7 +397,7 @@ namespace Exerussus.AppCore.Analytics
                 if (value == null) return;
                 if (_propCount >= MaxProperties)
                 {
-                    WarnProp($"свойств больше {MaxProperties} — «{name}» не записано");
+                    if (!_propWarned) WarnProp($"свойств больше {MaxProperties} — «{name}» не записано");
                     return;
                 }
 
@@ -527,19 +571,6 @@ namespace Exerussus.AppCore.Analytics
             Shutdown(seal: false, fromFault: true);
         }
 
-        private static void Notify(Action handler)
-        {
-            if (handler == null) return;
-            try
-            {
-                handler();
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-            }
-        }
-
         // ---------------------------------------------------------------- запись событий
 
         private static double Now() => Time.realtimeSinceStartupAsDouble;
@@ -571,6 +602,7 @@ namespace Exerussus.AppCore.Analytics
         }
 
         private static bool _starting;
+        private static bool _clockWarned;
 
         private static void StartEvent(string key)
         {
@@ -590,16 +622,21 @@ namespace Exerussus.AppCore.Analytics
                 {
                     game = clock();
                 }
-                catch
+                catch (Exception e)
                 {
                     game = double.NaN;
+                    if (!_clockWarned)
+                    {
+                        _clockWarned = true;
+                        Debug.LogWarning($"[AppAnalytics] Игровые часы упали — игровое время событий пустое: {e.GetType().Name}: {e.Message}");
+                    }
                 }
                 finally
                 {
                     _starting = false;
                 }
 
-                if (!_booted) return; // часы выключили модуль
+                if (!_booted || !CanWrite) return; // часы выключили модуль или сбор: после отказа ничего не пишется
             }
 
             if (_inEvent) EndEvent();
@@ -691,6 +728,9 @@ namespace Exerussus.AppCore.Analytics
             }
 
             _bufferEvents++;
+
+            // Объект насоса снёс проект (чистка DontDestroyOnLoad): закрывать пакет по возрасту и доставлять было бы некому.
+            if (_pump is not null && _pump == null) UpdatePump();
             var settings = _settings;
             if (settings != null && _bufferEvents >= settings.MaxEventsPerPacket) Seal();
         }

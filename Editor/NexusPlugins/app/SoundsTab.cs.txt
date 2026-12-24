@@ -1245,7 +1245,7 @@ namespace Exerussus.Nexus.Pages.App
             _body.Add(columns);
 
             var main = _kit.Card("Звук приложения", "Выключено — каталог не запекается, голоса не создаются, Play выходит сразу.");
-            foreach (string name in new[] { "enabled", "disableInBatchMode", "masterVolume", "voices", "output", "pauseWhenUnfocused" })
+            foreach (string name in new[] { "enabled", "disableInBatchMode", "masterVolume", "voices", "output", "pauseWhenUnfocused", "playWhenListenerPaused" })
             {
                 SerializedProperty prop = _so.FindProperty(name);
                 if (prop == null) continue;

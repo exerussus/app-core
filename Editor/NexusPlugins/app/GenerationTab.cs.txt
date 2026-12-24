@@ -58,7 +58,14 @@ namespace Exerussus.Nexus.Pages.App
         {
             var gen = _kit.Btn(NexusRole.Primary, "Сгенерировать", () =>
             {
-                var changed = AppNav.WriteNavTargets(AppCoreAssets.EnsureNavigationSettings(), out var report);
+                var registry = AppCoreAssets.EnsureNavigationSettings();
+                if (registry == null)
+                {
+                    Context.SetStatus($"{AppCorePaths.NavigationSettingsPath} не читается — ничего не записано.", StatusKind.Error);
+                    return;
+                }
+
+                var changed = AppNav.WriteNavTargets(registry, out var report);
                 Context.SetStatus(report, changed ? StatusKind.Ok : StatusKind.Info);
                 Render();
             });

@@ -21,14 +21,32 @@ namespace Exerussus.AppCore.Views
         /// <summary>Есть ли смонтированная вёрстка, за которой закреплены ресурсы.</summary>
         public bool IsMounted { get; private set; }
 
-        /// <summary>Токен, отменяемый при сносе вёрстки.</summary>
-        public CancellationToken Token => (_cts ??= new CancellationTokenSource()).Token;
+        // Вёрстка снесена и ещё не смонтирована заново. До первого монтирования — false: токен и Track уже работают.
+        private bool _released;
 
-        public void Begin() => IsMounted = true;
+        /// <summary>
+        /// Токен, отменяемый при сносе вёрстки. После сноса — уже отменённый: продолжение, пережившее вёрстку, на нём
+        /// останавливается, а не живёт дальше на новом токене.
+        /// </summary>
+        public CancellationToken Token => _released ? new CancellationToken(true) : (_cts ??= new CancellationTokenSource()).Token;
+
+        public void Begin()
+        {
+            IsMounted = true;
+            _released = false;
+        }
 
         public void Track(IDisposable subscription)
         {
             if (subscription == null) return;
+
+            // Вёрстки уже нет: держать подписку некому, освобождаем сразу.
+            if (_released)
+            {
+                subscription.Dispose();
+                return;
+            }
+
             (_tracked ??= new List<IDisposable>()).Add(subscription);
         }
 
@@ -36,6 +54,7 @@ namespace Exerussus.AppCore.Views
         public void Release(UnityEngine.Object context)
         {
             IsMounted = false;
+            _released = true;
 
             if (_cts != null)
             {

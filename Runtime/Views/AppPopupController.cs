@@ -17,6 +17,13 @@ namespace Exerussus.AppCore.Views
         /// <summary>Id своего попапа.</summary>
         public PopupId Id { get; internal set; }
 
+        /// <summary>
+        /// Закрывает ли попап аппаратная «назад» (кнопки и затемнение с классом «назад» закрывают всегда). По умолчанию —
+        /// да, но не до готовности приложения: ответа попапа-гейта ждёт сервис бута, и закрытый без ответа попап
+        /// оставил бы бут навсегда. Гейт, который умеет отвечать отказом в <see cref="OnDeactivate"/>, вернёт здесь <c>true</c>.
+        /// </summary>
+        public virtual bool ClosesOnBack => Runner == null || Runner.IsAppReady;
+
         public virtual UniTask OnActivate() => UniTask.CompletedTask;
         public virtual UniTask OnDeactivate() => UniTask.CompletedTask;
         public virtual UniTask OnShow() => UniTask.CompletedTask;

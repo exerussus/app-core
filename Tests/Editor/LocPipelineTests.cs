@@ -388,6 +388,85 @@ TEST_COINS
             Assert.AreEqual(2, calls);
         }
 
+        [Test]
+        public void Resolver_asking_Loc_in_a_circle_does_not_overflow()
+        {
+            LogAssert.ignoreFailingMessages = true;
+            Loc.AddResolver("test.circle", (string key, string language, out string text) => key switch
+            {
+                "test.same" => Loc.TryGet(key, out text, "en"),
+                "test.old" => Loc.TryGet("test.new", out text),
+                "test.new" => Loc.TryGet("test.old", out text),
+                _ when key.StartsWith("test.grow", StringComparison.Ordinal) => Loc.TryGetKey(key + ".name", out text),
+                _ => (text = null) != null,
+            }, _owner);
+
+            Assert.IsFalse(Loc.TryGet("test.same", out _));
+            Assert.IsFalse(Loc.TryGet("test.old", out _));
+            Assert.IsFalse(Loc.TryGetKey("test.grow", out _));
+        }
+
+        [Test]
+        public void Synonyms_are_asked_once_each()
+        {
+            // Порядков обхода у N взаимных синонимов N!: пропавший ключ подвешивал бы кадр.
+            var calls = 0;
+            Loc.AddResolver("test.synonyms", (string key, string language, out string text) =>
+            {
+                calls++;
+                text = null;
+                for (var i = 0; i < 12; i++)
+                    if (key != "syn" + i && Loc.TryGetKey("syn" + i, out text)) return true;
+                return false;
+            });
+
+            LogAssert.ignoreFailingMessages = true;
+            Assert.IsFalse(Loc.TryGetKey("syn0", out _));
+            Assert.LessOrEqual(calls, 24);
+        }
+
+        [Test]
+        public void Resolver_that_loads_a_layer_is_answered_from_it()
+        {
+            var loaded = false;
+            Loc.AddResolver("test.lazy", (string key, string language, out string text) =>
+            {
+                text = null;
+                if (loaded || key != "test.lazy_key") return false;
+                loaded = true;
+                Loc.AddLayerFromText("test.lazy", "test.lazy_key\n    ru: Из слоя\n");
+                return false;
+            }, _owner);
+
+            Assert.AreEqual("Из слоя", Loc.Get("^test.lazy_key"));
+            Assert.AreEqual("Из слоя", Loc.Get("^test.lazy_key"));
+        }
+
+        [Test]
+        public void Refresh_asks_again_the_keys_Wants_failed_on()
+        {
+            LogAssert.ignoreFailingMessages = true;
+            var pass = new LatePass();
+            Loc.AddPass("test.late", pass, LocPassStage.Pattern, _owner);
+            Loc.Get("^TEST_PLAIN");
+            pass.Ready = true;
+            Loc.RefreshPass("test.late");
+            Assert.IsTrue(Loc.Get("^TEST_PLAIN").EndsWith("!", StringComparison.Ordinal));
+        }
+
+        private sealed class LatePass : ILocPass
+        {
+            public bool Ready;
+
+            public void Wants(string key, string pattern, ICollection<string> dependencies)
+            {
+                if (!Ready) throw new System.InvalidOperationException("ещё не готов");
+                dependencies.Add(string.Empty);
+            }
+
+            public string Apply(in LocPassContext context, string text) => text + "!";
+        }
+
         // ------------------------------------------------------------ выключение
 
         [Test]

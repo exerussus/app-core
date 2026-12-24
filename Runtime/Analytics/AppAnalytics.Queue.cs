@@ -34,14 +34,28 @@ namespace Exerussus.AppCore.Analytics
         public static void SetAdapter(IAnalyticsAdapter adapter)
         {
             var wasSilent = _booted && _lean && _adapter == null;
+
+            // Пакеты в полёте выданы прежнему адаптеру (сервис разобранной игры): ответа не будет, а места новому они не
+            // оставили бы до конца аренды. Дубль получатель узнаёт по id.
+            if (_adapter != null && !ReferenceEquals(adapter, _adapter) && !_pumping)
+                foreach (var packet in _queue)
+                {
+                    if (packet.State != PacketState.InFlight) continue;
+                    packet.State = PacketState.Pending;
+                    packet.RetryAt = 0;
+                }
+
             _adapter = adapter;
 
             // лёгкий режим молчал без адаптера — сессия начинается для данных сейчас
-            if (wasSilent && adapter != null) WriteSystem("app.session.start");
+            if (wasSilent && adapter != null) WriteSessionStart();
             UpdatePump();
         }
 
-        /// <summary>Заменить хранилище очереди. Уже накопленные пакеты переносятся в новое.</summary>
+        /// <summary>
+        /// Заменить хранилище очереди. Уже накопленные пакеты переносятся в новое, а его пакеты прошлых запусков встают
+        /// в начало очереди. Новое не приняло пакет — остаётся прежнее, ничего из него не удаляется.
+        /// </summary>
         public static void SetStore(IAnalyticsStore store)
         {
             if (store == null || store == _store) return;
@@ -51,22 +65,68 @@ namespace Exerussus.AppCore.Analytics
                 return;
             }
 
-            var previous = _store;
-            _store = store;
+            // тот же каталог другим экземпляром: пакеты уже на месте, а «удалить из прежнего» стёрло бы их
+            if (store is FileAnalyticsStore next && _store is FileAnalyticsStore current &&
+                SameDirectory(next.Directory, current.Directory))
+            {
+                WaitStore();
+                _store = store;
+                return;
+            }
 
             // копия: код хранилища может позвать Complete и изменить очередь
-            foreach (var packet in _queue.ToArray())
+            var moved = _queue.ToArray();
+            var stored = _booted ? ReadStore(store) : null;
+
+            // сначала сохранить всё, потом удалять из прежнего: иначе отказ посередине стёр бы очередь с диска
+            for (var i = 0; i < moved.Length; i++)
             {
-                StoreSave(packet);
-                if (previous == null) continue;
                 try
                 {
-                    previous.Delete(packet.Id);
+                    store.Save(moved[i].Id, moved[i].Content);
                 }
                 catch (Exception e)
                 {
-                    Debug.LogWarning($"[AppAnalytics] Старое хранилище не удалило пакет {packet.Id}: {e.Message}");
+                    for (var k = 0; k < i; k++) Quiet(store, moved[k].Id);
+                    Debug.LogWarning($"[AppAnalytics] Новое хранилище не приняло пакет — остаётся прежнее: {e.Message}");
+                    return;
                 }
+            }
+
+            var previous = _store;
+            _store = store;
+            _storeWarned = false;
+            foreach (var packet in moved)
+            {
+                // пакет доставили, пока он переносился
+                if (IndexOf(packet.Id) < 0) StoreDelete(packet.Id);
+                if (previous != null) Quiet(previous, packet.Id);
+            }
+
+            if (stored == null || stored.Count == 0) return;
+            AddStored(stored);
+
+            // отказ от сбора дан раньше, чем назначено хранилище: его пакеты тоже не должны уйти
+            var settings = _settings;
+            if (!_collecting && settings != null && settings.DiscardQueueOnDisable) ClearQueue();
+            UpdatePump();
+        }
+
+        private static bool SameDirectory(string a, string b)
+        {
+            var separators = new[] { System.IO.Path.DirectorySeparatorChar, System.IO.Path.AltDirectorySeparatorChar };
+            return string.Equals(System.IO.Path.GetFullPath(a).TrimEnd(separators), System.IO.Path.GetFullPath(b).TrimEnd(separators), StringComparison.Ordinal);
+        }
+
+        private static void Quiet(IAnalyticsStore store, string packetId)
+        {
+            try
+            {
+                store.Delete(packetId);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[AppAnalytics] Хранилище не удалило пакет {packetId}: {e.Message}");
             }
         }
 
@@ -87,7 +147,13 @@ namespace Exerussus.AppCore.Analytics
 
         private static void StoreDelete(string packetId)
         {
-            if (_store == null) return;
+            if (_store == null)
+            {
+                // Запись отказала, но доставленное с диска убрать надо: иначе следующий запуск отправит всё это снова.
+                (_lostStore as FileAnalyticsStore)?.DeleteQuiet(packetId);
+                return;
+            }
+
             try
             {
                 _store.Delete(packetId);
@@ -95,12 +161,14 @@ namespace Exerussus.AppCore.Analytics
             catch (Exception e)
             {
                 DropStore(e);
+                (_lostStore as FileAnalyticsStore)?.DeleteQuiet(packetId);
             }
         }
 
         /// <summary>Хранилище бросило исключение — работать дальше только в памяти.</summary>
         private static void DropStore(Exception e)
         {
+            if (_store is FileAnalyticsStore) _lostStore = _store;
             _store = null;
             if (_storeWarned) return;
             _storeWarned = true;
@@ -218,7 +286,8 @@ namespace Exerussus.AppCore.Analytics
                     pendingBytes += p.Bytes;
                 }
 
-            while (pending > _maxQueuedPackets || pendingBytes > _maxQueuedBytes)
+            // последний ждущий остаётся всегда: лимит меньше одного пакета не должен выбрасывать каждый новый до доставки
+            while (pending > 1 && (pending > _maxQueuedPackets || pendingBytes > _maxQueuedBytes))
             {
                 var oldest = -1;
                 for (int i = 0; i < _queue.Count; i++)
@@ -248,7 +317,7 @@ namespace Exerussus.AppCore.Analytics
             var packetBytes = settings != null ? (long)settings.MaxPacketChars * (_lean ? sizeof(char) : 3) : 0;
             var hardPackets = _maxQueuedPackets + extra;
             var hardBytes = _maxQueuedBytes + extra * packetBytes;
-            while (_queue.Count > 0 && (_queue.Count > hardPackets || _queuedBytes > hardBytes))
+            while (_queue.Count > 1 && (_queue.Count > hardPackets || _queuedBytes > hardBytes))
             {
                 var packet = _queue[0];
                 _queue.RemoveAt(0);
@@ -258,6 +327,9 @@ namespace Exerussus.AppCore.Analytics
             }
         }
 
+        // Файловое хранилище, от которого отказались после ошибки: отказ игрока от сбора стирает и его файлы.
+        private static IAnalyticsStore _lostStore;
+
         private static void ClearQueue()
         {
             // сначала очередь пуста, потом хранилище — по копии: его код может позвать Complete
@@ -265,6 +337,9 @@ namespace Exerussus.AppCore.Analytics
             _queue.Clear();
             _queuedBytes = 0;
             foreach (var packet in snapshot) StoreDelete(packet.Id);
+
+            // и то, что в очередь не попало: нечитаемые файлы, остатки после отказа диска
+            if ((_store ?? _lostStore) is FileAnalyticsStore files) Safe(files.Clear);
         }
 
         private static int IndexOf(string packetId)
@@ -294,8 +369,9 @@ namespace Exerussus.AppCore.Analytics
         // ---------------------------------------------------------------- доставка (каждый кадр, не чаще 4 раз в секунду)
 
         /// <summary>
-        /// Доставка. <paramref name="urgent"/> (скрытие страницы, выход): все ждущие пакеты — адаптеру сразу,
-        /// мимо паузы старта, паузы повторов и лимита пакетов в полёте: другого кадра может не быть.
+        /// Доставка. <paramref name="urgent"/> (скрытие страницы, выход): новые пакеты — адаптеру сразу, мимо паузы
+        /// старта, паузы повторов и лимита пакетов в полёте: другого кадра может не быть. Уже ждавшие повтора при живом
+        /// хранилище — не больше лимита: на диске они не пропадут.
         /// </summary>
         private static void Pump(bool force, bool urgent)
         {
@@ -336,8 +412,14 @@ namespace Exerussus.AppCore.Analytics
 
             var inFlight = 0;
             _candidates.Clear();
-            foreach (var packet in _queue)
+
+            // Срочный сброс при живом хранилище: пакеты, которые уже ждали повтора, никуда не денутся — отдаётся не больше
+            // нескольких. Иначе каждая шторка на телефоне без связи выливала бы в адаптер всю очередь за кадр.
+            // Без хранилища (лёгкий режим, отказ диска) пакеты есть только в памяти — отдаётся всё.
+            var oldLeft = urgent && _store != null ? _settings.MaxInFlight : int.MaxValue;
+            for (var i = _queue.Count - 1; i >= 0; i--)
             {
+                var packet = _queue[i];
                 if (packet.State == PacketState.InFlight)
                 {
                     // аренда истекла — адаптер не ответил, пакет снова ждёт
@@ -353,8 +435,13 @@ namespace Exerussus.AppCore.Analytics
                     continue;
                 }
 
-                if (urgent || now >= packet.RetryAt) _candidates.Add(packet);
+                if (!urgent && now < packet.RetryAt) continue;
+                if (urgent && (packet.Attempt > 0 || packet.EventCount < 0) && oldLeft-- <= 0) continue;
+                _candidates.Add(packet);
             }
+
+            // порядок доставки — от старых к новым
+            _candidates.Reverse();
 
             if (_candidates.Count == 0) return;
 

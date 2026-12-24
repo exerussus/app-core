@@ -576,7 +576,7 @@ namespace Exerussus.AppCore.Localization
             if (result.Length > 0 && result[0] == '"') result = "\\" + result;
 
             var needsQuotes = !continuationSafe && result.Length > 0 &&
-                              (result[0] == ' ' || result[result.Length - 1] == ' ' || result[0] == '\t' ||
+                              (char.IsWhiteSpace(result[0]) || char.IsWhiteSpace(result[result.Length - 1]) ||
                                (result[result.Length - 1] == '"' && result[0] == '"'));
 
             return needsQuotes ? "\"" + result + "\"" : result;

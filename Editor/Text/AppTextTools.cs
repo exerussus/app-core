@@ -112,8 +112,7 @@ namespace Exerussus.AppCore.Editor
 
                 foreach (var code in scanned)
                 {
-                    // Управляющие символы и переводы строк атласу не нужны.
-                    if (code < 0x20 || (code >= 0x7F && code < 0xA0)) continue;
+                    if (IsInvisible(code)) continue;
                     if (result.Add(code)) outsideSets++;
                 }
             }
@@ -121,7 +120,17 @@ namespace Exerussus.AppCore.Editor
             return result;
         }
 
-        private static readonly Regex EscapeRx = new(@"\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})", RegexOptions.Compiled);
+        /// <summary>Символ, для которого глифа не бывает: управляющие, нулевой ширины, варианты начертания, половинки пар.</summary>
+        private static bool IsInvisible(uint code)
+        {
+            if (code < 0x20 || (code >= 0x7F && code < 0xA0)) return true;
+            if (code is >= 0xD800 and <= 0xDFFF || code > 0x10FFFF) return true;
+            if (code is >= 0xFE00 and <= 0xFE0F or >= 0xE0100 and <= 0xE01EF) return true;
+            return CharUnicodeInfo.GetUnicodeCategory(char.ConvertFromUtf32((int)code), 0) == UnicodeCategory.Format;
+        }
+
+        // Пара \uD83D\uDE00 — один символ: первая альтернатива забирает обе половины.
+        private static readonly Regex EscapeRx = new(@"\\u([dD][89abAB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})|\\U([0-9a-fA-F]{8})", RegexOptions.Compiled);
 
         /// <summary>
         /// Все не-ASCII символы файлов целиком, а не только строковые литералы: разбор литералов
@@ -141,6 +150,8 @@ namespace Exerussus.AppCore.Editor
 
             if (allowed.Count == 0) return;
 
+            var found = new HashSet<uint>();
+
             foreach (var folder in folders ?? Array.Empty<string>())
             {
                 if (string.IsNullOrWhiteSpace(folder) || !Directory.Exists(folder)) continue;
@@ -151,19 +162,24 @@ namespace Exerussus.AppCore.Editor
 
                     filesScanned++;
                     var text = File.ReadAllText(path);
-                    var before = locations != null ? new HashSet<uint>(target) : null;
-
-                    AddText(target, text, asciiToo: false);
+                    found.Clear();
+                    AddText(found, text, asciiToo: false);
 
                     foreach (Match match in EscapeRx.Matches(text))
                     {
-                        var digits = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-                        if (TryParseHex(digits, out var code)) target.Add(code);
+                        if (match.Groups[1].Success)
+                        {
+                            if (TryParseHex(match.Groups[1].Value, out var high) && TryParseHex(match.Groups[2].Value, out var low))
+                                found.Add((uint)char.ConvertToUtf32((char)high, (char)low));
+                            continue;
+                        }
+
+                        var digits = match.Groups[3].Success ? match.Groups[3].Value : match.Groups[4].Value;
+                        if (TryParseHex(digits, out var code) && !IsInvisible(code)) found.Add(code);
                     }
 
-                    if (locations == null) continue;
-                    foreach (var code in target)
-                        if (!before.Contains(code) && !locations.ContainsKey(code))
+                    foreach (var code in found)
+                        if (target.Add(code) && locations != null && !locations.ContainsKey(code))
                             locations[code] = path.Replace('\\', '/');
                 }
             }
@@ -313,6 +329,7 @@ namespace Exerussus.AppCore.Editor
             var textSettings = AssetDatabase.LoadAssetAtPath<PanelTextSettings>(AppCorePaths.PanelTextSettingsPath);
             if (textSettings == null)
             {
+                if (AppCoreAssets.IsUnreadable(AppCorePaths.PanelTextSettingsPath)) return;
                 AppCoreAssets.EnsureFolder(Path.GetDirectoryName(AppCorePaths.PanelTextSettingsPath));
                 textSettings = ScriptableObject.CreateInstance<PanelTextSettings>();
                 AssetDatabase.CreateAsset(textSettings, AppCorePaths.PanelTextSettingsPath);
@@ -408,6 +425,8 @@ namespace Exerussus.AppCore.Editor
 
         private static void AddRange(HashSet<uint> target, uint from, uint to)
         {
+            // верхняя граница Unicode: опечатка в настройке (FFFFFFFF) иначе крутила бы цикл без конца
+            to = Math.Min(to, 0x10FFFFu);
             for (var code = from; code <= to; code++) target.Add(code);
         }
 
@@ -437,7 +456,10 @@ namespace Exerussus.AppCore.Editor
             var settings = AppCoreAssets.FindTextSettings();
             if (settings == null || !settings.checkBeforeBuild || settings.primaryFont == null) return;
 
-            var result = AppTextTools.Apply(settings);
+            // Обычное исключение Unity только пишет в лог, и сборка шла бы дальше, будто проверка пройдена.
+            AppTextTools.Report result;
+            try { result = AppTextTools.Apply(settings); }
+            catch (Exception e) { throw new BuildFailedException("[AppCore] Текст: проверка символов не выполнена — " + e); }
             Debug.Log("[AppCore] Текст перед билдом:\n" + AppTextTools.Describe(result));
 
             if (!result.Ok)

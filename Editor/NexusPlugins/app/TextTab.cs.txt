@@ -45,6 +45,13 @@ namespace Exerussus.Nexus.Pages.App
         public void Show()
         {
             _settings = AppCoreAssets.EnsureTextSettings();
+            if (_settings == null)
+            {
+                _root.Clear();
+                _root.Add(new HelpBox($"{AppCorePaths.TextSettingsPath} не читается — почините файл или верните его из git.", HelpBoxMessageType.Error));
+                return;
+            }
+
             _report = _settings.primaryFont != null ? AppTextTools.Analyze(_settings) : null;
             Render();
         }

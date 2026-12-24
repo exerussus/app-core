@@ -28,6 +28,9 @@ namespace Exerussus.AppCore.Deck
             public CommandSpec Spec;
             public CommandHandler EnableHandler;
             public bool Enabled;
+
+            /// <summary>Enable пробы бросил посередине — есть что возвращать. Отказ через <c>ctx.Error</c> — не сбой: проба сама решила не включаться.</summary>
+            public bool Entered;
         }
 
         private const string MemoryKey = "AppCore.Probes.Memory";
@@ -94,7 +97,9 @@ namespace Exerussus.AppCore.Deck
                 if (probe == null) continue;
 
                 var attribute = (ProbeAttribute)type.GetCustomAttribute(typeof(ProbeAttribute), false);
-                Add(probe, null, attribute?.Scope);
+                // битая проба (бросающее свойство) не должна забрать с собой остальные
+                try { Add(probe, null, attribute?.Scope); }
+                catch (Exception e) { Debug.LogException(e); }
             }
 #endif
         }
@@ -227,9 +232,10 @@ namespace Exerussus.AppCore.Deck
                 return;
             }
 
-            var spec = new CommandSpec(id, probe.Purpose, args, hidden: true);
+            CommandSpec spec;
             try
             {
+                spec = new CommandSpec(id, probe.Purpose, args, hidden: true);
                 CommandRegistry.PrepareDefaults(spec);
             }
             catch (ArgumentException e)
@@ -247,7 +253,12 @@ namespace Exerussus.AppCore.Deck
                 Owner = owner,
                 Spec = spec,
             };
-            entry.EnableHandler = ctx => entry.Probe.Enable(ctx);
+            entry.EnableHandler = ctx =>
+            {
+                entry.Entered = true;
+                entry.Probe.Enable(ctx);
+                entry.Entered = false;
+            };
 
             int at = 0;
             while (at < _entries.Count && string.Compare(_entries[at].Id, id, StringComparison.OrdinalIgnoreCase) < 0) at++;
@@ -387,10 +398,19 @@ namespace Exerussus.AppCore.Deck
         private static bool EnableCore(Entry entry, string args, string reason)
         {
             string line = string.IsNullOrEmpty(args) ? entry.Id : entry.Id + " " + args;
+            entry.Entered = false;
             bool ok = AppDeck.Commands.ExecuteWith(entry.Spec, entry.EnableHandler, line, CommandSource.Code, AppDeck.Target);
 
             if (!ok)
             {
+                // Упавшая посередине проба уже могла подписаться и подменить. Не начатая и отказавшая сама
+                // (ctx.Error) — нет: её Disable вернул бы то, чего она не сохраняла.
+                if (entry.Entered)
+                {
+                    try { entry.Probe.Disable(); }
+                    catch (Exception e) { AppDeck.Print($"{entry.Id}: Disable после сбоя Enable упал: {e.GetType().Name}: {e.Message}", DeckLogType.Error, e.ToString()); }
+                }
+
                 Forget(entry.Id);
                 return false;
             }

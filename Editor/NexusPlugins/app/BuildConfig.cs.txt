@@ -113,17 +113,51 @@ namespace Exerussus.Nexus.Pages.App
     /// <summary>Чтение/запись JSON (запись — только при реальном изменении).</summary>
     internal static class JsonStore
     {
+        // Файлы, которые есть, но не разобрались (конфликт слияния): умолчания поверх них не пишутся.
+        private static readonly HashSet<string> Broken = new(StringComparer.Ordinal);
+
+        /// <summary>Последнее чтение файла не удалось: в объекте умолчания, а не его содержимое.</summary>
+        public static bool IsBroken(string path) => path != null && Broken.Contains(path);
+
+        // Текст файла, каким его прочитали или записали мы.
+        private static readonly Dictionary<string, string> Known = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Текст файла при последнем чтении или записи; <c>null</c> — файла не было. Тот, кто держит объект дольше кадра,
+        /// запоминает его у себя: файл читают и другие (команды, шаги), и общий ответ отставал бы от его объекта.
+        /// </summary>
+        public static string KnownText(string path) => path != null && Known.TryGetValue(path, out var known) ? known : null;
+
+        /// <summary>Файл уже не тот, каким его прочли (<paramref name="known"/>): git pull, правка руками, команда.</summary>
+        public static bool IsChangedOutside(string path, string known)
+        {
+            try { return File.Exists(path) && File.ReadAllText(path) != known; }
+            catch (IOException) { return false; }
+        }
+
         public static T Load<T>(string path) where T : class, new()
         {
             var obj = new T();
+            if (path != null)
+            {
+                Broken.Remove(path);
+                Known.Remove(path);
+            }
+
             try
             {
                 if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                    JsonUtility.FromJsonOverwrite(File.ReadAllText(path), obj);
+                {
+                    var text = File.ReadAllText(path);
+                    Known[path] = text;
+                    JsonUtility.FromJsonOverwrite(text, obj);
+                }
             }
             catch (Exception ex)
             {
                 NexusDiagnostics.Error($"Build: чтение {path}", ex);
+                Broken.Add(path);
+                obj = new T();   // без наполовину прочитанных полей
             }
             return obj;
         }
@@ -133,17 +167,28 @@ namespace Exerussus.Nexus.Pages.App
         {
             var json    = JsonUtility.ToJson(obj, true) + "\n";
             var existed = File.Exists(path);
-            if (existed && File.ReadAllText(path) == json) return false;
+            if (existed && File.ReadAllText(path) == json)
+            {
+                Known[path] = json;
+                return false;
+            }
 
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             File.WriteAllText(path, json);
+            Known[path] = json;
             return !existed;
         }
 
         /// <summary>Сохранить файл внутри Assets и импортировать при первом создании.</summary>
         public static void SaveAsset(string assetPath, object obj)
         {
+            if (IsBroken(assetPath))
+            {
+                Debug.LogError($"[Build] {assetPath} не читается (конфликт слияния?) — настройки не записаны, чтобы не затереть файл. Почините его и нажмите «Обновить».");
+                return;
+            }
+
             if (Save(assetPath, obj)) AssetDatabase.ImportAsset(assetPath);
         }
     }

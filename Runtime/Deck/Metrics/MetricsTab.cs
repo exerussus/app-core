@@ -60,6 +60,13 @@ namespace Exerussus.AppCore.Deck
         {
             root.AddToClassList("appdeck-metrics");
 
+            // Вкладку строят и второй раз (окно консоли пересоздано): вид начинается с чистого.
+            _seenVersion = _seenGroups = _seenPins = -1;
+            _filterDirty = true;
+            _query = string.Empty;
+            _groupFilter = 0;
+            _groupChips.Clear();
+
             var toolbar = new VisualElement();
             toolbar.AddToClassList("appdeck-toolbar");
             root.Add(toolbar);

@@ -351,11 +351,11 @@ namespace Exerussus.Nexus.Pages.App
                                  _kit.Btn(NexusRole.Warning, "Добавить все", () =>
                                  {
                                      var file = PackageByLabel(_newKeyPackage) ?? Workspace.DefaultFile;
-                                     foreach (var key in _unknown) Workspace.AddKey(key, file);
+                                     var skipped = Workspace.AddUnknown(_unknown, file, out var added);
                                      _owner.MarkDirty();
                                      CollectUnknown();
                                      _owner.Render();
-                                     Context.SetStatus($"Ключи добавлены в {LocalizationTab.PackageLabel(file)} без переводов — заполните и сохраните.", StatusKind.Warning);
+                                     Context.SetStatus($"Ключей добавлено в {LocalizationTab.PackageLabel(file)}: {added}, без переводов — заполните и сохраните.{skipped}", StatusKind.Warning);
                                  }, small: true));
 
             foreach (var key in _unknown.Take(8))
@@ -1574,6 +1574,13 @@ namespace Exerussus.Nexus.Pages.App
                 return;
             }
 
+            var clash = LocEditor.ConstClash(null, key, Table.Entries.Select(e => e.Key));
+            if (clash != null)
+            {
+                Context.SetStatus($"Ключ {key} не добавить: константа L.{LocEditor.IdentifierOf(key)} уже у ключа «{clash}».", StatusKind.Error);
+                return;
+            }
+
             var file = PackageByLabel(_newKeyPackage) ?? Workspace.DefaultFile;
             if (!Workspace.AddKey(key, file))
             {
@@ -1601,6 +1608,14 @@ namespace Exerussus.Nexus.Pages.App
             {
                 field.SetValueWithoutNotify(old);
                 Context.SetStatus($"Переименовать в «{next}» нельзя: ключ занят или недопустим.", StatusKind.Error);
+                return;
+            }
+
+            var clash = LocEditor.ConstClash(old, next, Table.Entries.Select(e => e.Key));
+            if (clash != null)
+            {
+                field.SetValueWithoutNotify(old);
+                Context.SetStatus($"Переименовать в «{next}» нельзя: константа L.{LocEditor.IdentifierOf(next)} уже у ключа «{clash}».", StatusKind.Error);
                 return;
             }
 

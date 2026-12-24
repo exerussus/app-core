@@ -28,6 +28,8 @@ namespace Exerussus.AppCore.Editor.Localization
                     return null;
                 }
 
+                if (AppCoreAssets.IsUnreadable(LocSettings.AssetPath)) return null;
+
                 settings = ScriptableObject.CreateInstance<LocSettings>();
                 AssetDatabase.CreateAsset(settings, LocSettings.AssetPath);
                 LocSettings.ResetLookup();
@@ -112,18 +114,16 @@ namespace Exerussus.AppCore.Editor.Localization
         public static bool EnsurePreloaded(Object asset)
         {
             var current = PlayerSettings.GetPreloadedAssets();
+
+            // Уже на месте — список не переписываем: пустая запись может быть чужим ассетом, чей скрипт сейчас выключен define.
+            if (System.Array.IndexOf(current, asset) >= 0) return false;
             var list = new List<Object>(current.Length + 1);
             var present = false;
             var dirty = false;
 
             foreach (var item in current)
             {
-                if (item == null)
-                {
-                    dirty = true;
-                    continue;
-                }
-
+                // пустые записи остаются: чей это ассет и почему он сейчас не грузится, отсюда не видно
                 if (item == asset) present = true;
                 list.Add(item);
             }
@@ -172,6 +172,21 @@ namespace Exerussus.AppCore.Editor.Localization
         public static string IdentifierOf(string key) => Identifier(key ?? string.Empty);
 
         /// <summary>
+        /// Ключ, чья константа <c>L.X</c> совпадёт с константой <paramref name="to"/> после переименования или добавления
+        /// (<paramref name="from"/> пуст), или <c>null</c>. Встроенные ключи учтены.
+        /// Константа досталась бы одному из них, и код молча показывал бы чужой текст.
+        /// </summary>
+        public static string ConstClash(string from, string to, IEnumerable<string> keys)
+        {
+            var name = IdentifierOf(to);
+            foreach (var key in keys)
+                if (key != from && key != to && IdentifierOf(key) == name) return key;
+            foreach (var key in BuiltinKeys)
+                if (key != to && IdentifierOf(key) == name) return key;
+            return null;
+        }
+
+        /// <summary>
         /// Генерирует <c>L.MENU_PLAY = "^MENU_PLAY"</c> по базовой таблице, пакетам и встроенным ключам.
         /// Пишет файл, только если он изменился. true — записан.
         /// </summary>
@@ -218,8 +233,22 @@ namespace Exerussus.AppCore.Editor.Localization
             var sb = new System.Text.StringBuilder(key.Length + 1);
             foreach (var ch in key) sb.Append(char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_');
             if (sb.Length == 0 || char.IsDigit(sb[0])) sb.Insert(0, '_');
-            return sb.ToString();
+
+            var name = sb.ToString();
+            if (name == "L") return "_L";   // имя члена не может совпасть с именем класса
+            return System.Array.IndexOf(Keywords, name) >= 0 ? "_" + name : name;   // не «@»: поиск употреблений ждёт обычное имя
         }
+
+        private static readonly string[] Keywords =
+        {
+            "abstract", "as", "base", "bool", "break", "byte", "case", "catch", "char", "checked", "class", "const", "continue",
+            "decimal", "default", "delegate", "do", "double", "else", "enum", "event", "explicit", "extern", "false", "finally",
+            "fixed", "float", "for", "foreach", "goto", "if", "implicit", "in", "int", "interface", "internal", "is", "lock", "long",
+            "namespace", "new", "null", "object", "operator", "out", "override", "params", "private", "protected", "public",
+            "readonly", "ref", "return", "sbyte", "sealed", "short", "sizeof", "stackalloc", "static", "string", "struct", "switch",
+            "this", "throw", "true", "try", "typeof", "uint", "ulong", "unchecked", "unsafe", "ushort", "using", "virtual", "void",
+            "volatile", "while",
+        };
     }
 
     /// <summary>Настройки появляются сами, меню открывает их.</summary>
@@ -264,18 +293,27 @@ namespace Exerussus.AppCore.Editor.Localization
             LocSettings.ResetLookup();
 
             // Генерация пишет .cs и импортирует его — не во время текущего импорта.
-            EditorApplication.delayCall += () =>
+            EditorApplication.delayCall -= Regenerate;
+            EditorApplication.delayCall += Regenerate;
+        }
+
+        private static void Regenerate()
+        {
+            // Ждём конца компиляции, а не пропускаем: новый ключ и код с L.КЛЮЧ приходят вместе, компиляция падает как раз
+            // без новой константы, и домен после неё не перезагрузится — генерацию больше никто не позвал бы.
+            if (EditorApplication.isCompiling)
             {
-                if (EditorApplication.isCompiling) return;
+                EditorApplication.delayCall += Regenerate;
+                return;
+            }
 
-                // Каталог пакетов мог измениться: новый, удалённый, перенесённый .loc.
-                LocKeyCache.Invalidate();
-                LocPackageCatalog.BakeRuntimeList();
-                LocEditor.GenerateKeys();
+            // Каталог пакетов мог измениться: новый, удалённый, перенесённый .loc.
+            LocKeyCache.Invalidate();
+            LocPackageCatalog.BakeRuntimeList();
+            LocEditor.GenerateKeys();
 
-                var settings = LocSettings.Current;
-                if (Application.isPlaying && settings != null && settings.Enabled && settings.HotReload) Loc.Reload();
-            };
+            var settings = LocSettings.Current;
+            if (Application.isPlaying && settings != null && settings.Enabled && settings.HotReload) Loc.Reload();
         }
 
         private static bool Touches(string[] paths)
@@ -307,8 +345,17 @@ namespace Exerussus.AppCore.Editor.Localization
                 Debug.Log($"[Loc] Настройки добавлены в Preloaded Assets ({where}) — закоммитьте изменённый файл.");
             }
 
-            if (LocPackageCatalog.BakeRuntimeList(settings))
-                Debug.Log("[Loc] Список пакетов в LocalizationSettings обновлён — закоммитьте изменённый ассет.");
+            // Обычное исключение препроцессора Unity только пишет в лог, и сборка пошла бы дальше без проверки (BuildCheck = Fail).
+            try
+            {
+                if (LocPackageCatalog.BakeRuntimeList(settings))
+                    Debug.Log("[Loc] Список пакетов в LocalizationSettings обновлён — закоммитьте изменённый ассет.");
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogException(e);
+                Fail(settings, $"[Loc] Список пакетов не собрался: {e.GetType().Name}: {e.Message}");
+            }
 
             if (!settings.Enabled || settings.BuildCheck == LocBuildCheck.Off) return;
 
@@ -319,10 +366,21 @@ namespace Exerussus.AppCore.Editor.Localization
             }
 
             var errors = new List<string>();
-            var merged = LocEditor.ReadMerged(errors);
+            LocTable merged;
+            LocKeyScanner.Report report2;
+            try
+            {
+                merged = LocEditor.ReadMerged(errors);
+                report2 = LocKeyScanner.Check(merged, settings);
+            }
+            catch (System.Exception e)
+            {
+                Fail(settings, $"[Loc] Ключи не проверены: {e.GetType().Name}: {e.Message}");
+                return;
+            }
+
             if (errors.Count > 0) Fail(settings, "[Loc] Ошибки в таблицах:\n" + string.Join("\n", errors.GetRange(0, System.Math.Min(errors.Count, 30))));
 
-            var report2 = LocKeyScanner.Check(merged, settings);
             if (report2.Unknown.Count > 0)
                 Fail(settings, "[Loc] В коде и вёрстке есть ключи, которых нет в таблице:\n" + report2.Describe(20));
         }

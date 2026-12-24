@@ -33,8 +33,7 @@ namespace Exerussus.AppCore.Deck
     /// </summary>
     /// <remarks>
     /// Имена держит отсортированный массив слотов: поиск команды по имени и по префиксу —
-    /// бинарный поиск по <see cref="ReadOnlySpan{T}"/> прямо по вводу, без подстрок. Массив
-    /// перестраивается лениво, только после регистрации или снятия.
+    /// бинарный поиск по <see cref="ReadOnlySpan{T}"/> прямо по вводу, без подстрок.
     /// </remarks>
     internal sealed class CommandRegistry
     {
@@ -50,7 +49,6 @@ namespace Exerussus.AppCore.Deck
 
         private int[] _sorted = new int[64];
         private int _sortedCount;
-        private bool _sortedDirty;
 
         // контексты на случай вложенных вызовов (команда выполняет команду)
         private readonly List<CommandContext> _contexts = new List<CommandContext>();
@@ -92,7 +90,7 @@ namespace Exerussus.AppCore.Deck
             _versions[slot] = version;
 
             _alive++;
-            _sortedDirty = true;
+            InsertSorted(slot);
             Version++;
 
             return new CommandHandle(slot, version);
@@ -138,6 +136,7 @@ namespace Exerussus.AppCore.Deck
 
         private void Release(int slot)
         {
+            RemoveSorted(slot);
             _specs[slot] = null;
             _handlers[slot] = null;
             _owners[slot] = null;
@@ -146,7 +145,6 @@ namespace Exerussus.AppCore.Deck
             _free[_freeCount++] = slot;
 
             _alive--;
-            _sortedDirty = true;
             Version++;
         }
 
@@ -170,24 +168,17 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Отсортированный по имени список живых слотов (для подсказок, help и Actions).</summary>
         public int SortedCount
         {
-            get
-            {
-                RebuildSorted();
-                return _sortedCount;
-            }
+            get => _sortedCount;
         }
 
         public int SortedSlot(int index)
         {
-            RebuildSorted();
             return _sorted[index];
         }
 
         /// <summary>Слот команды с таким именем (без учёта регистра), -1 — нет.</summary>
         public int Find(ReadOnlySpan<char> name)
         {
-            RebuildSorted();
-
             int lo = 0, hi = _sortedCount - 1;
             while (lo <= hi)
             {
@@ -205,16 +196,8 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Диапазон отсортированного списка, имена в котором начинаются с <paramref name="prefix"/>.</summary>
         public void PrefixRange(ReadOnlySpan<char> prefix, out int first, out int count)
         {
-            RebuildSorted();
-
             // нижняя граница: первое имя, которое не меньше префикса
-            int lo = 0, hi = _sortedCount;
-            while (lo < hi)
-            {
-                int mid = (lo + hi) >> 1;
-                if (_specs[_sorted[mid]].Name.AsSpan().CompareTo(prefix, StringComparison.OrdinalIgnoreCase) < 0) lo = mid + 1;
-                else hi = mid;
-            }
+            int lo = LowerBound(prefix);
 
             first = lo;
             int end = lo;
@@ -222,34 +205,39 @@ namespace Exerussus.AppCore.Deck
             count = end - first;
         }
 
-        private void RebuildSorted()
+        // Список всегда отсортирован: вставка и удаление — двоичный поиск и сдвиг. Пересборка на каждую регистрацию делала
+        // пакет из сотен команд (мост скриптов) кубическим.
+        private void InsertSorted(int slot)
         {
-            if (!_sortedDirty) return;
-            _sortedDirty = false;
+            if (_sortedCount == _sorted.Length) Array.Resize(ref _sorted, _sorted.Length * 2);
 
-            if (_sorted.Length < _alive) _sorted = new int[Math.Max(_alive, _sorted.Length * 2)];
+            int at = LowerBound(_specs[slot].Name.AsSpan());
+            Array.Copy(_sorted, at, _sorted, at + 1, _sortedCount - at);
+            _sorted[at] = slot;
+            _sortedCount++;
+        }
 
-            _sortedCount = 0;
-            for (var i = 0; i < _highWater; i++)
+        private void RemoveSorted(int slot)
+        {
+            int at = LowerBound(_specs[slot].Name.AsSpan());
+            if (at >= _sortedCount || _sorted[at] != slot) at = Array.IndexOf(_sorted, slot, 0, _sortedCount);
+            if (at < 0) return;
+
+            _sortedCount--;
+            Array.Copy(_sorted, at + 1, _sorted, at, _sortedCount - at);
+        }
+
+        private int LowerBound(ReadOnlySpan<char> name)
+        {
+            int lo = 0, hi = _sortedCount;
+            while (lo < hi)
             {
-                if (_specs[i] != null) _sorted[_sortedCount++] = i;
+                int mid = (lo + hi) >> 1;
+                if (_specs[_sorted[mid]].Name.AsSpan().CompareTo(name, StringComparison.OrdinalIgnoreCase) < 0) lo = mid + 1;
+                else hi = mid;
             }
 
-            // вставками: команд десятки-сотни, перестройка редкая, а компаратор без замыкания
-            for (var i = 1; i < _sortedCount; i++)
-            {
-                int slot = _sorted[i];
-                string name = _specs[slot].Name;
-                int j = i - 1;
-
-                while (j >= 0 && string.Compare(_specs[_sorted[j]].Name, name, StringComparison.OrdinalIgnoreCase) > 0)
-                {
-                    _sorted[j + 1] = _sorted[j];
-                    j--;
-                }
-
-                _sorted[j + 1] = slot;
-            }
+            return lo;
         }
 
         // ---------------------------------------------------------------- выполнение
@@ -318,16 +306,16 @@ namespace Exerussus.AppCore.Deck
             CommandContext ctx = _contexts[_depth];
             ctx.Begin(spec, source, target, line, start, end);
 
-            if (!BindArgs(spec, line, tokens, end, ctx.Values, target, out string error))
-            {
-                ctx.End();
-                AppDeck.Print($"{error}\n  {spec.Signature}", DeckLogType.Error);
-                return false;
-            }
-
+            // До разбора: резолвер цели — код проекта, и команда, выполненная из него, взяла бы этот же контекст.
             _depth++;
             try
             {
+                if (!BindArgs(spec, line, tokens, end, ctx.Values, target, out string error))
+                {
+                    AppDeck.Print($"{error}\n  {spec.Signature}", DeckLogType.Error);
+                    return false;
+                }
+
                 handler(ctx);
                 return !ctx.Failed;
             }
@@ -440,6 +428,13 @@ namespace Exerussus.AppCore.Deck
 
                 if (arg.Kind == ArgKind.Target)
                 {
+                    // Цель не выбрана — умолчание разбирается так же, как введённое слово.
+                    if (!target.IsValid && !string.IsNullOrEmpty(arg.DefaultText))
+                    {
+                        var word = new TokenRange(0, arg.DefaultText.Length, 0, arg.DefaultText.Length, false, false);
+                        if (TryParse(arg, arg.DefaultText, word, target, ref values[i], out _)) continue;
+                    }
+
                     values[i].Target = target;
                     values[i].Present = target.IsValid || arg.HasDefault;
                     continue;

@@ -125,6 +125,8 @@ namespace Exerussus.AppCore.Audio
             if ((uint)id >= (uint)_count) return;
             // без фокуса остальные голоса на паузе — новый звук не запускаем вовсе (и не тратим кулдаун)
             if (_unfocused) return;
+            // слушатель на паузе: голос не прозвучал бы, а дождался снятия паузы — и все клики меню сыграли бы разом
+            if (AudioListener.pause && !_playPaused) return;
 
             ref Slot slot = ref _slots[id];
             int count = slot.ClipCount;
@@ -151,6 +153,14 @@ namespace Exerussus.AppCore.Audio
 
             int voice = PickVoice(now);
             AudioSource source = _voices[voice];
+
+            // объект голосов снесли (проект вычистил DontDestroyOnLoad): звук не вправе бросать в обработчик кнопки —
+            // голоса поднимутся заново в ближайшем кадре
+            if (source == null)
+            {
+                _voicesLost = true;
+                return;
+            }
 
             if (_voiceGroup[voice] != slot.Group)
             {
@@ -250,7 +260,8 @@ namespace Exerussus.AppCore.Audio
 
             _catalog = settings.Entries;
             Bake(settings);
-            CreateVoices(settings);
+            _playPaused = settings.PlayWhenListenerPaused;
+            CreateVoices(settings.Voices);
 
             if (!_masterSet) _master = settings.MasterVolume;
             _rng = (uint)Environment.TickCount | 1u;
@@ -268,12 +279,20 @@ namespace Exerussus.AppCore.Audio
 #endif
             }
 
-            _pauseUnfocused = settings.PauseWhenUnfocused;
+            // На мобильных фокус отнимают экранная клавиатура и системные шторки, а свёрнутое приложение Unity глушит сам:
+            // с привязкой к фокусу интерфейс онемел бы на всё время ввода текста.
+            _pauseUnfocused = settings.PauseWhenUnfocused && !Application.isMobilePlatform;
             _unfocused = _pauseUnfocused && Application.isPlaying && !Application.isFocused;
             if (_pauseUnfocused && !_focusHooked)
             {
                 Application.focusChanged += OnFocusChanged;
                 _focusHooked = true;
+            }
+
+            if (!_resetHooked)
+            {
+                AppRunner.GlobalsReset += OnGlobalsReset;
+                _resetHooked = true;
             }
 
             _on = _count > 0;
@@ -283,7 +302,14 @@ namespace Exerussus.AppCore.Audio
         {
             _on = false;
             _unfocused = false;
+            _voicesLost = false;
             UninstallClock();
+
+            if (_resetHooked)
+            {
+                AppRunner.GlobalsReset -= OnGlobalsReset;
+                _resetHooked = false;
+            }
 
             if (_focusHooked)
             {
@@ -433,9 +459,8 @@ namespace Exerussus.AppCore.Audio
             return -1;
         }
 
-        private static void CreateVoices(SoundSettings settings)
+        private static void CreateVoices(int count)
         {
-            int count = settings.Voices;
             if (Application.isPlaying)
             {
                 // HideInHierarchy, не DontSave: такой объект Unity уничтожает при выходе из Play Mode
@@ -462,6 +487,7 @@ namespace Exerussus.AppCore.Audio
                 source.loop = false;
                 source.spatialBlend = 0f;
                 source.dopplerLevel = 0f;
+                source.ignoreListenerPause = _playPaused;
                 source.outputAudioMixerGroup = output;
                 _voices[i] = source;
             }
@@ -472,10 +498,8 @@ namespace Exerussus.AppCore.Audio
         /// <summary>Применить общую громкость к звучащим голосам.</summary>
         private static void ApplyMaster()
         {
-            float now = _now;
             for (int i = 0; i < _voiceCount; i++)
             {
-                if (_voiceEnd[i] <= now) continue;
                 AudioSource source = _voices[i];
                 if (source != null) source.volume = _voiceBase[i] * _master;
             }
@@ -526,7 +550,32 @@ namespace Exerussus.AppCore.Audio
 
         private static readonly PlayerLoopSystem.UpdateFunction ClockTick = Tick;
 
-        private static void Tick() => _now = Time.unscaledTime;
+        private static bool _voicesLost;
+        private static bool _playPaused;
+        private static bool _resetHooked;
+
+        private static void Tick()
+        {
+            float before = _now;
+            _now = Time.unscaledTime;
+
+            // Голос на паузе доиграет после неё: без сдвига он считался бы законченным, и следующий звук его оборвал бы. Время
+            // без фокуса догоняет часы только в первом кадре после возврата (цикл мог стоять) — он тоже считается паузой.
+            if (_unfocused || _refocused || (AudioListener.pause && !_playPaused)) ShiftVoiceEnds(before, _now - before);
+            _refocused = false;
+
+            // событие фокуса могло не прийти (клавиатура, оверлей): состояние сверяется с фактом
+            if (_unfocused && Application.isFocused) OnFocusChanged(true);
+            if (!_voicesLost) return;
+
+            _voicesLost = false;
+            if (!_on) return;
+            if (_host != null) UnityEngine.Object.Destroy(_host);
+            CreateVoices(_voiceCount);
+        }
+
+        // перезапуск приложения обещает состояние свежего запуска: кто заглушил звук, вернуть его уже не сможет
+        private static void OnGlobalsReset() => Muted = false;
 
         private static void InstallClock()
         {
@@ -589,6 +638,7 @@ namespace Exerussus.AppCore.Audio
         private static void OnFocusChanged(bool focused)
         {
             if (!_pauseUnfocused) return;
+            if (_unfocused && focused) _refocused = true;
             _unfocused = !focused;
             for (int i = 0; i < _voiceCount; i++)
             {
@@ -597,6 +647,14 @@ namespace Exerussus.AppCore.Audio
                 if (focused) source.UnPause();
                 else source.Pause();
             }
+        }
+
+        private static bool _refocused;
+
+        private static void ShiftVoiceEnds(float since, float away)
+        {
+            for (int i = 0; i < _voiceCount; i++)
+                if (_voiceEnd[i] > since) _voiceEnd[i] += away;
         }
 
         // ---------------------------------------------------------------- диагностика

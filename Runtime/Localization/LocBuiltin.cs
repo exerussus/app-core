@@ -15,6 +15,7 @@ namespace Exerussus.AppCore.Localization
         public const string Quit = "APPCORE_QUIT";
         public const string Close = "APPCORE_CLOSE";
         public const string CriticalError = "APPCORE_CRITICAL_ERROR";
+        public const string LoadingStuck = "APPCORE_LOADING_STUCK";
 
         // ключ, ru, en
         private static readonly string[,] Strings =
@@ -23,6 +24,7 @@ namespace Exerussus.AppCore.Localization
             { Quit, "Выйти", "Quit" },
             { Close, "Закрыть", "Close" },
             { CriticalError, "Критическая ошибка", "Critical error" },
+            { LoadingStuck, "Загрузка не отвечает. Подождите или перезапустите приложение.", "Loading is not responding. Wait or restart the application." },
         };
 
         /// <summary>

@@ -45,7 +45,8 @@ namespace Exerussus.AppCore
         [Tooltip("Адаптер ввода. Необязателен: если не задан, в контейнер зависимостей не регистрируется.")]
         [SerializeReference] private InputAdapter inputAdapter;
 
-        [Tooltip("Таймаут одного асинхронного шага бута в секундах (watchdog). 0 = выключено. По истечении — Failed с причиной «шаг завис».")]
+        [Tooltip("Таймаут одного асинхронного шага бута в секундах (watchdog): у сервисов — на каждый, у стартовой страницы — на OnActivate и OnShow. " +
+                 "0 = выключено. По истечении — Failed с причиной «шаг завис». Сон приложения и открытый попап-гейт в срок не входят.")]
         [SerializeField] private float stepTimeoutSeconds;
 
         [Tooltip("Показывать ли кнопку перезапуска на критическом скрине при падении бута.")]
@@ -229,7 +230,18 @@ namespace Exerussus.AppCore
             if (_uiBuilt || IsStopping || _tornDown || root == null) return;
             _uiBuilt = true;
 
-            SetupUiLayers(root);
+            // Сбой сборки слоёв не должен оставить пустой экран: бут уходит в Failed, оверлей ложится прямо на корень.
+            try { SetupUiLayers(root); }
+            catch (Exception e)
+            {
+                Debug.LogException(e, this);
+                _bootFailDetails = e.ToString();
+                _startupFailReason ??= "сборка слоёв интерфейса: " + e.Message;
+            }
+
+            var overlay = _pendingOverlay;
+            _pendingOverlay = null;
+            overlay?.Invoke();
 
             if (_startupFailReason != null)
             {
@@ -275,6 +287,7 @@ namespace Exerussus.AppCore
 
             SetupVersionOverlay();
             MountScreens();
+            SetupCoverGate(root);
         }
 
         private VisualElement CreateFrameMask(string name, bool left)
@@ -310,11 +323,12 @@ namespace Exerussus.AppCore
             if (!_isRestarting && _restartQueued)
                 Debug.LogWarning("[AppCore] Раннер уничтожен с неисполненным запросом перезапуска с другого потока.");
 
+            // Токен сессии отменяется явно и до разборки: порядок destroyCancellationToken относительно OnDestroy не
+            // гарантирован, а отпущенные разборкой ожидания не должны доиграть переход.
+            CancelSafely(_sessionCts);
+
             // Перезапуск уже разобрал всё заранее — второй раз не разбираем.
             Teardown();
-
-            // Токен сессии отменяется явно: порядок destroyCancellationToken относительно OnDestroy не гарантирован.
-            CancelSafely(_sessionCts);
             _sessionCts?.Dispose();
             _sessionCts = null;
         }
@@ -330,6 +344,11 @@ namespace Exerussus.AppCore
             // Перезапуск: всё разобрано, живёт только экран загрузки до смены сцены.
             if (_isRestarting) return;
 
+            FlushArmedButton();
+            TickHooks(Time.unscaledDeltaTime);
+            TickBootWatch(Time.unscaledDeltaTime);
+            TickCover(Time.unscaledDeltaTime);
+            TickHalted();
             TickBootStateMachine();
 
             if (inputAdapter != null)

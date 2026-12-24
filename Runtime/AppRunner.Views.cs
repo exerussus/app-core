@@ -24,27 +24,99 @@ namespace Exerussus.AppCore
             public SignalId Signal;
 
             /// <summary>У кнопки — подписка на её <c>clicked</c>; у остальных элементов <c>null</c> (действие с корня вью).</summary>
-            public Action Handler;
+            public ButtonHook Hook;
         }
 
         /// <summary>
         /// Подписка кнопки с действием. Действие висит на <c>clicked</c> самой кнопки, как в 6.x: после обработчиков
         /// контроллера, одинаково для мыши, касания, клавиатуры и геймпада, и не зависит от всплытия клика.
         /// </summary>
+        /// <remarks>
+        /// <c>clicked</c> — один делегат на всех: упавший обработчик контроллера обрывает тех, кто за ним, и кнопка
+        /// «Закрыть» переставала бы закрывать. Поэтому кнопка из вёрстки отмечается дважды: <see cref="Arm"/> — первым,
+        /// до обработчиков контроллера, <see cref="Invoke"/> — последним. Нажатие без второй отметки раннер доводит сам
+        /// в ближайшем кадре.
+        /// </remarks>
         private sealed class ButtonHook
         {
             private readonly AppRunner _runner;
             private readonly int _slot;
-            private readonly VisualElement _button;
 
-            public ButtonHook(AppRunner runner, int slot, VisualElement button)
+            public readonly Button Button;
+            public readonly Action Handler;
+
+            private Action _arm;
+
+            public ButtonHook(AppRunner runner, int slot, Button button)
             {
                 _runner = runner;
                 _slot = slot;
-                _button = button;
+                Button = button;
+                Handler = Invoke;
             }
 
-            public void Invoke() => _runner.OnButtonAction(_slot, _button);
+            public void ArmFirst()
+            {
+                _arm = Arm;
+                Button.clicked += _arm;
+            }
+
+            public void Unhook()
+            {
+                Button.clicked -= Handler;
+                if (_arm != null) Button.clicked -= _arm;
+                _arm = null;
+            }
+
+            private void Arm()
+            {
+                _runner.FlushArmedButton();
+                _runner._armedButton = this;
+            }
+
+            private void Invoke()
+            {
+                if (ReferenceEquals(_runner._armedButton, this)) _runner._armedButton = null;
+                Complete();
+            }
+
+            public void Complete()
+            {
+                if (!_kept)
+                {
+                    _runner.OnButtonAction(_slot, Button);
+                    return;
+                }
+
+                _kept = false;
+                if (!_runner.IsStopping) _runner.Execute(in _action);
+            }
+
+            /// <summary>
+            /// Обработчик этого же нажатия снёс вью (спрятал свой фрагмент): действие начатого нажатия всё равно выполняется.
+            /// </summary>
+            public void Keep(in ButtonAction action)
+            {
+                _action = action;
+                _kept = true;
+            }
+
+            private ButtonAction _action;
+            private bool _kept;
+        }
+
+        // Кнопка, чьё нажатие началось, но до действия ещё не дошло.
+        private ButtonHook _armedButton;
+
+        /// <summary>Нажатие, оборванное исключением обработчика контроллера: действие кнопки всё равно выполняется.</summary>
+        private void FlushArmedButton()
+        {
+            var hook = _armedButton;
+            if (hook == null) return;
+            _armedButton = null;
+
+            Debug.LogWarning($"[AppCore] Обработчик кнопки \"{hook.Button.name}\" упал — её действие выполнено без него.", this);
+            hook.Complete();
         }
 
         private ViewTable _views;
@@ -62,6 +134,13 @@ namespace Exerussus.AppCore
 
         /// <summary>Для владельца: какой фрагмент (слот) показан в каждом его хосте; -1 — ничего.</summary>
         private int[][] _shownInHost;
+
+        /// <summary>Для владельца: номер последнего запроса к каждому хосту. Показ, который перебили, выходит.</summary>
+        private int[][] _hostVersion;
+
+        /// <summary>Для фрагмента: номер последнего показа или скрытия.</summary>
+        private int[] _fragmentVersion;
+        private int[] _fragmentRequest;
 
         /// <summary>Для фрагмента: хост, в котором развёрнута его вёрстка.</summary>
         private FragmentHost[] _fragmentParent;
@@ -93,6 +172,7 @@ namespace Exerussus.AppCore
         private readonly List<ButtonAction> _actionBuffer = new();
         private readonly List<FragmentHost> _hostBuffer = new();
         private readonly List<Button> _buttonBuffer = new();
+        private readonly List<ButtonHook> _hookBuffer = new();
 
         internal IAppManipulatorBuilder[] _appManipulatorBuilders = Array.Empty<IAppManipulatorBuilder>();
 
@@ -108,6 +188,9 @@ namespace Exerussus.AppCore
             _actions = new ButtonAction[n][];
             _hosts = new FragmentHost[n][];
             _shownInHost = new int[n][];
+            _hostVersion = new int[n][];
+            _fragmentVersion = new int[n];
+            _fragmentRequest = new int[n];
             _fragmentParent = new FragmentHost[n];
             _names = new Dictionary<string, int>[n];
             _elementOffset = new int[n];
@@ -189,9 +272,38 @@ namespace Exerussus.AppCore
         /// Монтирует вью в родителя: вёрстка, один обход дерева (элементы, хосты, кнопки, тексты), контроллер,
         /// манипуляторы. <c>true</c> — монтирование произошло сейчас.
         /// </summary>
+        /// <remarks>
+        /// Исключение сборки вёрстки (конструктор или атрибут своего элемента) — в лог: недособранное вью убирается
+        /// целиком, <c>_roots[slot]</c> остаётся пустым, следующая попытка собирает его заново.
+        /// </remarks>
         private bool MountView(int slot, VisualElement parent)
         {
-            if (_mounted[slot]) return false;
+            // Разобранное приложение ничего не монтирует: сносить это было бы уже некому.
+            if (_mounted[slot] || _tornDown) return false;
+
+            try { return MountViewCore(slot, parent); }
+            catch (Exception e)
+            {
+                Debug.LogError($"[AppCore] {_views.Kinds[slot]} \"{_views.Ids[slot]}\": вёрстка не собралась. Причина ниже.", this);
+                Debug.LogException(e, this);
+                if (_mounted[slot]) return true;   // вёрстка на месте, упало уже после неё — вью остаётся
+
+                _roots[slot]?.RemoveFromHierarchy();
+                _roots[slot] = null;
+                _layers[slot] = null;
+                _fragmentParent[slot] = null;
+                _texts[slot]?.Dispose();
+                _texts[slot] = null;
+                _walkRoot = null;
+                _walkClasses = null;
+                _hostBuffer.Clear();
+                _actionBuffer.Clear();
+                return false;
+            }
+        }
+
+        private bool MountViewCore(int slot, VisualElement parent)
+        {
 
             var id = _views.Ids[slot];
             var tree = _views.Trees[slot];
@@ -217,16 +329,18 @@ namespace Exerussus.AppCore
                 layers.Build(id, tree);
                 root = layers.Root;
                 if (kind == ViewKind.Page) root.AddToClassList("page");
-                RegisterSafeArea(layers);
+                else if (kind == ViewKind.Popup) WatchPopupPress(root, slot);
             }
 
+            // До Add: обработчик присоединения может бросить, и убрать недособранное вью нужно и тогда.
             root.style.display = DisplayStyle.None;
-            parent.Add(root);
             _roots[slot] = root;
             if (kind == ViewKind.Fragment) _fragmentParent[slot] = parent as FragmentHost;
+            parent.Add(root);
 
             // Первый обход — до контроллера: имена нужны BindElements, хосты — ShowFragment из Initialize.
             var text = Loc.Enabled ? new LocBinder(this) : null;
+            _texts[slot] = text;
             var locActive = text != null && text.BeginBind();
             var offset = _elementOffset[slot];
             var count = _elementCount[slot];
@@ -234,6 +348,8 @@ namespace Exerussus.AppCore
 
             _hostBuffer.Clear();
             _actionBuffer.Clear();
+            _hookBuffer.Clear();
+            _walkSlot = slot;
             var known = _views.ActionElements[slot];
             _actionElementsLeft = known >= 0 ? known : int.MaxValue;
             _walkRoot = root;
@@ -248,6 +364,7 @@ namespace Exerussus.AppCore
                 var shown = new int[_hosts[slot].Length];
                 for (var i = 0; i < shown.Length; i++) shown[i] = -1;
                 _shownInHost[slot] = shown;
+                _hostVersion[slot] = new int[shown.Length];
             }
 
             // Элементы с действием, которые не кнопки, — только из вёрстки, до контроллера: счёт реестра описывает
@@ -256,8 +373,14 @@ namespace Exerussus.AppCore
             var elementActions = _actionBuffer.Count > 0 ? _actionBuffer.ToArray() : null;
             _actionBuffer.Clear();
 
-            _texts[slot] = text;
+            // Кнопки вёрстки с действием: подписка до контроллера. Массив свой по той же причине.
+            var layoutHooks = _hookBuffer.Count > 0 ? _hookBuffer.ToArray() : null;
+            _hookBuffer.Clear();
+            if (layoutHooks != null)
+                for (var i = 0; i < layoutHooks.Length; i++) layoutHooks[i].ArmFirst();
+
             text?.SetHidden(!_visible[slot]);
+            if (kind != ViewKind.Fragment) RegisterSafeArea(_layers[slot]);
             _mounted[slot] = true;
             _mountOrder[_mountOrderCount++] = slot;
 
@@ -293,11 +416,16 @@ namespace Exerussus.AppCore
             {
                 for (var i = firstButton; i < actions.Length; i++)
                 {
-                    var handler = (Action)new ButtonHook(this, slot, actions[i].Element).Invoke;
-                    actions[i].Handler = handler;
-                    ((Button)actions[i].Element).clicked += handler;
+                    var button = (Button)actions[i].Element;
+                    var hook = TakeHook(layoutHooks, button) ?? new ButtonHook(this, slot, button);
+                    actions[i].Hook = hook;
+                    button.clicked += hook.Handler;
                 }
             }
+
+            // Кнопка, у которой контроллер снял класс действия (или вынул её из вёрстки), отметки не держит.
+            if (layoutHooks != null)
+                for (var i = 0; i < layoutHooks.Length; i++) layoutHooks[i]?.Unhook();
 
             if (elementActions != null)
             {
@@ -309,12 +437,27 @@ namespace Exerussus.AppCore
             return true;
         }
 
+        private static ButtonHook TakeHook(ButtonHook[] hooks, Button button)
+        {
+            if (hooks == null) return null;
+            for (var i = 0; i < hooks.Length; i++)
+            {
+                if (hooks[i] == null || !ReferenceEquals(hooks[i].Button, button)) continue;
+                var hook = hooks[i];
+                hooks[i] = null;
+                return hook;
+            }
+
+            return null;
+        }
+
         /// <summary>Обёртка корня фрагмента для контроллера: слоёв нет, Full и Safe пусты.</summary>
         private static ViewRoot FragmentRoot(VisualElement root) => ViewRoot.Wrap(root);
 
         // Состояние первого прохода: корень вью и классы действий его вёрстки (колонка реестра).
         private VisualElement _walkRoot;
-        private string[] _walkClasses;
+        private ActionClass[] _walkClasses;
+        private int _walkSlot;
 
         // Сколько элементов с действием, которые не кнопки, ещё не найдено в вёрстке вью (из реестра). Ноль — дальше
         // такие элементы не проверяются: у большинства вью их нет, и проход стоит как по одним именам и текстам.
@@ -350,6 +493,9 @@ namespace Exerussus.AppCore
                 if (CollectAction(element, inTemplate ? _views.AllActionClasses : _walkClasses) && !inTemplate) _actionElementsLeft--;
             }
 
+            else if (!inHost && element is Button button && HasAction(button, _views.AllActionClasses))
+                _hookBuffer.Add(new ButtonHook(this, _walkSlot, button));
+
             var children = element.hierarchy;
             for (var i = 0; i < children.childCount; i++)
             {
@@ -381,8 +527,15 @@ namespace Exerussus.AppCore
             }
         }
 
+        private static bool HasAction(VisualElement element, ActionClass[] classes)
+        {
+            for (var i = 0; i < classes.Length; i++)
+                if (element.ClassListContains(classes[i].Name)) return true;
+            return false;
+        }
+
         /// <summary>Действие элемента в таблицу. <c>true</c> — у элемента есть действие.</summary>
-        private bool CollectAction(VisualElement element, string[] classes)
+        private bool CollectAction(VisualElement element, ActionClass[] classes)
         {
             var action = default(ButtonAction);
             action.Element = element;
@@ -391,13 +544,12 @@ namespace Exerussus.AppCore
 
             for (var i = 0; i < classes.Length; i++)
             {
-                var cls = classes[i];
-                if (!element.ClassListContains(cls)) continue;
+                if (!element.ClassListContains(classes[i].Name)) continue;
 
-                if (cls == ViewTable.BackClass) back = true;
-                else if (cls == ViewTable.SignalClass) signal = true;
-                else if (action.Navigation.Kind == ViewActionKind.None && _views.ActionByClass.TryGetValue(cls, out var nav))
-                    action.Navigation = nav;
+                var found = classes[i].Action;
+                if (found.Kind == ViewActionKind.Back) back = true;
+                else if (found.Kind == ViewActionKind.Signal) signal = true;
+                else if (action.Navigation.Kind == ViewActionKind.None) action.Navigation = found;
             }
 
             // «Назад» главнее остальной навигации — как в 6.x.
@@ -419,10 +571,13 @@ namespace Exerussus.AppCore
         {
             var info = InfoOf(slot);
             for (var b = 0; b < _buttonBuffer.Count; b++)
-            for (var i = 0; i < _appManipulatorBuilders.Length; i++)
             {
-                try { _appManipulatorBuilders[i].OnBuildButtonManipulator(info, _buttonBuffer[b]); }
-                catch (Exception e) { Debug.LogException(e); }
+                if (!NeedsManipulators(_buttonBuffer[b])) continue;
+                for (var i = 0; i < _appManipulatorBuilders.Length; i++)
+                {
+                    try { _appManipulatorBuilders[i].OnBuildButtonManipulator(info, _buttonBuffer[b]); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
             }
 
             for (var i = 0; i < _appManipulatorBuilders.Length; i++)
@@ -432,6 +587,16 @@ namespace Exerussus.AppCore
             }
 
             _buttonBuffer.Clear();
+        }
+
+        // Кнопки попапов, смонтированных до контроллеров: их дерево монтируется второй раз, а манипуляторы на нём уже стоят.
+        private HashSet<VisualElement> _builtEarly;
+
+        private bool NeedsManipulators(VisualElement button)
+        {
+            if (_controllersReady) return _builtEarly == null || !_builtEarly.Contains(button);
+            (_builtEarly ??= new HashSet<VisualElement>()).Add(button);
+            return true;
         }
 
         private AppViewInfo InfoOf(int slot)
@@ -446,9 +611,22 @@ namespace Exerussus.AppCore
         /// <summary>Сносит вёрстку вью (фрагмент с unmountOnHide, уничтожение раннера).</summary>
         private void UnmountView(int slot)
         {
-            if (!_mounted[slot]) return;
+            if (!_mounted[slot] || _unmounting == slot) return;
 
+            var outer = _unmounting;
+            _unmounting = slot;
+            try { UnmountViewCore(slot); }
+            finally { _unmounting = outer; }
+        }
+
+        // Вью, которое сносится прямо сейчас: показать его из OnUnmount или отмены MountToken нельзя — снос доехал бы уже по
+        // показанному, и вью осталось бы «видимым» без вёрстки.
+        private int _unmounting = -1;
+
+        private void UnmountViewCore(int slot)
+        {
             SetVisible(slot, false);
+            ReleaseHooksOf(slot, ViewHook.Activate);
             _controllers[slot]?.ReleaseMount();
 
             _texts[slot]?.Dispose();
@@ -461,7 +639,12 @@ namespace Exerussus.AppCore
             {
                 root.UnregisterCallback<ClickEvent, int>(OnViewClick);
                 root.UnregisterCallback<NavigationSubmitEvent, int>(OnViewSubmit);
-                if (_views.Kinds[slot] == ViewKind.Fragment) root.RemoveFromHierarchy();
+                if (_views.Kinds[slot] == ViewKind.Fragment)
+                {
+                    // Обработчики отсоединения — чужой код: их сбой не вправе оставить слот наполовину снесённым.
+                    try { root.RemoveFromHierarchy(); }
+                    catch (Exception e) { Debug.LogException(e); }
+                }
             }
 
             _actions[slot] = null;
@@ -470,7 +653,11 @@ namespace Exerussus.AppCore
             _mounted[slot] = false;
 
             var count = _elementCount[slot];
-            if (count > 0) Array.Clear(_elements, _elementOffset[slot], count);
+            if (count > 0)
+            {
+                DetachNamed(_elementOffset[slot], count);
+                Array.Clear(_elements, _elementOffset[slot], count);
+            }
 
             for (var i = _mountOrderCount - 1; i >= 0; i--)
             {
@@ -478,6 +665,34 @@ namespace Exerussus.AppCore
                 Array.Copy(_mountOrder, i + 1, _mountOrder, i, _mountOrderCount - i - 1);
                 _mountOrderCount--;
                 break;
+            }
+        }
+
+        /// <summary>
+        /// Поля контроллера ссылаются на именованные элементы до следующего монтирования, а через родителей держали бы
+        /// всё снесённое дерево: элементы вынимаются из него по одному. Сами поля остаются — позднее продолжение,
+        /// которое пишет в снятый элемент, по-прежнему безвредно.
+        /// </summary>
+        private void DetachNamed(int offset, int count)
+        {
+            for (var i = offset; i < offset + count; i++)
+            {
+                var element = _elements[i];
+                if (element == null) continue;
+                try
+                {
+                    // Список и прокрутка держат содержимое ещё и своими полями: одной очистки hierarchy им мало.
+                    if (element is BaseVerticalCollectionView list)
+                    {
+                        list.itemsSource = null;
+                        list.Q<ScrollView>()?.contentContainer.Clear();
+                    }
+                    else if (element.contentContainer != null && !ReferenceEquals(element.contentContainer, element)) element.contentContainer.Clear();
+
+                    element.RemoveFromHierarchy();
+                    element.hierarchy.Clear();
+                }
+                catch (Exception e) { Debug.LogException(e); }
             }
         }
 
@@ -495,11 +710,21 @@ namespace Exerussus.AppCore
                 _texts[slot] = null;
                 _mounted[slot] = false;
                 _visible[slot] = false;
+                _tickPosition[slot] = -1;
+            }
+
+            // Track и MountToken работают и до первого монтирования: подписка вью, которое так и не открыли, иначе пережила бы
+            // перезапуск вместе со всей прошлой сессией.
+            for (var slot = 0; slot < _controllers.Length; slot++)
+            {
+                try { _controllers[slot]?.ReleaseUnmounted(); }
+                catch (Exception e) { Debug.LogException(e); }
             }
 
             _mountOrderCount = 0;
             _tickCount = 0;
             _popupCount = 0;
+            _popupQueue.Clear();
             _currentPage = -1;
             IsAppReady = false;
         }
@@ -514,9 +739,10 @@ namespace Exerussus.AppCore
 
             for (var i = 0; i < actions.Length; i++)
             {
-                if (actions[i].Handler == null) continue;
-                ((Button)actions[i].Element).clicked -= actions[i].Handler;
-                actions[i].Handler = null;
+                if (actions[i].Hook == null) continue;
+                if (ReferenceEquals(_armedButton, actions[i].Hook)) _armedButton.Keep(in actions[i]);
+                actions[i].Hook.Unhook();
+                actions[i].Hook = null;
             }
         }
 
@@ -563,8 +789,15 @@ namespace Exerussus.AppCore
             {
                 for (var i = 0; i < actions.Length; i++)
                 {
-                    if (actions[i].Handler != null || !ReferenceEquals(actions[i].Element, element)) continue;
+                    if (actions[i].Hook != null || !ReferenceEquals(actions[i].Element, element)) continue;
                     if (!element.enabledInHierarchy) return false;
+
+                    // Второе нажатие двойного клика по кнопке, открывшей попап, приходится уже на его затемнение.
+                    if (actions[i].Navigation.Kind == ViewActionKind.Back && _earlyPress && _views.Kinds[slot] == ViewKind.Popup)
+                    {
+                        _earlyPress = false;
+                        return true;
+                    }
                     if (actions[i].Navigation.Kind == ViewActionKind.Back && !ReferenceEquals(element, target)) return false;
                     Execute(in actions[i]);
                     return true;
@@ -602,14 +835,24 @@ namespace Exerussus.AppCore
             if (_visible[slot] == visible) return;
             _visible[slot] = visible;
 
-            // Скрытое вью не пересобирает тексты при смене языка — соберёт при показе.
-            _texts[slot]?.SetHidden(!visible);
+            // Скрытое вью не пересобирает тексты при смене языка — соберёт при показе. Обработчик проекта, которого
+            // пересборка задела, показ вью не обрывает.
+            try { _texts[slot]?.SetHidden(!visible); }
+            catch (Exception e) { Debug.LogException(e, this); }
 
             var ticker = _tickers[slot];
             if (ticker == null) return;
 
             if (visible)
             {
+                // Скрыли и показали за один проход тика: место в списке осталось за вью, второго оно не занимает.
+                var hole = _tickPosition[slot];
+                if (hole >= 0)
+                {
+                    _tickSlots[hole] = slot;
+                    return;
+                }
+
                 _tickPosition[slot] = _tickCount;
                 _tickSlots[_tickCount] = slot;
                 _tickCount++;
@@ -620,11 +863,11 @@ namespace Exerussus.AppCore
             if (at < 0) return;
 
             // Во время прохода тика — дыра, а не перестановка: иначе последний вью переехал бы на уже пройденный
-            // индекс и пропустил кадр. Дыры убираются после прохода с сохранением порядка.
+            // индекс и пропустил кадр. Дыра (отрицательное число) помнит своё вью; убираются дыры после прохода с
+            // сохранением порядка.
             if (_tickingViews)
             {
-                _tickSlots[at] = -1;
-                _tickPosition[slot] = -1;
+                _tickSlots[at] = ~slot;
                 _tickHoles = true;
                 return;
             }
@@ -672,7 +915,11 @@ namespace Exerussus.AppCore
             for (var i = 0; i < _tickCount; i++)
             {
                 var slot = _tickSlots[i];
-                if (slot < 0) continue;
+                if (slot < 0)
+                {
+                    _tickPosition[~slot] = -1;
+                    continue;
+                }
                 _tickSlots[count] = slot;
                 _tickPosition[slot] = count;
                 count++;

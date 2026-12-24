@@ -51,7 +51,7 @@ namespace Exerussus.AppCore.UI
             _settings = settings ?? new TooltipSettings();
         }
 
-        public bool IsBusy => _ready && _phase != Phase.Hidden && _phase != Phase.Open;
+        public bool IsBusy => _ready && _phase != Phase.Hidden;
         public bool IsShown => _phase is Phase.Enter or Phase.Open;
 
         /// <summary>Тултип по наведению. Возвращает манипулятор: текст можно менять, снять — <c>RemoveManipulator</c>.</summary>
@@ -148,6 +148,11 @@ namespace Exerussus.AppCore.UI
         {
             switch (_phase)
             {
+                case Phase.Open:
+                    // Якорь сняли или спрятали вместе с его страницей: тултип, показанный из кода, иначе висел бы дальше.
+                    if (!IsAnchorShown()) Hide();
+                    break;
+
                 case Phase.Waiting:
                     _time -= dt;
                     if (_time <= 0f) BeginMeasure(false);
@@ -182,10 +187,19 @@ namespace Exerussus.AppCore.UI
             }
         }
 
+        private bool IsAnchorShown()
+        {
+            if (_anchor == null || _anchor.panel == null) return false;
+            for (var e = _anchor; e != null; e = e.hierarchy.parent)
+                if (e.resolvedStyle.display == DisplayStyle.None) return false;
+            return true;
+        }
+
         internal void Release()
         {
             if (!_ready) return;
             _root?.RemoveFromHierarchy();
+            _anchor = null;
             _ready = false;
         }
 
@@ -268,7 +282,8 @@ namespace Exerussus.AppCore.UI
         {
             target.RegisterCallback(EnterCallback, this);
             target.RegisterCallback(LeaveCallback, this);
-            target.RegisterCallback(DownCallback, this);
+            // Кнопка гасит нажатие на всплытии: слушаем раньше неё.
+            target.RegisterCallback(DownCallback, this, TrickleDown.TrickleDown);
             target.RegisterCallback(DetachCallback, this);
         }
 
@@ -276,7 +291,7 @@ namespace Exerussus.AppCore.UI
         {
             target.UnregisterCallback(EnterCallback);
             target.UnregisterCallback(LeaveCallback);
-            target.UnregisterCallback(DownCallback);
+            target.UnregisterCallback(DownCallback, TrickleDown.TrickleDown);
             target.UnregisterCallback(DetachCallback);
             _service.Cancel(target);
         }

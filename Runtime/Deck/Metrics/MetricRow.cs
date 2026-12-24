@@ -19,7 +19,9 @@ namespace Exerussus.AppCore.Deck
         private int _slot = -1;
         private string _shownName;
         private string _shownText;
-        private double _shownValue = double.NaN;
+        private double _shownValue;
+        private bool _valueShown;
+        private bool _rateShown;
         private double _shownRate = double.NaN;
         private bool _shownPinned;
         private bool _shownTracked;
@@ -70,8 +72,8 @@ namespace Exerussus.AppCore.Deck
                 _name.text = name;
                 _group.text = metrics.GroupOf(slot);
                 _unit.text = metrics.UnitOf(slot) ?? string.Empty;
-                _shownValue = double.NaN;
-                _shownRate = double.NaN;
+                _valueShown = false;   // NaN — тоже значение: признаком «ещё не показано» он быть не может
+                _rateShown = false;
                 _shownText = null;
             }
 
@@ -96,8 +98,9 @@ namespace Exerussus.AppCore.Deck
             else
             {
                 double value = metrics.ValueOf(slot);
-                if (!value.Equals(_shownValue))
+                if (!_valueShown || !value.Equals(_shownValue))
                 {
+                    _valueShown = true;
                     _shownValue = value;
                     _value.SetText((float)value, metrics.FormatOf(slot));
                 }
@@ -105,8 +108,9 @@ namespace Exerussus.AppCore.Deck
                 if (kind == MetricKind.Counter)
                 {
                     double rate = metrics.RateOf(slot);
-                    if (!rate.Equals(_shownRate))
+                    if (!_rateShown || !rate.Equals(_shownRate))
                     {
+                        _rateShown = true;
                         _shownRate = rate;
                         _rate.SetText((float)rate, "F1");
                     }

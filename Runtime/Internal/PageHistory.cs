@@ -60,6 +60,20 @@ namespace Exerussus.AppCore.Internal
             if (!from.IsEmpty()) _stack.Push(from);
         }
 
+        /// <summary>
+        /// Фиксирует возврат на заданную страницу («Назад» = <c>ToPage</c>): история снимается до неё
+        /// включительно, страница, с которой ушли, в неё не кладётся. Цели в истории нет — история как есть.
+        /// </summary>
+        public void CommitReturn(PageId to)
+        {
+            for (var i = 0; i < _stack.Count; i++)
+            {
+                if (_stack[i] != to) continue;
+                for (; i >= 0; i--) _stack.Pop();
+                return;
+            }
+        }
+
         /// <summary>Очищает историю.</summary>
         public void Clear() => _stack.Clear();
     }

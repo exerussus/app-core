@@ -343,6 +343,9 @@ namespace Exerussus.AppCore.Analytics.Reports
             return sb.ToString();
         }
 
+        // Файл правят и хранят: число — как есть, а не с точностью отчёта (0.0004 стало бы нулём).
+        private static string Exact(double v) => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+
         public string ToCompact()
         {
             var sb = new StringBuilder();
@@ -362,7 +365,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             {
                 case JsonNodeKind.Null: sb.Append("null"); break;
                 case JsonNodeKind.Bool: sb.Append(n.Flag ? "true" : "false"); break;
-                case JsonNodeKind.Number: sb.Append(double.IsNaN(n.Number) || double.IsInfinity(n.Number) ? "null" : ReportFormat.Number(n.Number)); break;
+                case JsonNodeKind.Number: sb.Append(double.IsNaN(n.Number) || double.IsInfinity(n.Number) ? "null" : pretty ? Exact(n.Number) : ReportFormat.Number(n.Number)); break;
                 case JsonNodeKind.String: Quote(sb, n.Text ?? string.Empty); break;
                 case JsonNodeKind.Array:
                 {

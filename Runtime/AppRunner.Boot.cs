@@ -5,6 +5,7 @@ using Cysharp.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Exerussus.AppCore.Boot;
+using Exerussus.AppCore.Internal;
 using Exerussus.AppCore.Services;
 using Exerussus.AppCore.Views;
 using Exerussus.DI;
@@ -68,10 +69,15 @@ namespace Exerussus.AppCore
         private void TransitionTo(BootState state)
         {
             _bootState = state;
+            _bootService = null;
+            _coverStill = 0f;
             _bootStepCompleted = false;
             _bootStepFailed = false;
 
             ReportProgress(state);
+
+            // Подписчик прогресса мог начать перезапуск: шаг уже не нужен.
+            if (IsStopping) return;
 
             switch (state)
             {
@@ -97,9 +103,7 @@ namespace Exerussus.AppCore
             // Стандартный экран загрузки показывает прогресс бута сам.
             _loading?.SetProgress(normalized, null);
 
-            if (OnBootProgress == null) return;
-            try { OnBootProgress.Invoke(new BootProgress(normalized, state)); }
-            catch (Exception e) { Debug.LogException(e); }
+            _bootProgress.Invoke(new BootProgress(normalized, state));
         }
 
         private void StartCoverScreenStep()
@@ -140,6 +144,7 @@ namespace Exerussus.AppCore
             {
                 InitializeCoreSync();
                 _bootStepCompleted = true;
+                AttachEarlyPopups();
             }
             catch (BootHaltException e)
             {
@@ -163,21 +168,41 @@ namespace Exerussus.AppCore
                 {
                     // Перезапуск между сервисами: следующий уже не инициализируется.
                     token.ThrowIfCancellationRequested();
+                    EnterService(service, "Initialize");
                     try { await service.Initialize(token); }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (BootHaltException) { throw; }
                     catch (Exception e) { throw new Exception($"{service.GetType().Name}.Initialize: {e.Message}", e); }
+
+                    // Сервис мог закончить на чужом потоке (колбэк SDK): следующий обязан начаться на главном.
+                    await UniTask.SwitchToMainThread(token);
                 }
 
                 foreach (var service in _services)
                 {
                     token.ThrowIfCancellationRequested();
+                    EnterService(service, "PostInitialize");
                     try { await service.PostInitialize(token); }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (BootHaltException) { throw; }
                     catch (Exception e) { throw new Exception($"{service.GetType().Name}.PostInitialize: {e.Message}", e); }
+
+                    // Сервис мог закончить на чужом потоке (колбэк SDK): следующий обязан начаться на главном.
+                    await UniTask.SwitchToMainThread(token);
                 }
+
+                _bootService = null;
             }, "инициализация сервисов");
+        }
+
+        // Чей колбэк идёт: в сообщении о зависшем шаге стек виновника не покажет.
+        private string _bootService;
+
+        private void EnterService(IAppService service, string phase)
+        {
+            _bootService = $"{service.GetType().Name}.{phase}";
+            _stepElapsed = 0f;   // срок шага — на каждый сервис, а не на всех вместе
+            _coverStill = 0f;
         }
 
         private void StartPostBootstrapStep()
@@ -207,38 +232,75 @@ namespace Exerussus.AppCore
             try
             {
                 // Прогрев — здесь, а не в InitializingCore: сервисы уже подписаны на OnPageMounted.
-                if (prewarmPages)
-                    for (var slot = 0; slot < _views.PageCount; slot++)
-                        if (!_views.Excluded[slot]) MountPage(slot);
+                if (prewarmPages) await PrewarmPages();
 
                 await NavigateTo(_defaultPage);
                 if (IsStopping) return;
+
+                // Штатный стоп из стартовой страницы: её скрин уже на экране, крит поверх не нужен.
+                if (_enterFault is BootHaltException halt)
+                {
+                    _bootHaltReason = halt.Message;
+                    TransitionTo(BootState.Halted);
+                    return;
+                }
 
                 // Стартовая страница могла не открыться (нет вёрстки — ошибка уже в логе).
                 if (_currentPage < 0)
                     throw new Exception($"страница \"{_views.Ids[_defaultPage]}\" не открылась");
 
+                // Навигация колбэки изолирует, но приложение, чья первая страница не вошла, готовым не считается.
+                if (_enterFault != null)
+                {
+                    FailStart(_enterFault);
+                    return;
+                }
+
                 IsAppReady = true;
                 _readySource.TrySetResult();
 
-                try { OnAppReady?.Invoke(_container); }
-                catch (Exception e) { Debug.LogException(e); }
+                // Ждавший готовности мог сразу начать перезапуск.
+                if (IsStopping) return;
+                _appReady.Invoke(_container);
 
                 ReportRestartLeaks();
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (IsStopping)
             {
-                // Приложение выгружается — тихий выход.
+                // Приложение выгружается — тихий выход. Отмена по иной причине — сбой ниже: иначе бут остался бы
+                // между Ready и готовностью навсегда.
             }
             catch (Exception e)
             {
                 if (IsStopping) return;
                 Debug.LogException(e);
-                _bootFailReason = "стартовая навигация: " + e.Message;
-                _bootFailDetails = e.ToString();
-                TransitionTo(BootState.Failed);
+                FailStart(e);
             }
         }
+
+        private void FailStart(Exception e)
+        {
+            _bootFailReason = "стартовая навигация: " + e.Message;
+            _bootFailDetails = e.ToString();
+            TransitionTo(BootState.Failed);
+        }
+
+        /// <summary>Прогрев страниц частями: одним куском он подвесил бы кадр на всё время монтирования.</summary>
+        private async UniTask PrewarmPages()
+        {
+            var started = Time.realtimeSinceStartup;
+            for (var slot = 0; slot < _views.PageCount; slot++)
+            {
+                if (_views.Excluded[slot]) continue;
+                MountPage(slot);
+                if (Time.realtimeSinceStartup - started < PrewarmBudgetSeconds) continue;
+
+                await UniTask.NextFrame(_lifetimeToken);
+                started = Time.realtimeSinceStartup;
+            }
+        }
+
+        private const float PrewarmBudgetSeconds = 0.008f;
 
         /// <summary>
         /// Запускает асинхронный шаг; по завершении выставляет флаг шага. Шаг, завершившийся синхронно, выставляет
@@ -256,30 +318,32 @@ namespace Exerussus.AppCore
             {
                 if (stepTimeoutSeconds > 0f)
                 {
-                    // Watchdog: гонка шага против таймаута. Зависший await превращается в видимый Failed.
+                    // Watchdog: гонка шага против срока. Зависший await превращается в видимый Failed.
                     // Шаг получает свой связанный токен: по таймауту он отменяется. После успеха токен не трогаем —
                     // сервис вправе держать его как токен жизни, он отменится вместе с _bootCts.
                     var stepCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-                    using var timerCts = CancellationTokenSource.CreateLinkedTokenSource(token);
 
-                    // Realtime: watchdog обязан срабатывать и при timeScale = 0.
-                    var finished = await UniTask.WhenAny(
-                        stepFactory(stepCts.Token),
-                        UniTask.Delay(TimeSpan.FromSeconds(stepTimeoutSeconds), DelayType.Realtime, cancellationToken: timerCts.Token));
+                    // Срок считает Update (TickBootWatch): сон приложения и ответ пользователя попапу-гейту в него не входят.
+                    var expired = new UniTaskCompletionSource();
+                    _stepExpired = expired;
+                    _stepElapsed = 0f;
+
+                    int finished;
+                    try { finished = await UniTask.WhenAny(stepFactory(stepCts.Token), expired.Task); }
+                    finally { if (ReferenceEquals(_stepExpired, expired)) _stepExpired = null; }
 
                     if (finished != 0)
                     {
-                        stepCts.Cancel();
-                        throw new TimeoutException($"шаг завис дольше {stepTimeoutSeconds:0.#}с");
+                        CancelSafely(stepCts);
+                        throw new TimeoutException($"{(_bootService != null ? _bootService + ": " : "")}шаг завис дольше {stepTimeoutSeconds:0.#}с");
                     }
-
-                    timerCts.Cancel();
                 }
                 else
                 {
                     await stepFactory(token);
                 }
 
+                await UniTask.SwitchToMainThread();
                 if (IsStopping) return;
                 _bootStepCompleted = true;
             }
@@ -289,14 +353,35 @@ namespace Exerussus.AppCore
             }
             catch (BootHaltException e)
             {
+                await UniTask.SwitchToMainThread();
                 if (IsStopping) return;
                 HaltBoot(e.Message);
             }
             catch (Exception e)
             {
+                await UniTask.SwitchToMainThread();
                 if (IsStopping) return;
                 FailBootStep(stepName ?? _bootState.ToString(), e);
             }
+        }
+
+        private UniTaskCompletionSource _stepExpired;
+        private float _stepElapsed;
+
+        /// <summary>
+        /// Кадр: срок шага бута. Считается кадрами с потолком на кадр — фон и подвисание не в счёт; пока открыт попап-гейт или
+        /// окно подтверждения, показана ошибка или крит сервиса, шаг ждёт пользователя, а не завис.
+        /// </summary>
+        private void TickBootWatch(float unscaledDeltaTime)
+        {
+            if (_stepExpired == null || AwaitsUser(ViewKind.Page) || IsErrorVisible || IsCriticalVisible) return;
+
+            _stepElapsed += Mathf.Min(unscaledDeltaTime, MaxWatchStep);
+            if (_stepElapsed < stepTimeoutSeconds) return;
+
+            var expired = _stepExpired;
+            _stepExpired = null;
+            expired.TrySetResult();
         }
 
         /// <summary>
@@ -333,7 +418,7 @@ namespace Exerussus.AppCore
             _updatableServices = updatable.ToArray();
             _updatableCount = _updatableServices.Length;
             _tickingServices = ticking.ToArray();
-            _tickingCount = _tickingServices.Length;
+            _tickingCount = 0;
             _appManipulatorBuilders = builders.ToArray();
 
             // AddByRuntimeType: резолв нужен по конкретному типу сервиса, а не по IAppService.
@@ -341,7 +426,13 @@ namespace Exerussus.AppCore
             foreach (var service in _services) _container.Provide(service);
             foreach (var service in _services) service.OnInject(_container);
             foreach (var service in _services) _container.Inject(service);
-            foreach (var service in _services) service.PreInitialize();
+            foreach (var service in _services)
+            {
+                service.PreInitialize();
+
+                // Тикают только прошедшие PreInitialize: сервис без инъекций сыпал бы исключениями каждый кадр крита.
+                if (service is IAppServiceTick) _tickingCount++;
+            }
         }
 
         /// <summary>
@@ -384,11 +475,10 @@ namespace Exerussus.AppCore
             Debug.LogError($"[BOOT] Загрузка остановлена: {reason}");
 
             _readySource.TrySetCanceled();
+            if (IsStopping) return;   // ждавший готовности начал перезапуск — крит закрыл бы его загрузку
 
             ShowBootError(reason);
-
-            try { OnBootFailed?.Invoke(reason); }
-            catch (Exception e) { Debug.LogException(e); }
+            _bootFailed.Invoke(reason);
 
             // Бут после перезапуска упал — что пережило разборку, всё равно в лог.
             ReportRestartLeaks();
@@ -400,15 +490,77 @@ namespace Exerussus.AppCore
             Debug.Log($"[BOOT] Загрузка остановлена штатно: {_bootHaltReason}");
             _readySource.TrySetCanceled();
             ReportRestartLeaks();
+
+            // Гейт уже показали и закрыли до остановки: на экране может не остаться ничего.
+            _haltScreenSeen = _gateSeen;
+            _haltBlankSince = Time.unscaledTime;
+
+            // Попап инициатора ниже экрана загрузки: дальше грузить нечего, и держать его закрытым незачем.
+            if (_popupCount > 0 && IsScreenVisible) HideScreen().Forget(LogFault);
         }
+
+        private bool _haltScreenSeen;
+        private bool _haltLowered;
+        private float _haltBlankSince;
+        private const float HaltBlankSeconds = 1f;
+
+        /// <summary>
+        /// Остановленный бут показывает скрин инициатора. Закрыли его (ошибка закрываема), а под ним только экран загрузки —
+        /// крутиться ему незачем: причину и выход показывает крит. Своя вёрстка проекта и страница без экрана не трогаются.
+        /// </summary>
+        private void TickHalted()
+        {
+            if (_bootState != BootState.Halted) return;
+            if (IsErrorVisible || IsCriticalVisible || _modal != null || _popupCount > 0 || _isChangingPopup)
+            {
+                _haltScreenSeen = true;
+                _haltBlankSince = Time.unscaledTime;
+
+                // Попап открыли уже после остановки (или он менялся в её момент) — он тоже ниже экрана загрузки.
+                if (_popupCount == 0) _haltLowered = false;
+                else if (!_haltLowered && IsScreenCovering)
+                {
+                    _haltLowered = true;
+                    HideScreen().Forget(LogFault);
+                }
+
+                return;
+            }
+
+            // Ни страницы, ни экрана загрузки: пустой кадр — такой же тупик. Следующий попап проект вправе открыть чуть позже.
+            if (!_haltScreenSeen) return;
+            if (!IsScreenCovering)
+            {
+                if (_currentPage >= 0 || Time.unscaledTime - _haltBlankSince < HaltBlankSeconds) return;
+
+                // Форма проекта в своём слое (EnsureLayer) — не пустой кадр. Проверяется раз в секунду.
+                _haltBlankSince = Time.unscaledTime;
+                if (HasUsableControl(_root)) return;
+            }
+
+            _haltScreenSeen = false;
+            ShowBootError(string.IsNullOrEmpty(_bootHaltReason) ? "Загрузка остановлена" : _bootHaltReason);
+        }
+
+        private VisualElement _bootOverlay;
+        private Action _pendingOverlay;
 
         /// <summary>
         /// Фолбэк-оверлей на слое скринов — виден, даже когда критического скрина нет или его показ упал. Собирается
-        /// кодом сознательно: последний рубеж не зависит от uxml, стилей, страниц и контейнера.
+        /// кодом сознательно: последний рубеж не зависит от uxml, стилей, страниц и контейнера. Кнопки — те же, что у
+        /// крита: оверлей без них — тупик.
         /// </summary>
-        private void ShowBootErrorOverlay(string message)
+        private void ShowBootErrorOverlay(string message, bool canReboot, Action reboot)
         {
-            _screensLayer.Q("bootErrorOverlay")?.RemoveFromHierarchy();
+            // Панель ещё не поднята — покажется вместе с ней. Слои не собрались — ложится прямо на корень.
+            var parent = _screensLayer ?? _root;
+            if (parent == null)
+            {
+                _pendingOverlay = () => ShowBootErrorOverlay(message, canReboot, reboot);
+                return;
+            }
+
+            HideBootErrorOverlay();
 
             var overlay = new VisualElement { name = "bootErrorOverlay" };
             overlay.style.position = Position.Absolute;
@@ -429,28 +581,47 @@ namespace Exerussus.AppCore
             label.style.maxWidth = Length.Percent(80);
             overlay.Add(label);
 
-            // Без кнопки оверлей — тупик там, где у приложения нет своего выхода (WebGL в чужом приложении).
-            var quit = CriticalQuit;
+            Button first = null;
+            if (canReboot && reboot != null) first = OverlayButton(overlay, Localization.LocBuiltin.Restart, reboot);
+            var quit = QuitFor(canReboot);
             if (quit != null)
             {
-                var close = new Button(() =>
-                {
-                    try { quit(); }
-                    catch (Exception e) { Debug.LogException(e); }
-                }) { text = Localization.LocBuiltin.Resolve(Localization.LocBuiltin.Close) };
-                close.style.marginTop = 32;
-                close.style.fontSize = 20;
-                close.style.paddingLeft = 32;
-                close.style.paddingRight = 32;
-                close.style.paddingTop = 12;
-                close.style.paddingBottom = 12;
-                overlay.Add(close);
+                var button = OverlayButton(overlay, Localization.LocBuiltin.Quit, quit);
+                first ??= button;
             }
 
-            _screensLayer.Add(overlay);
+            parent.Add(overlay);
             overlay.BringToFront();
+            _bootOverlay = overlay;
+            RefreshCover();
+            first?.schedule.Execute(first.Focus);
         }
 
+        private static Button OverlayButton(VisualElement overlay, string caption, Action action)
+        {
+            var button = new Button(() =>
+            {
+                try { action(); }
+                catch (Exception e) { Debug.LogException(e); }
+            }) { text = Localization.LocBuiltin.Resolve(caption) };
+            button.style.marginTop = 32;
+            button.style.fontSize = 20;
+            button.style.paddingLeft = 32;
+            button.style.paddingRight = 32;
+            button.style.paddingTop = 12;
+            button.style.paddingBottom = 12;
+            overlay.Add(button);
+            return button;
+        }
+
+        private void HideBootErrorOverlay()
+        {
+            _pendingOverlay = null;
+            if (_bootOverlay == null) return;
+            _bootOverlay.RemoveFromHierarchy();
+            _bootOverlay = null;
+            RefreshCover();
+        }
 
         /// <summary>
         /// Ожидание полной готовности приложения (бут завершён, стартовая навигация выполнена). Если приложение уже
@@ -458,10 +629,20 @@ namespace Exerussus.AppCore
         /// </summary>
         public UniTask WaitUntilReadyAsync(CancellationToken token = default)
         {
+            // Перезапуск и разборка: готовой эта сессия уже не будет.
+            if (IsStopping || _tornDown) return UniTask.FromCanceled(token);
             if (IsAppReady) return UniTask.CompletedTask;
-            if (_isDestroyed) return UniTask.FromCanceled(token);
+            _readyAwaited = true;
+
+            if (_insideEnterHook)
+                Debug.LogError("[AppCore] WaitUntilReadyAsync из OnActivate или OnShow стартовой страницы ждёт саму себя: готовность наступает " +
+                               "после них. Уйти на другую страницу отсюда — SwitchToPage(id, ignoreIfBusy: false).", this);
+
             return _readySource.Task.AttachExternalCancellation(token);
         }
+
+        // Готовности ждут ещё во время бута: если шаг завис, вероятная причина — он ждёт её сам.
+        private bool _readyAwaited;
 
         private const int BootStepCount = (int)BootState.Ready - (int)BootState.CoveringScreen + 1;
 
@@ -479,13 +660,32 @@ namespace Exerussus.AppCore
 
         private readonly UniTaskCompletionSource _readySource = new();
 
-        /// <summary>Приложение полностью готово (после стартовой навигации). Безопасная точка для отложенных попапов.</summary>
-        public event Action<DependenciesContainer> OnAppReady;
+        private readonly ListenerList<DependenciesContainer> _appReady = new();
+        private readonly ListenerList<string> _bootFailed = new();
+        private readonly ListenerList<BootProgress> _bootProgress = new();
+
+        /// <summary>
+        /// Приложение полностью готово (после стартовой навигации). Безопасная точка для отложенных попапов. Упавший
+        /// подписчик не мешает остальным.
+        /// </summary>
+        public event Action<DependenciesContainer> OnAppReady
+        {
+            add => _appReady.Add(value);
+            remove => _appReady.Remove(value);
+        }
 
         /// <summary>Бут упал терминально. Аргумент — причина. Показан критический скрин.</summary>
-        public event Action<string> OnBootFailed;
+        public event Action<string> OnBootFailed
+        {
+            add => _bootFailed.Add(value);
+            remove => _bootFailed.Remove(value);
+        }
 
         /// <summary>Прогресс бута для экрана загрузки: 0..1 и стадия.</summary>
-        public event Action<BootProgress> OnBootProgress;
+        public event Action<BootProgress> OnBootProgress
+        {
+            add => _bootProgress.Add(value);
+            remove => _bootProgress.Remove(value);
+        }
     }
 }

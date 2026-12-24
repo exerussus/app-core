@@ -18,7 +18,7 @@ namespace Exerussus.AppCore.UI
 
         private readonly HoldService _service;
         private int _pointerId = -1;
-        private float _startTime;
+        private float _elapsed;
         private Vector2 _startPosition;
 
         public HoldManipulator(HoldService service, float duration = 0.6f)
@@ -43,7 +43,12 @@ namespace Exerussus.AppCore.UI
 
         protected override void RegisterCallbacksOnTarget()
         {
-            target.RegisterCallback<PointerDownEvent>(OnDown);
+            // Clickable кнопки гасит нажатие на всплытии раньше нас, поэтому на самой кнопке слушаем раньше него. У остальных —
+            // на всплытии: нажатие по кнопке внутри элемента принадлежит ей, а не удержанию родителя.
+            _downPhase = target is Button ? TrickleDown.TrickleDown : TrickleDown.NoTrickleDown;
+            target.RegisterCallback<PointerDownEvent>(OnDown, _downPhase);
+            target.RegisterCallback<PointerUpEvent>(SwallowUp, TrickleDown.TrickleDown);
+            target.RegisterCallback<ClickEvent>(SwallowClick, TrickleDown.TrickleDown);
             target.RegisterCallback<PointerMoveEvent>(OnMove);
             target.RegisterCallback<PointerUpEvent>(OnUp);
             target.RegisterCallback<PointerCaptureOutEvent>(OnCaptureOut);
@@ -52,7 +57,9 @@ namespace Exerussus.AppCore.UI
 
         protected override void UnregisterCallbacksFromTarget()
         {
-            target.UnregisterCallback<PointerDownEvent>(OnDown);
+            target.UnregisterCallback<PointerDownEvent>(OnDown, _downPhase);
+            target.UnregisterCallback<PointerUpEvent>(SwallowUp, TrickleDown.TrickleDown);
+            target.UnregisterCallback<ClickEvent>(SwallowClick, TrickleDown.TrickleDown);
             target.UnregisterCallback<PointerMoveEvent>(OnMove);
             target.UnregisterCallback<PointerUpEvent>(OnUp);
             target.UnregisterCallback<PointerCaptureOutEvent>(OnCaptureOut);
@@ -63,14 +70,41 @@ namespace Exerussus.AppCore.UI
         /// <summary>Прервать удержание из кода: <see cref="Canceled"/>.</summary>
         public void Cancel() => Stop(true);
 
+        private TrickleDown _downPhase;
+        private int _completedPointer = -1;
+        private int _swallowFrame = -1;
+
+        // Захват снят, но движок сообщит об этом кнопке только со следующим событием указателя. Палец не двигался — это само
+        // отпускание, и кнопка приняла бы его за клик.
+        private void SwallowUp(PointerUpEvent e)
+        {
+            if (e.pointerId != _completedPointer) return;
+            _completedPointer = -1;
+            _swallowFrame = Time.frameCount;
+
+            // Удержал и потащил: отпускание — конец перетаскивания, оно само погасит клик.
+            if (target is not Button || DragManipulator.IsDraggingElement(target, e.pointerId)) return;
+            e.StopImmediatePropagation();
+        }
+
+        private void SwallowClick(ClickEvent e)
+        {
+            // Клик движок шлёт сразу за отпусканием: более поздний — уже новое нажатие (хотя бы кнопки внутри элемента).
+            if (_swallowFrame != Time.frameCount) return;
+            _swallowFrame = -1;
+            e.StopImmediatePropagation();
+        }
+
         private void OnDown(PointerDownEvent e)
         {
+            _completedPointer = -1;
+            _swallowFrame = -1;
             if (IsHolding || !CanStartManipulation(e)) return;
 
             IsHolding = true;
             _pointerId = e.pointerId;
             _startPosition = e.position;
-            _startTime = Time.unscaledTime;
+            _elapsed = 0f;
             Progress = 0f;
 
             target.CapturePointer(_pointerId);
@@ -92,7 +126,8 @@ namespace Exerussus.AppCore.UI
 
         private void OnCaptureOut(PointerCaptureOutEvent e)
         {
-            if (IsHolding) Stop(true);
+            // Событие всплывает: потеря захвата дочернего элемента или другим пальцем — не наша.
+            if (IsHolding && ReferenceEquals(e.target, target) && e.pointerId == _pointerId) Stop(true);
         }
 
         // Снятый с панели элемент не получит ни отпускания, ни потери захвата — иначе удержание висело бы.
@@ -105,11 +140,37 @@ namespace Exerussus.AppCore.UI
         {
             if (!IsHolding) return;
 
-            Progress = Duration <= 0f ? 1f : Mathf.Clamp01((Time.unscaledTime - _startTime) / Duration);
-            ProgressChanged?.Invoke(this);
-            if (Progress < 1f) return;
+            // Захват перехватили (кнопка внутри, прокрутка), а сообщение об этом не пришло: пальца на элементе уже может не быть.
+            if (!target.HasPointerCapture(_pointerId))
+            {
+                Stop(true);
+                return;
+            }
 
-            Finish();
+            // Элемент спрятали или выключили (сменилась страница): удержание, которого не видно, не должно сработать.
+            if (!target.enabledInHierarchy || !IsDisplayed(target))
+            {
+                Stop(true);
+                return;
+            }
+
+            // Элемент уже тащат: это другой жест.
+            if (DragManipulator.IsDraggingElement(target, _pointerId))
+            {
+                Stop(true);
+                return;
+            }
+
+            // Шаг кадра ограничен: подвисание — не удержание, палец за это время мог уйти.
+            _elapsed += Mathf.Min(Time.unscaledDeltaTime, MaxStep);
+            Progress = Duration <= 0f ? 1f : Mathf.Clamp01(_elapsed / Duration);
+            ProgressChanged?.Invoke(this);
+
+            // Обработчик прогресса мог сам прервать удержание.
+            if (!IsHolding || Progress < 1f) return;
+
+            _completedPointer = _pointerId;
+            Finish(true);
             Completed?.Invoke(this);
         }
 
@@ -120,7 +181,16 @@ namespace Exerussus.AppCore.UI
             if (notify) Canceled?.Invoke(this);
         }
 
-        private void Finish()
+        private const float MaxStep = 0.1f;
+
+        internal static bool IsDisplayed(VisualElement element)
+        {
+            for (var e = element; e != null; e = e.hierarchy.parent)
+                if (e.resolvedStyle.display == DisplayStyle.None) return false;
+            return true;
+        }
+
+        private void Finish(bool completed = false)
         {
             var id = _pointerId;
             IsHolding = false;
@@ -128,6 +198,11 @@ namespace Exerussus.AppCore.UI
             _service?.End(this);
             if (target == null) return;
             target.RemoveFromClassList(ActiveClass);
+
+            // Захват у элемента один на всех. Идёт перетаскивание этого же элемента — захват его. У кнопки — её Clickable:
+            // прерванное удержание остаётся обычным нажатием, а завершённое нажатие отменяет — иначе за удержанием пришёл
+            // бы ещё и клик.
+            if (DragManipulator.IsDraggingElement(target, id) || (target is Button && !completed)) return;
             if (target.HasPointerCapture(id)) target.ReleasePointer(id);
         }
     }

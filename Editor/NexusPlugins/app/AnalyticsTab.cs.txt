@@ -19,6 +19,7 @@ using System.Text;
 using Exerussus.AppCore.Analytics;
 using Exerussus.AppCore.Analytics.Editor;
 using Exerussus.AppCore.Analytics.Reports;
+using Exerussus.AppCore.Editor;
 using Exerussus.Nexus.Abstractions;
 using UnityEditor;
 using UnityEditor.UIElements;
@@ -83,6 +84,8 @@ namespace Exerussus.Nexus.Pages.App
             _playMode ??= _ => Render();
             EditorApplication.playModeStateChanged -= _playMode;
             EditorApplication.playModeStateChanged += _playMode;
+            AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
+            AssemblyReloadEvents.beforeAssemblyReload += BackupDraft;
             Render();
         }
 
@@ -106,14 +109,34 @@ namespace Exerussus.Nexus.Pages.App
 
             var choice = EditorUtility.DisplayDialogComplex("Аналитика", "В каталоге есть несохранённые правки.", "Сохранить", "Отмена", "Не сохранять");
             if (choice == 1) return false;
-            if (choice == 0) Save();
-            return true;
+
+            // Не сохранилось (Play Mode, битый файл, отмена) — страница остаётся открытой: правки есть только здесь.
+            return choice != 0 || Save();
+        }
+
+        // Перекомпиляция (Apply соседней вкладки, правка кода) стирает черновик без вопроса.
+        private void BackupDraft()
+        {
+            if (!_dirty || _disposed) return;
+            try
+            {
+                DraftBackup.Save("analytics-views.json", ComposeConfig().ToJson());
+                DraftBackup.Save("analytics-events.json", JsonUtility.ToJson(new EntriesBackup { events = DraftEntries() }, true));
+            }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+
+        [Serializable]
+        private sealed class EntriesBackup
+        {
+            public AnalyticsEventEntry[] events;
         }
 
         public void Dispose()
         {
             _disposed = true;
             Hide();
+            AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
             EditorApplication.delayCall -= DelayedRender;
         }
 
@@ -261,16 +284,16 @@ namespace Exerussus.Nexus.Pages.App
             UpdateSummary();
         }
 
-        private void Save()
+        private bool Save()
         {
             var settings = AnalyticsCatalog.Load();
-            if (settings == null) return;
+            if (settings == null) return false;
 
             if (EditorApplication.isPlayingOrWillChangePlaymode)
             {
                 // запись AppEvents.cs в игре перекомпилирует скрипты посреди сессии
                 Context.SetStatus("Каталог сохраняется вне Play Mode.", StatusKind.Warning);
-                return;
+                return false;
             }
 
             var entries = DraftEntries();
@@ -280,7 +303,7 @@ namespace Exerussus.Nexus.Pages.App
 
             if (errors > 0 &&
                 !EditorUtility.DisplayDialog("Аналитика", $"В каталоге ошибок: {errors}. События с ошибками не попадут в AppEvents, а сборка остановится. Сохранить?", "Сохранить", "Отмена"))
-                return;
+                return false;
 
             var selectedKey = _selected >= 0 && _selected < _draft.Count ? _draft[_selected].Key.Trim() : null;
             var selectedView = _selectedView >= 0 && _selectedView < _config.Views.Count ? _config.Views[_selectedView].Id : null;
@@ -289,12 +312,12 @@ namespace Exerussus.Nexus.Pages.App
             if (AnalyticsReportStore.Broken != null)
             {
                 Context.SetStatus("Файл представлений не разбирается — сначала почините его: " + AnalyticsReportStore.Broken, StatusKind.Error);
-                return;
+                return false;
             }
 
             if (ConfigStamp() != _configStamp &&
                 !EditorUtility.DisplayDialog("Аналитика", "Файл представлений изменён вне вкладки (git pull, правка руками). Сохранение перезапишет эти изменения.", "Перезаписать", "Отмена"))
-                return;
+                return false;
 
             // файл представлений — первым: если он не пишется (только чтение, занят), не сохраняется ничего и черновик остаётся
             try
@@ -305,7 +328,7 @@ namespace Exerussus.Nexus.Pages.App
             {
                 Context.SetStatus("Не сохранено — файл представлений не записался: " + e.Message, StatusKind.Error);
                 Debug.LogException(e);
-                return;
+                return false;
             }
 
             AnalyticsCatalog.Commit(settings, entries, "Каталог аналитики");
@@ -319,6 +342,7 @@ namespace Exerussus.Nexus.Pages.App
             Context.SetStatus($"Сохранено: {_draft.Count} событий, {_config.Views.Count} представлений" + (unclassified > 0 ? $" · ошибок классификации: {unclassified}" : string.Empty),
                               unclassified > 0 ? StatusKind.Warning : StatusKind.Ok);
             RenderBody();
+            return true;
         }
 
         // ============================================================ рендер

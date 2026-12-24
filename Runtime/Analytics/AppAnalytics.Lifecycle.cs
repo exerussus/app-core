@@ -49,8 +49,12 @@ namespace Exerussus.AppCore.Analytics
             _pendingCollect = null;
             _pendingProfile = null;
             ClearProperties();
-            ProfileChanged = null;
-            CollectingChanged = null;
+            _lostStore = null;
+            _quitting = false;
+            _choiceStored = false;
+            _storeWarned = false;
+            _profileChanged.Clear();
+            _collectingChanged.Clear();
         }
 
         /// <summary>Для EditMode-тестов: поднять модуль на своих настройках (без объекта — не Play Mode).</summary>
@@ -103,6 +107,9 @@ namespace Exerussus.AppCore.Analytics
 
             StartProfile(settings);
 
+            // отказ, данный до старта: пакеты прошлых запусков уходить не должны
+            if (!_collecting && settings.DiscardQueueOnDisable) ClearQueue();
+
             _sessionId = Guid.NewGuid().ToString("N");
             _sessionStart = Now();
             _sessionStartUtc = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
@@ -141,8 +148,33 @@ namespace Exerussus.AppCore.Analytics
             AnalyticsDeckCommands.Register();
             _deckRegistered = true;
 
-            WriteSystem("app.session.start");
+            if (!_resetHooked)
+            {
+                _resetHooked = true;
+                AppRunner.GlobalsReset += OnAppRestarted;
+            }
+
+            WriteSessionStart();
             UpdatePump();
+        }
+
+        private static bool _resetHooked;
+        private static bool _sessionStartWritten;
+
+        /// <summary>Начало сессии — одно на запуск, с первого момента, когда писать стало можно (согласие, адаптер).</summary>
+        private static void WriteSessionStart()
+        {
+            if (_sessionStartWritten || !CanWrite) return;
+            _sessionStartWritten = true;
+            WriteSystem("app.session.start");
+        }
+
+        /// <summary>Перезапуск приложения: незаконченный прогон и часы принадлежали разобранной игре.</summary>
+        private static void OnAppRestarted()
+        {
+            if (!_booted) return;
+            if (_runId != null) EndRun("restart");
+            _gameClock = null;
         }
 
         /// <summary>
@@ -160,12 +192,14 @@ namespace Exerussus.AppCore.Analytics
             else _profileId = ProfilePrefix + Guid.NewGuid().ToString("N");
             if (!string.Equals(stored, _profileId, StringComparison.Ordinal)) PrefsSetString(PrefsProfile, _profileId);
 
+            _choiceStored = PrefsHasKey(PrefsCollect);
             var storedCollect = PrefsGetInt(PrefsCollect, settings.CollectByDefault ? 1 : 0) == 1;
             if (_pendingCollect != null)
             {
                 _collecting = _pendingCollect.Value;
                 _pendingCollect = null;
-                if (_collecting != storedCollect) PrefsSetInt(PrefsCollect, _collecting ? 1 : 0);
+                if (_collecting != storedCollect || !_choiceStored) PrefsSetInt(PrefsCollect, _collecting ? 1 : 0);
+                _choiceStored = true;
             }
             else
             {
@@ -174,6 +208,12 @@ namespace Exerussus.AppCore.Analytics
         }
 
         // ---------------------------------------------------------------- PlayerPrefs без исключений в игру
+
+        private static bool PrefsHasKey(string key)
+        {
+            try { return PlayerPrefs.HasKey(key); }
+            catch (Exception) { return false; }
+        }
 
         private static string PrefsGetString(string key)
         {
@@ -254,6 +294,8 @@ namespace Exerussus.AppCore.Analytics
             _eventOn = Array.Empty<bool>();
             _schema = string.Empty;
             _runId = null;
+            _sessionStartWritten = false;
+            _clockWarned = false;
             _seq = 0;
             _packetIndex = 0;
             ReleaseBuffer();
@@ -295,6 +337,12 @@ namespace Exerussus.AppCore.Analytics
 
             if (_visibilityHooked) Safe(UnhookVisibility);
 
+            if (_resetHooked)
+            {
+                _resetHooked = false;
+                AppRunner.GlobalsReset -= OnAppRestarted;
+            }
+
             // фоновая запись очереди — дописать до конца (выход из Play, сброс статики)
             WaitStore();
 
@@ -316,6 +364,13 @@ namespace Exerussus.AppCore.Analytics
         /// <summary>Дождаться фоновой записи своего хранилища (выход, остановка). Ошибка — дальше без диска.</summary>
         private static void WaitStore()
         {
+            // Отказавшее хранилище: дождаться удалений доставленного (ошибка записи уже в логе).
+            if (_store == null && _lostStore is FileAnalyticsStore lost)
+            {
+                Safe(() => lost.WaitDeletes(1000));
+                return;
+            }
+
             if (!(_store is FileAnalyticsStore files)) return;
             try
             {
@@ -371,39 +426,77 @@ namespace Exerussus.AppCore.Analytics
             _queuedBytes = 0;
             if (_store == null) return;
 
+            var loaded = ReadStore(_store);
+            if (loaded == null)
+            {
+                _store = null;
+                return;
+            }
+
+            AddStored(loaded);
+        }
+
+        /// <summary>Пакеты хранилища, от старых к новым. <c>null</c> — хранилище отказало (предупреждение уже в логе).</summary>
+        private static List<KeyValuePair<string, string>> ReadStore(IAnalyticsStore store)
+        {
             var loaded = new List<KeyValuePair<string, string>>();
             try
             {
                 // файловое хранилище сначала режет по лимитам по метаданным и читает только оставшееся
                 IEnumerable<KeyValuePair<string, string>> stored;
-                if (_store is FileAnalyticsStore files)
+                if (store is FileAnalyticsStore files)
                 {
                     stored = files.LoadNewest(_maxQueuedPackets, _maxQueuedBytes, out var skipped);
                     _dropped += skipped;
                 }
                 else
                 {
-                    stored = _store.LoadAll();
+                    stored = store.LoadAll();
                 }
 
                 if (stored != null)
                     foreach (var pair in stored)
                     {
+                        // Питание пропало сразу после записи: файл пуст или оборван. Получатель отклонял бы его в каждом запуске.
+                        if (store is FileAnalyticsStore own && !IsWholePacket(pair.Value))
+                        {
+                            _dropped++;
+                            Debug.LogWarning($"[AppAnalytics] Пакет {pair.Key} на диске повреждён — удалён.");
+                            own.DeleteQuiet(pair.Key);
+                            continue;
+                        }
+
                         loaded.Add(pair);
                         if (loaded.Count > 100000) break; // не верить бесконечному перечислению
                     }
             }
             catch (Exception e)
             {
-                DropStore(e);
-                return;
+                if (store == _store) DropStore(e);
+                else Debug.LogWarning($"[AppAnalytics] Хранилище очереди не отдало пакеты: {e.Message}");
+                return null;
             }
 
+            return loaded;
+        }
+
+        private static bool IsWholePacket(string content) =>
+            !string.IsNullOrEmpty(content) && content[0] == '{' && content[content.Length - 1] == '\n';
+
+        /// <summary>Поставить пакеты хранилища в начало очереди: они старше всего, что накоплено в этом запуске.</summary>
+        private static void AddStored(List<KeyValuePair<string, string>> loaded)
+        {
+            var known = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var packet in _queue) known.Add(packet.Id);
+
+            var at = 0;
             foreach (var pair in loaded)
             {
-                if (string.IsNullOrEmpty(pair.Key) || pair.Value == null || IndexOf(pair.Key) >= 0) continue;
+                if (string.IsNullOrEmpty(pair.Key) || pair.Value == null || !known.Add(pair.Key)) continue;
                 var packet = new AnalyticsPacket(pair.Key, pair.Value, -1, Encoding.UTF8.GetByteCount(pair.Value));
-                _queue.Add(packet);
+                if (at == _queue.Count) _queue.Add(packet);
+                else _queue.Insert(at, packet);
+                at++;
                 _queuedBytes += packet.Bytes;
             }
 
@@ -413,8 +506,11 @@ namespace Exerussus.AppCore.Analytics
 
         // ---------------------------------------------------------------- последний шанс
 
+        private static bool _quitting;
+
         private static void OnQuitting()
         {
+            _quitting = true;
             try
             {
                 WriteSystem("app.session.end");
@@ -472,7 +568,7 @@ namespace Exerussus.AppCore.Analytics
             try
             {
                 var now = Now();
-                if (now - _lastHideFlush < HideFlushInterval) return;
+                if (now - _lastHideFlush < HideFlushInterval && _bufferEvents == 0) return;   // вторая половина той же пары событий
                 _lastHideFlush = now;
                 _lastPauseFlush = now;
                 Flush(AnalyticsFlushReason.Pause);
@@ -486,9 +582,24 @@ namespace Exerussus.AppCore.Analytics
         private static void PauseFlush()
         {
             var now = Now();
-            if (now - _lastPauseFlush < PauseFlushInterval) return;
+            if (now - _lastPauseFlush < PauseFlushInterval)
+            {
+                // доставка недавно была, но пакет записать надо: из фона приложение может не вернуться
+                Seal();
+
+                // Записать некуда (лёгкий режим, отказ диска) — невыданное отдаётся адаптеру, иначе оно пропадёт с процессом.
+                if (_store != null || !HasUndelivered()) return;
+            }
+
             _lastPauseFlush = now;
             Flush(AnalyticsFlushReason.Pause);
+        }
+
+        private static bool HasUndelivered()
+        {
+            for (var i = 0; i < _queue.Count; i++)
+                if (_queue[i].State == PacketState.Pending && _queue[i].Attempt == 0) return true;
+            return false;
         }
 
         // ---------------------------------------------------------------- хост и насос
@@ -521,6 +632,8 @@ namespace Exerussus.AppCore.Analytics
 
         private static void SetPumpEnabled(bool on)
         {
+            // Проект чистит DontDestroyOnLoad: без насоса не было бы ни доставки, ни сброса на паузе до конца запуска.
+            if (on && !_quitting && _pump is not null && _pump == null && _host == null && Application.isPlaying) CreateHost();
             if (_pumpOn == on) return;
             var pump = _pump;
             if (pump == null) return; // нет объекта (не Play Mode) или его уничтожили снаружи

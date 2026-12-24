@@ -78,16 +78,22 @@ namespace Exerussus.AppCore.UI
             if (Confirms.IsBusy) Confirms.Tick(dt);
             if (Tooltips.IsBusy) Tooltips.Tick(dt);
             if (FloatingTexts.IsBusy) FloatingTexts.Tick(dt);
-            if (Holds.IsBusy) Holds.Tick();
+            if (DragManipulator.AnyDragging) DragManipulator.CancelHidden(Runner);
+            if (!Holds.IsBusy) return;
+
+            // Поверх встал скрин, окно подтверждения или попап: удержание того, что под ним, не должно сработать.
+            Holds.CancelBlocked(Runner);
+            Holds.Tick();
         }
 
         public void Destroy()
         {
-            Toasts.Release();
-            Confirms.Release();
-            Tooltips.Release();
-            FloatingTexts.Release();
-            Holds.Release();
+            // Бут мог упасть раньше инъекции этого сервиса: Destroy приходит и такому.
+            Toasts?.Release();
+            Confirms?.Release();
+            Tooltips?.Release();
+            FloatingTexts?.Release();
+            Holds?.Release();
         }
 
         protected virtual ToastService CreateToasts() => new(Runner, Settings.Toast);

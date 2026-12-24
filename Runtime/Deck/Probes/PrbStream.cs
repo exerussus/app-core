@@ -137,7 +137,8 @@ namespace Exerussus.AppCore.Deck
             _rowRecord = record;
             _rowColumn = 0;
             _row.Clear();
-            _prelude.Clear();
+
+            // Объявления слов отброшенной строки остаются: слово уже получило номер, и дальше писался бы номер без текста.
             _row.Ascii(_records[record].Tag);
             return _serial;
         }
@@ -208,6 +209,12 @@ namespace Exerussus.AppCore.Deck
 
             if (!_symbols.TryGetValue(value, out int id))
             {
+                if (_symbols.Count >= MaxSymbols)
+                {
+                    _row.Token(value);
+                    return;
+                }
+
                 id = _symbols.Count + 1;
                 _symbols.Add(value, id);
 
@@ -222,6 +229,21 @@ namespace Exerussus.AppCore.Deck
             _row.Long(id);
         }
 
+        // Больше разных слов в словарь не берём: строки вида «имя#номер» растили бы его всю сессию.
+        private const int MaxSymbols = 65536;
+
+        // Кадр со временем и тиком — не длиннее этого.
+        private const int FrameLineBytes = 96;
+
+        /// <summary>
+        /// Кадр и строка — в одной порции: в памяти старые порции отбрасываются, и строка, начавшая новую, осталась бы с чужим
+        /// временем.
+        /// </summary>
+        private void Reserve(int bytes)
+        {
+            if (_used + FrameLineBytes + bytes > _chunk.Length) FlushChunk();
+        }
+
         public void EndRow(int serial)
         {
             if (!Accept(serial)) return;
@@ -233,6 +255,7 @@ namespace Exerussus.AppCore.Deck
 
             if (!EnsureOpen()) return;
 
+            Reserve(_row.Length + 1);
             WriteFrame();
 
             if (!record.SchemaWritten)
@@ -270,15 +293,22 @@ namespace Exerussus.AppCore.Deck
         {
             if (_closed || !EnsureOpen()) return;
 
+            // Место — по байтам, а не по худшему случаю: он начинал бы новую порцию на каждой длинной заметке.
+            WriteNote(text);
+            Reserve(_line.Length);
             WriteFrame();
+            WriteNote(text);   // кадр писал тем же буфером
+            Emit(_line);
+            _hasRows = true;
+        }
 
+        private void WriteNote(string text)
+        {
             _line.Clear();
             _line.Add((byte)'!');
             _line.Add((byte)' ');
             _line.NoteText(text ?? string.Empty);
             _line.Add((byte)'\n');
-            Emit(_line);
-            _hasRows = true;
         }
 
         private void Warn(Record record, string message)
@@ -289,6 +319,26 @@ namespace Exerussus.AppCore.Deck
             Debug.LogWarning($"[Probes] {record.Probe}:{record.Name} — {message}.");
         }
 
+        /// <summary>Номер тика от проекта. Упавший источник снимается: запись пробы идёт из игровых методов.</summary>
+        private static bool ReadTick(out long tick)
+        {
+            tick = 0;
+            Func<long> source = ProbeRegistry.TickSource;
+            if (source == null) return false;
+
+            try
+            {
+                tick = source();
+                return true;
+            }
+            catch (Exception e)
+            {
+                ProbeRegistry.TickSource = null;
+                AppDeck.Print($"Probes.TickSource упал и снят: {e.GetType().Name}: {e.Message}", DeckLogType.Error, e.ToString());
+                return false;
+            }
+        }
+
         // ================================================================ кадр
 
         private void WriteFrame()
@@ -297,7 +347,7 @@ namespace Exerussus.AppCore.Deck
             if (_anyFrame && frame == _lastFrame && !_forceAbsolute) return;
 
             long ms = (long)Math.Round(Time.realtimeSinceStartupAsDouble * 1000.0);
-            Func<long> tickSource = ProbeRegistry.TickSource;
+            bool hasTick = ReadTick(out long tick);
 
             _line.Clear();
             _line.Add((byte)'>');
@@ -308,9 +358,8 @@ namespace Exerussus.AppCore.Deck
                 _line.Long(frame);
                 _line.Add((byte)' ');
                 _line.Long(ms);
-                if (tickSource != null)
+                if (hasTick)
                 {
-                    long tick = tickSource();
                     _line.Add((byte)' ');
                     _line.Long(tick);
                     _lastTick = tick;
@@ -321,9 +370,8 @@ namespace Exerussus.AppCore.Deck
                 _line.Long(frame - _lastFrame);
                 _line.Add((byte)' ');
                 _line.Long(ms - _lastMs);
-                if (tickSource != null)
+                if (hasTick)
                 {
-                    long tick = tickSource();
                     _line.Add((byte)' ');
                     _line.Long(tick - _lastTick);
                     _lastTick = tick;
@@ -386,8 +434,8 @@ namespace Exerussus.AppCore.Deck
         /// </summary>
         private void EmitMeta(PrbBytes bytes)
         {
-            _preamble.Append(bytes);
-            if (!(_sink is PrbMemorySink)) Emit(bytes);
+            if (_sink is PrbMemorySink) _preamble.Append(bytes);
+            else Emit(bytes);
         }
 
         private void Emit(PrbBytes bytes)

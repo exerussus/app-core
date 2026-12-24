@@ -150,6 +150,12 @@ namespace Exerussus.Nexus.Pages.App
             }
 
             var config = JsonStore.Load<BuildConfig>(AppCorePaths.BuildConfigPath);
+            if (JsonStore.IsBroken(AppCorePaths.BuildConfigPath))
+            {
+                ctx.Log($"Unity Play: {AppCorePaths.BuildConfigPath} не читается — игра «{game.Name}» ({game.Id}) в настройки не записана.");
+                return;
+            }
+
             foreach (var p in config.pipelines)
             foreach (var e in p.steps)
             {
@@ -231,6 +237,7 @@ namespace Exerussus.Nexus.Pages.App
                     }
                 }
                 while (job.Lines.TryDequeue(out var line)) ctx.Log("Unity Play: " + line);
+                if (task.IsCanceled) throw new OperationCanceledException("Unity Play: заливка прервана.");
                 if (task.IsFaulted)
                 {
                     var inner = task.Exception?.InnerException ?? task.Exception;
@@ -639,7 +646,7 @@ namespace Exerussus.Nexus.Pages.App
                 req.Headers.Add("X-Requested-With", "XMLHTTPREQUEST");
                 req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
-                using (var r = await Http.SendAsync(req, timeout.Token).ConfigureAwait(false))
+                using (var r = await SendOrTimeout(req, path, timeout.Token, ct).ConfigureAwait(false))
                 {
                     // у Mono HttpClient ответ без тела может прийти с Content == null
                     var text = r.Content == null ? "" : await r.Content.ReadAsStringAsync().ConfigureAwait(false);
@@ -652,6 +659,16 @@ namespace Exerussus.Nexus.Pages.App
                     try { return string.IsNullOrWhiteSpace(text) ? new JObject() : JObject.Parse(text); }
                     catch (Exception) { throw new InvalidOperationException($"Unity Play: {method} {path.Split('?')[0]} — ответ не JSON: {Short(text)}"); }
                 }
+            }
+        }
+
+        // Истёкший срок запроса приходит отменой, а отменённая задача для шага — не ошибка: сборка отчиталась бы «Готово».
+        private static async Task<HttpResponseMessage> SendOrTimeout(HttpRequestMessage req, string path, CancellationToken timeout, CancellationToken ct)
+        {
+            try { return await Http.SendAsync(req, timeout).ConfigureAwait(false); }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException($"Unity Play: {req.Method} {path.Split('?')[0]} — сервер не ответил вовремя.");
             }
         }
 

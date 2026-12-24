@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using UnityEngine;
 using UnityEngine.UIElements;
 
 namespace Exerussus.AppCore.UI
@@ -38,14 +39,42 @@ namespace Exerussus.AppCore.UI
             for (var i = _active.Count - 1; i >= 0; i--)
             {
                 if (i >= _active.Count) continue;
-                _active[i].Tick();
+
+                // Упавший подписчик одного удержания не останавливает остальные.
+                var hold = _active[i];
+                try { hold.Tick(); }
+                catch (System.Exception e)
+                {
+                    Debug.LogException(e);
+                    hold.Cancel();
+                }
+            }
+        }
+
+        /// <summary>Прервать удержания того, что закрыл скрин, окно подтверждения или попап.</summary>
+        internal void CancelBlocked(AppRunner runner)
+        {
+            for (var i = _active.Count - 1; i >= 0; i--)
+            {
+                if (i >= _active.Count || !runner.IsBlocked(_active[i].target)) continue;
+                try { _active[i].Cancel(); }
+                catch (System.Exception e) { Debug.LogException(e); }
+            }
+        }
+
+        internal void CancelAll()
+        {
+            for (var i = _active.Count - 1; i >= 0; i--)
+            {
+                if (i >= _active.Count) continue;
+                try { _active[i].Cancel(); }
+                catch (System.Exception e) { Debug.LogException(e); }
             }
         }
 
         internal void Release()
         {
-            for (var i = _active.Count - 1; i >= 0; i--)
-                if (i < _active.Count) _active[i].Cancel();
+            CancelAll();
             _active.Clear();
         }
     }

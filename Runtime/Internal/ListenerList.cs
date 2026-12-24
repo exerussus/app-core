@@ -5,6 +5,35 @@ using UnityEngine;
 namespace Exerussus.AppCore.Internal
 {
     /// <summary>
+    /// Предел вложенных рассылок одного списка: слушатели, поднимающие событие друг через друга, уронили бы стек и приложение.
+    /// На пределе обрывается весь круг, а не только самый глубокий вызов: два слушателя, замыкающих круг, иначе дали бы 2^32
+    /// вызовов. Рассылка, внутри которой круг начался, продолжается.
+    /// </summary>
+    internal static class ListenerDepth
+    {
+        private const int Max = 32;
+
+        // Список, на котором круг оборван; пока он разматывается, никто ничего не рассылает.
+        private static object _cut;
+
+        public static bool IsCut => _cut != null;
+
+        public static bool CanEnter(object list, int dispatching)
+        {
+            if (_cut != null) return false;
+            if (dispatching < Max) return true;
+            _cut = list;
+            Debug.LogError($"[AppCore] Событие поднято из собственных слушателей {Max} раз подряд — рассылка прервана.");
+            return false;
+        }
+
+        public static void Exit(object list, int dispatching)
+        {
+            if (dispatching == 0 && ReferenceEquals(_cut, list)) _cut = null;
+        }
+    }
+
+    /// <summary>
     /// Список слушателей события без <c>GetInvocationList</c>: вызов не аллоцирует, упавший слушатель не мешает
     /// остальным. Подписка и отписка во время рассылки безопасны: отписанный больше не вызывается, новый — со
     /// следующей рассылки.
@@ -16,6 +45,17 @@ namespace Exerussus.AppCore.Internal
         private bool _holes;
 
         public bool IsEmpty => _items.Count == 0;
+
+        /// <summary>Живых слушателей (без дыр, оставленных отпиской во время рассылки).</summary>
+        public int Count
+        {
+            get
+            {
+                var count = 0;
+                for (var i = 0; i < _items.Count; i++) if (_items[i] != null) count++;
+                return count;
+            }
+        }
 
         public void Add(Action<T> listener)
         {
@@ -55,13 +95,13 @@ namespace Exerussus.AppCore.Internal
 
         public void Invoke(T arg)
         {
-            if (_items.Count == 0) return;
+            if (_items.Count == 0 || !ListenerDepth.CanEnter(this, _dispatching)) return;
 
             _dispatching++;
             try
             {
                 var count = _items.Count;
-                for (var i = 0; i < count; i++)
+                for (var i = 0; i < count && !ListenerDepth.IsCut; i++)
                 {
                     var listener = _items[i];
                     if (listener == null) continue;
@@ -72,7 +112,8 @@ namespace Exerussus.AppCore.Internal
             }
             finally
             {
-                if (--_dispatching == 0 && _holes)
+                ListenerDepth.Exit(this, --_dispatching);
+                if (_dispatching == 0 && _holes)
                 {
                     _items.RemoveAll(x => x == null);
                     _holes = false;
@@ -134,13 +175,13 @@ namespace Exerussus.AppCore.Internal
 
         public void Invoke(T1 a, T2 b)
         {
-            if (_items.Count == 0) return;
+            if (_items.Count == 0 || !ListenerDepth.CanEnter(this, _dispatching)) return;
 
             _dispatching++;
             try
             {
                 var count = _items.Count;
-                for (var i = 0; i < count; i++)
+                for (var i = 0; i < count && !ListenerDepth.IsCut; i++)
                 {
                     var listener = _items[i];
                     if (listener == null) continue;
@@ -151,7 +192,8 @@ namespace Exerussus.AppCore.Internal
             }
             finally
             {
-                if (--_dispatching == 0 && _holes)
+                ListenerDepth.Exit(this, --_dispatching);
+                if (_dispatching == 0 && _holes)
                 {
                     _items.RemoveAll(x => x == null);
                     _holes = false;
@@ -227,13 +269,13 @@ namespace Exerussus.AppCore.Internal
 
         public void Invoke()
         {
-            if (_items.Count == 0) return;
+            if (_items.Count == 0 || !ListenerDepth.CanEnter(this, _dispatching)) return;
 
             _dispatching++;
             try
             {
                 var count = _items.Count;
-                for (var i = 0; i < count; i++)
+                for (var i = 0; i < count && !ListenerDepth.IsCut; i++)
                 {
                     var listener = _items[i];
                     if (listener == null) continue;
@@ -244,7 +286,8 @@ namespace Exerussus.AppCore.Internal
             }
             finally
             {
-                if (--_dispatching == 0 && _holes)
+                ListenerDepth.Exit(this, --_dispatching);
+                if (_dispatching == 0 && _holes)
                 {
                     _items.RemoveAll(x => x == null);
                     _holes = false;

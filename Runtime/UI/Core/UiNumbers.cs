@@ -38,7 +38,7 @@ namespace Exerussus.AppCore.UI
         /// </summary>
         public static string Compact(long value)
         {
-            var abs = value < 0 ? -value : value;
+            var abs = value == long.MinValue ? long.MaxValue : value < 0 ? -value : value;
             if (abs < 1000) return Get((int)value);
 
             string suffix;

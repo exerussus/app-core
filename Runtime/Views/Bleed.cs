@@ -71,12 +71,37 @@ namespace Exerussus.AppCore.Views
             Recapture();
         }
 
-        // После снятия инлайна resolvedStyle ещё старый: база снимается после пересчёта стиля, кадром позже.
+        // После снятия инлайна resolvedStyle ещё старый, с вырезом: база снимается только после раскладки. Планировщик панели
+        // работает ДО неё, поэтому кадр снятия и следующий пропускаются — иначе вырез накапливался бы с каждым вызовом.
+        private int _restoredFrame = -1;
+        private bool _pending;
+
         private void Recapture()
         {
             _captured = false;
             _applied = false;
-            if (target?.panel != null) target.schedule.Execute(Apply);
+            _restoredFrame = UnityEngine.Time.frameCount;
+            if (target?.panel == null || _pending) return;
+            _pending = true;   // одна задача на элемент: Refresh могут звать каждый кадр
+            target.schedule.Execute(ApplyLater);
+        }
+
+        private void ApplyLater()
+        {
+            if (target?.panel == null || _captured)
+            {
+                _pending = false;
+                return;
+            }
+
+            if (UnityEngine.Time.frameCount <= _restoredFrame + 1)
+            {
+                target.schedule.Execute(ApplyLater);
+                return;
+            }
+
+            _pending = false;
+            Apply();
         }
 
         protected override void RegisterCallbacksOnTarget()
@@ -106,7 +131,11 @@ namespace Exerussus.AppCore.Views
         private void OnGeometry(GeometryChangedEvent _) => Apply();
 
         // Безопасная зона сдвинулась (вырез, поворот): сам элемент мог не поменять локальный прямоугольник.
-        private void OnSafeGeometry(GeometryChangedEvent _) => Apply();
+        // Событие чужое: стиль элемента после Refresh мог ещё не пересчитаться.
+        private void OnSafeGeometry(GeometryChangedEvent _)
+        {
+            if (_captured || UnityEngine.Time.frameCount > _restoredFrame + 1) Apply();
+        }
 
         private void HookSafe()
         {
