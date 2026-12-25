@@ -147,6 +147,49 @@ namespace Exerussus.AppCore.Editor.Build
             return max;
         }
 
+        /// <summary>
+        /// Старший номер сборки iOS среди носителей — как записан: CFBundleVersion бывает и точечным («1.2.17»), и длиннее
+        /// int (дата). Пусто — номера нет.
+        /// </summary>
+        public static string IosBuild(List<VersionCarrier> carriers)
+        {
+            var best = "";
+            foreach (var c in carriers)
+                if (CompareIosBuild(c.IosBuild, best) > 0) best = c.IosBuild;
+            return best;
+        }
+
+        /// <summary>По частям через точку, как магазин; нечисловой номер младше числового.</summary>
+        public static int CompareIosBuild(string a, string b)
+        {
+            a ??= "";
+            b ??= "";
+            var x = a.Split('.');
+            var y = b.Split('.');
+            for (var i = 0; i < Math.Max(x.Length, y.Length); i++)
+            {
+                var c = Part(x, i).CompareTo(Part(y, i));
+                if (c != 0) return c;
+            }
+
+            return string.CompareOrdinal(a, b);
+
+            // нет части — ноль («1.2» = «1.2.0»), нечисло — младше
+            static long Part(string[] parts, int i)
+                => i >= parts.Length ? 0 : long.TryParse(parts[i], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : -1;
+        }
+
+        /// <summary>Следующий номер iOS: +1 к последней части. <c>null</c> — номер не числовой, менять его нельзя.</summary>
+        public static string NextIosBuild(string build)
+        {
+            if (string.IsNullOrEmpty(build)) return "1";
+            var dot = build.LastIndexOf('.');
+            var last = build.Substring(dot + 1);
+            return long.TryParse(last, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) && n < long.MaxValue
+                ? build.Substring(0, dot + 1) + (n + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : null;
+        }
+
         /// <summary>Все носители согласованы (версия и номера сборок совпадают).</summary>
         public static bool InSync(List<VersionCarrier> carriers)
         {
@@ -197,7 +240,7 @@ namespace Exerussus.AppCore.Editor.Build
             return Write(carriers, Current(carriers), BuildNumbersMode.Align);
         }
 
-        /// <summary>Android versionCode +1 во всех носителях (версия и iOS — выровнены). Возвращает итог.</summary>
+        /// <summary>Android versionCode +1 во всех носителях (версия — выровнена, номер iOS не трогается). Возвращает итог.</summary>
         public static VersionWriteResult IncrementAndroidCode()
         {
             var carriers = Carriers();
@@ -207,24 +250,44 @@ namespace Exerussus.AppCore.Editor.Build
         private static VersionWriteResult Write(List<VersionCarrier> carriers, string version, BuildNumbersMode mode)
         {
             var android = MaxAndroidCode(carriers);
-            var ios     = MaxIosBuild(carriers);
-            if (mode == BuildNumbersMode.Increment || mode == BuildNumbersMode.IncrementAndroid) android++;
-            if (mode == BuildNumbersMode.Increment) ios++;
+            var current = IosBuild(carriers);
+            var ios     = current;
+            var result  = new VersionWriteResult { Version = version };
+            if (mode == BuildNumbersMode.Increment || mode == BuildNumbersMode.IncrementAndroid)
+            {
+                if (android < int.MaxValue) android++;
+                else result.Warnings.Add($"Android versionCode {android} — больше некуда, номер не поднят");
+            }
 
-            var result = new VersionWriteResult { Version = version, AndroidCode = android, IosBuild = ios.ToString() };
-            var numbers = mode != BuildNumbersMode.Keep;
+            if (mode == BuildNumbersMode.Increment)
+            {
+                ios = NextIosBuild(current);
+                if (ios == null)
+                {
+                    ios = current;
+                    result.Warnings.Add($"номер сборки iOS «{current}» не числовой — оставлен как есть, поднимите его сами");
+                }
+            }
 
-            WriteAll(carriers, version, numbers ? android : (int?)null, numbers ? ios.ToString() : null, result);
+            if (string.IsNullOrEmpty(ios)) ios = "0";
+            result.AndroidCode = android;
+            result.IosBuild    = ios;
+
+            var code      = mode != BuildNumbersMode.Keep ? android : (int?)null;
+            // Шаг Android номера iOS не касается: он из другого магазина и бывает не числом.
+            var iosNumber = mode != BuildNumbersMode.Keep && mode != BuildNumbersMode.IncrementAndroid ? ios : null;
+
+            WriteAll(carriers, version, code, iosNumber, result);
 
             // Проверка перечтением: Unity может пересериализовать профиль из активной копии.
             var check = Carriers();
-            if (!Matches(check, version, numbers ? android : (int?)null, numbers ? ios.ToString() : null))
+            if (!Matches(check, version, code, iosNumber))
             {
-                WriteAll(check, version, numbers ? android : (int?)null, numbers ? ios.ToString() : null, null);
+                WriteAll(check, version, code, iosNumber, null);
                 check = Carriers();
             }
 
-            result.InSync = Matches(check, version, numbers ? android : (int?)null, numbers ? ios.ToString() : null);
+            result.InSync = Matches(check, version, code, iosNumber);
             if (!result.InSync)
                 foreach (var d in Differences(check)) result.Warnings.Add("не сошлось после записи — " + d);
             return result;
@@ -293,12 +356,7 @@ namespace Exerussus.AppCore.Editor.Build
         /// </summary>
         private static void SaveProfile(VersionCarrier c, string version, VersionWriteResult result)
         {
-            var method = typeof(BuildProfile).GetMethod("SerializePlayerSettings",
-                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
-            if (method != null) method.Invoke(c.Profile, null);
-
-            EditorUtility.SetDirty(c.Profile);
-            AssetDatabase.SaveAssetIfDirty(c.Profile);
+            SaveProfileAsset(c.Profile);
 
             if (result == null) return;
             // Проверка на диске: версия действительно попала в ассет профиля.
@@ -312,6 +370,24 @@ namespace Exerussus.AppCore.Editor.Build
             {
                 // ассет мог быть не на диске (пакет только для чтения) — проверка перечтением ниже всё равно есть
             }
+        }
+
+        /// <summary>Записать на диск активные Player Settings, изменённые статическим API: глобальные и, если есть, активного профиля.</summary>
+        internal static void SaveActiveSettings()
+        {
+            var profile = BuildProfile.GetActiveBuildProfile();
+            if (profile != null) SaveProfileAsset(profile);
+            AssetDatabase.SaveAssets();
+        }
+
+        private static void SaveProfileAsset(BuildProfile profile)
+        {
+            var method = typeof(BuildProfile).GetMethod("SerializePlayerSettings",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+            if (method != null) method.Invoke(profile, null);
+
+            EditorUtility.SetDirty(profile);
+            AssetDatabase.SaveAssetIfDirty(profile);
         }
 
         // ============================================================ чтение

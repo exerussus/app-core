@@ -22,6 +22,7 @@ namespace Exerussus.AppCore.Deck
         private readonly List<ArgSpec> _args = new List<ArgSpec>();
         private string _summary;
         private bool _hidden;
+        private bool _positionalOnly;
         private bool _asAction;
         private string _title;
         private string _tags;
@@ -62,6 +63,12 @@ namespace Exerussus.AppCore.Deck
             return this;
         }
 
+        internal CommandBuilder PositionalOnly()
+        {
+            _positionalOnly = true;
+            return this;
+        }
+
         /// <summary>Показать кнопкой во вкладке Actions.</summary>
         public CommandBuilder AsAction(string title = null, string tags = null)
         {
@@ -85,7 +92,7 @@ namespace Exerussus.AppCore.Deck
             return this;
         }
 
-        public CommandSpec Build() => new CommandSpec(_name, _summary, _args.ToArray(), _hidden, _asAction, _title, _tags);
+        public CommandSpec Build() => new CommandSpec(_name, _summary, _args.ToArray(), _hidden, _asAction, _title, _tags) { PositionalOnly = _positionalOnly };
 
         public CommandHandle Register(object owner = null)
         {

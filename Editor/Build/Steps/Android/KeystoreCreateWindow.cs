@@ -147,8 +147,8 @@ namespace Exerussus.AppCore.Editor.Build
 
             // Запятые и знаки равенства в имени ломают dname.
             var cn = (owner.Length > 0 ? owner : alias).Replace(",", " ").Replace("=", " ");
-            var code = AndroidSigningCheck.Exec(keytool, out var output,
-                "-genkeypair", "-keystore", path, "-storetype", "PKCS12", "-storepass", password, "-keypass", password,
+            var code = AndroidSigningCheck.Exec(keytool, password, password, out var output,
+                "-genkeypair", "-keystore", path, "-storetype", "PKCS12", AndroidSigningCheck.StorePass, AndroidSigningCheck.StorePassEnv, AndroidSigningCheck.KeyPass, AndroidSigningCheck.KeyPassEnv,
                 "-alias", alias, "-keyalg", "RSA", "-keysize", "2048", "-validity", (_years.value * 365).ToString(),
                 "-dname", "CN=" + cn + ", O=" + cn);
             if (code != 0 || !File.Exists(path))

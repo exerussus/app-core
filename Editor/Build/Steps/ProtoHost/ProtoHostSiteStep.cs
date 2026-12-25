@@ -12,7 +12,7 @@ namespace Exerussus.AppCore.Editor.Build
     /// Уходят только изменившиеся файлы, выпуск на сервере меняется разом, прежний возвращает ph site rollback.
     /// Вход на сервер знает только ph: ключей в настройках нет. На других платформах ничего не делает.
     /// </summary>
-    [BuildStep("proto-host-site", "Публикация на proto-host", BuildStage.Post,
+    [BuildStep("proto-host-site", "Публикация на proto-host", BuildStage.Post, Order = BuildStepAttribute.OrderPublish,
         Description = "Публикует WebGL-сборку сайтом proto-host через ph. Ставьте после version.json.")]
     internal sealed class ProtoHostSiteStep : BuildStep<ProtoHostSiteStep.Settings>
     {
@@ -24,6 +24,34 @@ namespace Exerussus.AppCore.Editor.Build
             public string site = "";
             public bool openBrowser = true;
             public int timeoutMinutes = 30;
+        }
+
+        /// <summary>Личное (UserSettings): где лежит ph на этой машине.</summary>
+        [Serializable]
+        internal sealed class Local
+        {
+            public const string FileName = "proto-host.json";
+            public string path = "";
+
+            public static Local Load(string file)
+            {
+                try
+                {
+                    if (File.Exists(file)) return JsonUtility.FromJson<Local>(File.ReadAllText(file)) ?? new Local();
+                }
+                catch (Exception ex)
+                {
+                    UnityEngine.Debug.LogWarning($"[Build] {file} не прочитан: {ex.Message}");
+                }
+
+                return new Local();
+            }
+
+            public void Save(string file)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
+                File.WriteAllText(file, JsonUtility.ToJson(this, true));
+            }
         }
 
         protected override void Execute(BuildStepContext ctx, Settings s)
@@ -41,10 +69,19 @@ namespace Exerussus.AppCore.Editor.Build
             var dir = ctx.OutputDirectory;
             if (string.IsNullOrEmpty(dir) || !File.Exists(Path.Combine(dir, "index.html")))
                 throw new FileNotFoundException("proto-host: в папке сборки нет index.html: " + dir);
-            var ph = ProtoHostCli.Find() ?? throw new FileNotFoundException("proto-host: не найден ph (положите его в папку из PATH)");
+            var ph = ProtoHostCli.Find(Local.Load(ctx.UserConfigPath(Local.FileName)).path) ?? throw new FileNotFoundException("proto-host: не найден ph (положите его в папку из PATH или укажите путь в настройках шага)");
 
             ctx.Log($"proto-host: публикация {site} на {server}");
             var answer = Publish(ph, server, site, dir, Math.Max(1, s.timeoutMinutes));
+            if (answer == null)
+            {
+                // ph завершился успешно, значит, сайт уже переключён: упавший шаг звал бы публиковать ещё раз
+                const string unclear = "proto-host: опубликовано, но ответ ph не разобран — номер выпуска смотрите на сервере";
+                ctx.Log(unclear);
+                UnityEngine.Debug.LogWarning("[Build] " + unclear);
+                return;
+            }
+
             ctx.Log($"proto-host: выпуск {answer.site.release}, файлов {answer.files}, отправлено {answer.sentFiles} ({Megabytes(answer.sentBytes)} из {Megabytes(answer.bytes)} МБ)");
 
             var url = answer.site.domainUrls.Length > 0 ? answer.site.domainUrls[0] : null;
@@ -89,7 +126,7 @@ namespace Exerussus.AppCore.Editor.Build
 
             var output = call.Finish(out var code);
             if (code != 0) throw new InvalidOperationException("proto-host: " + ProtoHostCli.ErrorText(output, code));
-            return ProtoHostCli.ParsePublish(output) ?? throw new InvalidOperationException("proto-host: непонятный ответ ph: " + output);
+            return ProtoHostCli.ParsePublish(output);
         }
 
         static string Megabytes(long bytes) => (bytes / 1048576f).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
@@ -105,6 +142,10 @@ namespace Exerussus.AppCore.Editor.Build
                 s.timeoutMinutes = n;
                 changed();
             })));
+            var file = host.UserConfigPath(Local.FileName);
+            var local = Local.Load(file);
+            root.Add(host.Labeled("Путь к ph (личный)", host.Field(local.path, v => { local.path = v.Trim(); local.Save(file); })));
+            root.Add(host.Hint("Пусто — искать в PATH и обычных местах."));
             root.Add(host.Toggle("Открыть сайт в браузере", s.openBrowser, v => { s.openBrowser = v; changed(); }));
             return root;
         }

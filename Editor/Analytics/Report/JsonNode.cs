@@ -365,7 +365,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             {
                 case JsonNodeKind.Null: sb.Append("null"); break;
                 case JsonNodeKind.Bool: sb.Append(n.Flag ? "true" : "false"); break;
-                case JsonNodeKind.Number: sb.Append(double.IsNaN(n.Number) || double.IsInfinity(n.Number) ? "null" : pretty ? Exact(n.Number) : ReportFormat.Number(n.Number)); break;
+                case JsonNodeKind.Number: sb.Append(double.IsNaN(n.Number) || double.IsInfinity(n.Number) ? "null" : pretty ? Exact(n.Number) : ReportFormat.Export(n.Number)); break;
                 case JsonNodeKind.String: Quote(sb, n.Text ?? string.Empty); break;
                 case JsonNodeKind.Array:
                 {

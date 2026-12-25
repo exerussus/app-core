@@ -105,6 +105,11 @@ namespace Exerussus.AppCore.Editor
                     }
 
                     if (!seen.Add(id)) issues.Add(new Issue { Message = $"{kind}: id «{id}» в реестре дважды.", Context = s });
+                    if (AppNavigation.IsReservedId(kind, id) && File.Exists(AppCorePaths.ControllerPath(kind, id)))
+                        issues.Add(new Issue { Message = $"{kind}: id «{id}» занят — контроллер назывался бы как базовый класс {ViewCodeGenerator.BaseTypeName(kind)}.", Context = s });
+                    var twin = AppNavigation.TypeTwin(s, kind, id);
+                    if (twin != null && string.CompareOrdinal(id, twin) < 0)
+                        issues.Add(new Issue { Message = $"{kind}: у «{id}» и «{twin}» одно имя типа — общие папка и контроллер. Переименуйте один (Nexus → App → Editor).", Context = s });
 
                     var uxml = AppCorePaths.ViewUxmlPath(kind, id);
                     if (!File.Exists(uxml)) issues.Add(new Issue { Message = $"{kind} «{id}»: нет вёрстки {uxml} (app.uxml).", Context = s });
@@ -181,6 +186,14 @@ namespace Exerussus.AppCore.Editor
 
                 // Без контроллера вёрстка работает только по договору имён.
                 if (row.Tree != null && string.IsNullOrEmpty(row.ControllerType)) CheckScreenNames(kind, row.Tree, issues);
+
+                // Подключён свой контроллер — файл по каноническому пути может быть чем угодно (например, его базой).
+                var own = row.ControllerType?.Trim();
+                if ((string.IsNullOrEmpty(own) || own == AppCorePaths.ScreenControllerFullName(kind)) && File.Exists(AppCorePaths.ScreenControllerPath(kind)))
+                {
+                    var problem = AppScreens.CanonicalProblem(kind);
+                    if (problem != null) issues.Add(new Issue { Message = $"Скрин {AppScreens.Name(kind)}: {AppCorePaths.ScreenControllerPath(kind)} — {problem}; контроллер не подключён.", Context = s });
+                }
 
                 if (string.IsNullOrEmpty(row.ControllerType)) continue;
 
@@ -338,6 +351,9 @@ namespace Exerussus.AppCore.Editor
                     issues.Add(new Issue { Message = $"{AppViewTools.PathOf(runner)}: у раннера не задана платформа (app.runner.platform).", Context = runner });
                 else if (s != null && runner.Platform.Length > 0 && s.IndexOfPlatform(runner.Platform) < 0)
                     issues.Add(new Issue { Message = $"{AppViewTools.PathOf(runner)}: платформы «{runner.Platform}» нет в реестре (app.runner.platform).", Context = runner });
+
+                if (runner.TryGetComponent<PanelRenderer>(out var panel) && panel.panelSettings == null)
+                    issues.Add(new Issue { Message = $"{AppViewTools.PathOf(runner)}: у PanelRenderer нет Panel Settings — приложение не запустится.", Context = runner });
 
                 foreach (var t in runner.GetComponentsInChildren<Transform>(true))
                 {

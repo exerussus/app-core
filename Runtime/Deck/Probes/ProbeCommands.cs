@@ -30,6 +30,7 @@ namespace Exerussus.AppCore.Deck
                    .Summary("Пробы: список, вкл/выкл, записи")
                    .Arg("id", ArgKind.String, "Проба, маска group.* или off / dump / copy", optional: true, source: "probe")
                    .Arg("args", ArgKind.Rest, "on, off или аргументы пробы", optional: true)
+                   .PositionalOnly()   // «probe ai.bot id=5»: id — аргумент пробы, а не команды
                    .Run(Run)
                    .Register(owner);
         }
@@ -78,8 +79,7 @@ namespace Exerussus.AppCore.Deck
             bool ok;
             if (rest == null)
             {
-                bool active = entry.Enabled || (!ProbeRegistry.IsAvailable(entry) && ProbeRegistry.IsRemembered(entry.Id));
-                ok = active ? Off(entry) : ProbeRegistry.EnableById(entry.Id, null, echo: true);
+                ok = ProbeRegistry.IsActive(entry) ? Off(entry) : ProbeRegistry.EnableById(entry.Id, null, echo: true);
             }
             else if (Is(rest, "off"))
             {
@@ -130,7 +130,7 @@ namespace Exerussus.AppCore.Deck
                 on = true;
                 foreach (ProbeRegistry.Entry entry in matched)
                 {
-                    if (entry.Enabled) on = false;
+                    if (ProbeRegistry.IsActive(entry)) on = false;
                 }
             }
             else if (Is(rest, "on")) on = true;
@@ -167,6 +167,7 @@ namespace Exerussus.AppCore.Deck
                 bool available = ProbeRegistry.IsAvailable(entry);
 
                 string state = entry.Enabled ? "on"
+                    : entry.Waiting ? "wait"
                     : available ? "off"
                     : ProbeRegistry.IsRemembered(entry.Id) ? "wait"
                     : "-";

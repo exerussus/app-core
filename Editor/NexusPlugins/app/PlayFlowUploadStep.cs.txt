@@ -41,7 +41,7 @@ using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.Nexus.Pages.App
 {
-    [BuildStep("playflow-upload", "Заливка в PlayFlow", BuildStage.Post,
+    [BuildStep("playflow-upload", "Заливка в PlayFlow", BuildStage.Post, Order = BuildStepAttribute.OrderPublish,
         Description = "Заливает серверную сборку в PlayFlow Cloud (zip шага Zip или свой), ждёт готовности и по желанию перезапускает сервер на неё. Ключ — личный.")]
     internal sealed class PlayFlowUploadStep : BuildStep<PlayFlowUploadStep.Settings>
     {
@@ -84,7 +84,9 @@ namespace Exerussus.Nexus.Pages.App
             if (s.restartServer && string.IsNullOrWhiteSpace(s.instanceId))
                 throw new InvalidOperationException("PlayFlow: включён перезапуск, но не указан instance id сервера.");
 
-            var key = PlayFlowKey.Resolve(ctx.UserConfigPath(CredentialsFile), s);
+            var credsPath = ctx.UserConfigPath(CredentialsFile);
+            var key = PlayFlowKey.Resolve(credsPath, s);
+            if (JsonStore.IsBroken(credsPath)) throw new InvalidOperationException("PlayFlow: файл ключа не читается: " + credsPath);
             if (key.Value == null)
             {
                 var msg = $"нет ключа: ни в личных настройках, ни в переменной {s.apiKeyEnv}";
@@ -128,17 +130,41 @@ namespace Exerussus.Nexus.Pages.App
         /// </summary>
         private static void Pump(Task task, PlayFlowJob job, BuildStepContext ctx, int timeoutMinutes)
         {
-            var deadline = DateTime.UtcNow.AddMinutes(timeoutMinutes + 5);   // запас поверх ожиданий внутри задания
+            // Заливка — столько, сколько идёт: её сторожит отсутствие прогресса. Срок настройки — обработке и перезапуску,
+            // каждому свой; здесь лишь запас поверх ожиданий внутри задания.
+            var stall = TimeSpan.FromMinutes(Math.Max(5, timeoutMinutes));
+            var moved = DateTime.UtcNow;
+            var seen = -1f;
+            DateTime? deadline = null;
             var batch = Application.isBatchMode;
             try
             {
                 while (!Finished(task))
                 {
                     while (job.Lines.TryDequeue(out var line)) ctx.Log("PlayFlow: " + line);
-                    if (DateTime.UtcNow > deadline) { job.Cancel(); throw new TimeoutException("PlayFlow: шаг не уложился во время и остановлен."); }
+                    if (job.Uploaded)
+                    {
+                        deadline ??= DateTime.UtcNow.AddMinutes(timeoutMinutes * 2 + 5);
+                        if (DateTime.UtcNow > deadline)
+                        {
+                            Uploads.Stop(task, job.Cancel);
+                            throw new TimeoutException("PlayFlow: шаг не уложился во время и остановлен.");
+                        }
+                    }
+                    else if (job.Progress != seen)
+                    {
+                        seen = job.Progress;
+                        moved = DateTime.UtcNow;
+                    }
+                    else if (DateTime.UtcNow - moved > stall)
+                    {
+                        Uploads.Stop(task, job.Cancel);
+                        throw new TimeoutException($"PlayFlow: заливка стоит уже {stall.TotalMinutes:0} мин и остановлена.");
+                    }
+
                     if (!batch && EditorUtility.DisplayCancelableProgressBar("PlayFlow", job.Phase, job.Progress))
                     {
-                        job.Cancel();
+                        Uploads.Stop(task, job.Cancel);
                         throw new OperationCanceledException("PlayFlow: заливка прервана вручную.");
                     }
                 }
@@ -335,6 +361,11 @@ namespace Exerussus.Nexus.Pages.App
         private float _progress;
         public float Progress => Volatile.Read(ref _progress);
 
+        private volatile bool _uploaded;
+
+        /// <summary>Архив принят: дальше идут сроки обработки и перезапуска.</summary>
+        public bool Uploaded => _uploaded;
+
         private readonly PlayFlowApi _api;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
 
@@ -373,6 +404,7 @@ namespace Exerussus.Nexus.Pages.App
                 content.Headers.ContentLength = size;
                 await PlayFlowApi.UploadAsync(uploadUrl, content, ct);
             }
+            _uploaded = true;
             Log($"залито {ZipStep.FormatSize(size)}");
 
             if (!s.waitReady && !s.restartServer)
@@ -387,7 +419,7 @@ namespace Exerussus.Nexus.Pages.App
             int version;
             while (true)
             {
-                var build = await _api.GetAsync($"/api/v3/builds/{Uri.EscapeDataString(buildId)}", ct);
+                var build = await Uploads.PollAsync(() => _api.GetAsync($"/api/v3/builds/{Uri.EscapeDataString(buildId)}", ct), deadline, Log, ct);
                 var status = (string)build["status"] ?? "?";
                 version = (int?)build["version"] ?? 0;
                 Phase = $"Обработка в PlayFlow: {status}";
@@ -412,9 +444,10 @@ namespace Exerussus.Nexus.Pages.App
             var restarted = await _api.PostAsync($"/api/v3/servers/{Uri.EscapeDataString(instance)}/restart", body, ct);
             Log($"сервер {instance} перезапускается на v{version} (статус {(string)restarted["status"] ?? "?"})");
 
+            deadline = DateTime.UtcNow + timeout;   // свой срок: обработка могла занять почти весь прежний
             while (true)
             {
-                var server = await _api.GetAsync($"/api/v3/servers/{Uri.EscapeDataString(instance)}", ct);
+                var server = await Uploads.PollAsync(() => _api.GetAsync($"/api/v3/servers/{Uri.EscapeDataString(instance)}", ct), deadline, Log, ct);
                 var status = (string)server["status"] ?? "?";
                 Phase = $"Сервер: {status}";
                 if (status == "running")
@@ -499,7 +532,11 @@ namespace Exerussus.Nexus.Pages.App
                 {
                     var text = r.Content == null ? "" : await r.Content.ReadAsStringAsync().ConfigureAwait(false);
                     if (!r.IsSuccessStatusCode)
-                        throw new InvalidOperationException($"PlayFlow API: {method} {path} — {(int)r.StatusCode} {Explain((int)r.StatusCode)} {ErrorText(text)}".TrimEnd());
+                    {
+                        var error = $"PlayFlow API: {method} {path} — {(int)r.StatusCode} {Explain((int)r.StatusCode)} {ErrorText(text)}".TrimEnd();
+                        throw Uploads.IsTransient((int)r.StatusCode) ? new TransientHttpException(error) : new InvalidOperationException(error);
+                    }
+
                     try { return string.IsNullOrWhiteSpace(text) ? new JObject() : JObject.Parse(text); }
                     catch (Exception) { throw new InvalidOperationException($"PlayFlow API: {method} {path} — ответ не JSON"); }
                 }
@@ -561,6 +598,52 @@ namespace Exerussus.Nexus.Pages.App
         }
     }
 
+    /// <summary>Временный сбой службы (408, 429, 5xx): тот же запрос чтения стоит повторить.</summary>
+    internal sealed class TransientHttpException : InvalidOperationException
+    {
+        public TransientHttpException(string message) : base(message) { }
+    }
+
+    /// <summary>Общее для шагов, которые заливают архив и ждут, пока служба его обработает.</summary>
+    internal static class Uploads
+    {
+        public static bool IsTransient(int status) => status == 408 || status == 429 || status >= 500;
+
+        private static bool IsTransient(Exception ex) =>
+            ex is TransientHttpException || ex is HttpRequestException || ex is TimeoutException || ex is IOException;
+
+        /// <summary>
+        /// Запрос состояния, который переживает временные сбои до <paramref name="deadline"/>: архив уже принят, и одна
+        /// ошибка 502 не повод объявлять заливку упавшей. Только для чтения — повторять действие вслепую нельзя.
+        /// </summary>
+        public static async Task<T> PollAsync<T>(Func<Task<T>> request, DateTime deadline, Action<string> log, CancellationToken ct)
+        {
+            var pause = TimeSpan.FromSeconds(3);
+            while (true)
+            {
+                try
+                {
+                    return await request().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (IsTransient(ex) && !ct.IsCancellationRequested && DateTime.UtcNow + pause < deadline)
+                {
+                    log($"{ex.Message} — повтор через {pause.TotalSeconds:0} с");
+                }
+
+                await Task.Delay(pause, ct).ConfigureAwait(false);
+                if (pause.TotalSeconds < 30) pause += pause;
+            }
+        }
+
+        /// <summary>Отменить и дождаться остановки: пока задача читает архив, Windows не даст удалить временный файл.</summary>
+        public static void Stop(Task task, Action cancel, int milliseconds = 5000)
+        {
+            cancel();
+            try { task.Wait(milliseconds); }
+            catch (AggregateException) { /* отмена или ошибка — остановлена */ }
+        }
+    }
+
     /// <summary>Поток-обёртка: сообщает долю прочитанного (для прогресса заливки).</summary>
     internal sealed class ProgressStream : Stream
     {
@@ -605,7 +688,7 @@ namespace Exerussus.Nexus.Pages.App
 
         public static PlayFlowCredentials Load(string path) => JsonStore.Load<PlayFlowCredentials>(path);
 
-        public void Save(string path) => JsonStore.Save(path, this);
+        public void Save(string path) => JsonStore.SaveSecrets(path, this);
     }
 
     internal readonly struct PlayFlowKey

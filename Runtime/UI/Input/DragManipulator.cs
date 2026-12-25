@@ -7,7 +7,8 @@ namespace Exerussus.AppCore.UI
 {
     /// <summary>
     /// Перетаскивание с порогом: карта, предмет, ползунок, холст. Указатель захватывается только после порога —
-    /// обычный клик по кнопкам внутри элемента проходит как клик.
+    /// обычный клик по кнопкам внутри элемента проходит как клик. До порога палец слушает корень панели: рывок, который
+    /// сразу ушёл за край элемента, перетаскивание тоже начинает.
     /// </summary>
     /// <remarks>
     /// События несут сам манипулятор: позиция, сдвиг за событие и от старта — свойствами, без аргументов-объектов.
@@ -52,9 +53,19 @@ namespace Exerussus.AppCore.UI
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void ResetStatics() => Dragging.Clear();
+        private static void ResetStatics()
+        {
+            Dragging.Clear();
+            Pressed.Clear();
+            _runner = null;
+        }
 
-        internal static bool AnyDragging => Dragging.Count > 0;
+        // Нажатые, но ещё не поехавшие: попап, вставший между нажатием и порогом, должен отменить и их.
+        private static readonly List<DragManipulator> Pressed = new();
+        private static AppRunner _runner;
+        private static AppRunner Live => _runner != null && !_runner.IsRestarting ? _runner : null;
+
+        internal static bool AnyDragging => Dragging.Count > 0 || Pressed.Count > 0;
 
         /// <summary>
         /// Прервать перетаскивания, которых пользователь больше не видит: поверх встал скрин или окно, страницу сменили. Сброс на
@@ -62,6 +73,14 @@ namespace Exerussus.AppCore.UI
         /// </summary>
         internal static void CancelHidden(AppRunner runner)
         {
+            _runner = runner;
+            for (var i = Pressed.Count - 1; i >= 0; i--)
+            {
+                var press = Pressed[i];
+                if (press._popupsBefore < 0) press._popupsBefore = runner.PopupsShown;
+                if (press.IsHiddenBy(runner)) press.Reset();
+            }
+
             for (var i = Dragging.Count - 1; i >= 0; i--)
             {
                 if (i >= Dragging.Count) continue;
@@ -69,11 +88,14 @@ namespace Exerussus.AppCore.UI
 
                 // Попап, открытый раньше, предмету не помеха: его могут везти как раз на него.
                 if (drag._popupsBefore < 0) drag._popupsBefore = runner.PopupsShown;
-                if (HoldManipulator.IsDisplayed(drag.target) && !runner.IsBlocked(drag.target, runner.PopupsShown != drag._popupsBefore)) continue;
+                if (!drag.IsHiddenBy(runner)) continue;
                 try { drag.Cancel(); }
                 catch (Exception e) { Debug.LogException(e); }
             }
         }
+
+        private bool IsHiddenBy(AppRunner runner) =>
+            !HoldManipulator.IsDisplayed(target) || runner.IsBlocked(target, _popupsBefore >= 0 && runner.PopupsShown != _popupsBefore);
 
         /// <summary>Прервать перетаскивание из кода: <see cref="Canceled"/> и отпустить захват.</summary>
         public void Cancel()
@@ -129,14 +151,18 @@ namespace Exerussus.AppCore.UI
             _dropFrame = -1;
             if (!CanStartManipulation(e)) return;
 
-            // Прошлое нажатие могло закончиться за пределами элемента до порога — отпускание туда не пришло.
+            // Второй палец чужое нажатие не отбирает: о конце первого корень панели сообщит вовремя. Кроме случая, когда первый
+            // забрал другой элемент: его отпускания мы не услышим.
             if (_pressed)
             {
-                if (IsDragging) return;
+                if (IsDragging || (e.pointerId != _pointerId && !IsCapturedByOther(target.panel, _pointerId))) return;
                 Reset();
             }
 
             _pressed = true;
+            _popupsBefore = Live != null ? Live.PopupsShown : -1;
+            Pressed.Add(this);
+            Listen(target.panel?.visualTree);
             _pointerId = e.pointerId;
             StartPosition = Position = e.position;
             Delta = Vector2.zero;
@@ -151,7 +177,7 @@ namespace Exerussus.AppCore.UI
             if (!IsDragging)
             {
                 // Кнопку отпустили снаружи, пока захвата не было: движение мыши без нажатия — не перетаскивание.
-                if (e.pressedButtons == 0)
+                if (e.pressedButtons == 0 || IsCapturedByOther(target.panel, _pointerId))
                 {
                     Reset();
                     return;
@@ -159,8 +185,10 @@ namespace Exerussus.AppCore.UI
 
                 if ((position - StartPosition).sqrMagnitude < Threshold * Threshold) return;
 
+                Listen(null);
+                Pressed.Remove(this);
                 IsDragging = true;
-                _popupsBefore = -1;
+                _popupsBefore = -1;   // попап, открытый по началу, — скорее всего, цель: счёт — с первого кадра после него
                 Dragging.Add(this);
                 target.CapturePointer(_pointerId);
                 Position = position;
@@ -175,6 +203,79 @@ namespace Exerussus.AppCore.UI
             Position = position;
             Moved?.Invoke(this);
             e.StopPropagation();
+        }
+
+        // Корень панели до порога: движение и отпускание за краем элемента. Над самим элементом — его собственный OnMove.
+        private VisualElement _root;
+        private EventCallback<PointerDownEvent> _rootDown;
+        private EventCallback<PointerMoveEvent> _rootMove;
+        private EventCallback<PointerUpEvent> _rootUp;
+        private EventCallback<PointerCancelEvent> _rootCancel;
+        private EventCallback<PointerCaptureEvent> _rootCapture;
+
+        private void Listen(VisualElement root)
+        {
+            if (_root != null)
+            {
+                _root.UnregisterCallback(_rootDown, TrickleDown.TrickleDown);
+                _root.UnregisterCallback(_rootMove, TrickleDown.TrickleDown);
+                _root.UnregisterCallback(_rootUp, TrickleDown.TrickleDown);
+                _root.UnregisterCallback(_rootCancel, TrickleDown.TrickleDown);
+                _root.UnregisterCallback(_rootCapture, TrickleDown.TrickleDown);
+            }
+
+            _root = root;
+            if (root == null) return;
+            root.RegisterCallback(_rootDown ??= OnRootDown, TrickleDown.TrickleDown);
+            root.RegisterCallback(_rootMove ??= OnRootMove, TrickleDown.TrickleDown);
+            root.RegisterCallback(_rootUp ??= OnRootUp, TrickleDown.TrickleDown);
+            root.RegisterCallback(_rootCancel ??= OnPointerCancel, TrickleDown.TrickleDown);
+            root.RegisterCallback(_rootCapture ??= OnRootCapture, TrickleDown.TrickleDown);
+        }
+
+        // Новое нажатие того же пальца: прежнее закончилось там, где его не было слышно (указатель держал дочерний элемент).
+        private void OnRootDown(PointerDownEvent e)
+        {
+            if (_pressed && !IsDragging && e.pointerId == _pointerId) Reset();
+        }
+
+        private void OnRootMove(PointerMoveEvent e)
+        {
+            if (IsDragging || IsInside(e.target)) return;
+
+            // Палец над чем-то другим: это мог быть попап, вставший поверх предмета после нажатия.
+            if (_pressed && e.pointerId == _pointerId && (Live != null ? IsHiddenBy(Live) : !HoldManipulator.IsDisplayed(target)))
+            {
+                Reset();
+                return;
+            }
+
+            OnMove(e);
+        }
+
+        private void OnRootUp(PointerUpEvent e)
+        {
+            if (_pressed && !IsDragging && e.pointerId == _pointerId) Reset();
+        }
+
+        // Указатель забрал другой элемент (прокрутка): дальше события идут только ему, отпускания мы не услышим. Дочерний
+        // (удержание на маркере) может его и вернуть — тогда поедет всё.
+        private void OnRootCapture(PointerCaptureEvent e)
+        {
+            if (_pressed && !IsDragging && e.pointerId == _pointerId && !IsInside(e.target)) Reset();
+        }
+
+        private bool IsInside(IEventHandler handler)
+        {
+            for (var e = handler as VisualElement; e != null; e = e.hierarchy.parent)
+                if (ReferenceEquals(e, target)) return true;
+            return false;
+        }
+
+        private bool IsCapturedByOther(IPanel panel, int pointerId)
+        {
+            var capturing = panel?.GetCapturingElement(pointerId);
+            return capturing != null && !ReferenceEquals(capturing, target);
         }
 
         private void OnUp(PointerUpEvent e)
@@ -211,10 +312,12 @@ namespace Exerussus.AppCore.UI
         {
             var id = _pointerId;
             var captured = IsDragging;
+            if (_pressed && !IsDragging) Pressed.Remove(this);
             _pressed = false;
             IsDragging = false;
             if (captured) Dragging.Remove(this);
             _pointerId = -1;
+            Listen(null);
             if (captured && target != null && target.HasPointerCapture(id)) target.ReleasePointer(id);
         }
     }

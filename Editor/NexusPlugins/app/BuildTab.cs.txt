@@ -114,21 +114,10 @@ namespace Exerussus.Nexus.Pages.App
             if (_config.Migrate()) { _configDirty = true; FlushConfig(); }
             _history = JsonStore.Load<BuildHistory>(Context.GetUserConfigPath(HistoryFile));
             _profiles = BuildProfiles.List();
-            _git = GitInfo.Read(_config.hashLength, _config.markDirty);
+            _git = GitInfo.ReadForBuild(_config.hashLength, _config.markDirty);
 
             if (BuildProfiles.Find(_profiles, _prefs.selectedProfileKey) == null)
-                _prefs.selectedProfileKey = PickDefaultProfileKey();
-        }
-
-        private string PickDefaultProfileKey()
-        {
-            var active = BuildProfile.GetActiveBuildProfile();
-            if (active != null)
-            {
-                var guid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(active));
-                if (BuildProfiles.Find(_profiles, guid) != null) return guid;
-            }
-            return ProfileOption.PlatformKey;
+                _prefs.selectedProfileKey = BuildProfiles.DefaultKey(_profiles, _config);
         }
 
         private ProfileOption SelectedProfile() => BuildProfiles.Find(_profiles, _prefs.selectedProfileKey);
@@ -338,10 +327,10 @@ namespace Exerussus.Nexus.Pages.App
             row.style.flexWrap = Wrap.NoWrap;
             var input = _kit.Input(current, _ => { });
             input.style.width = 110f;
-            input.RegisterCallback<FocusOutEvent>(_ => ApplyVersionInput(input.value));
+            input.RegisterCallback<FocusOutEvent>(_ => ApplyVersionInput(input.value, current));
             input.RegisterCallback<KeyDownEvent>(e =>
             {
-                if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter) ApplyVersionInput(input.value);
+                if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter) ApplyVersionInput(input.value, current);
             });
             row.Add(input);
             row.Add(_kit.Gap(8f));
@@ -371,7 +360,7 @@ namespace Exerussus.Nexus.Pages.App
 
             card.Add(_kit.Check("Поднимать Android versionCode и iOS buildNumber вместе с версией", _config.bumpBuildNumbers,
                 v => { _config.bumpBuildNumbers = v; RequestConfigSave(); }));
-            card.Add(_kit.Faint($"Android versionCode: {VersionBumper.MaxAndroidCode(carriers)} · iOS build: {VersionBumper.MaxIosBuild(carriers)}"));
+            card.Add(_kit.Faint($"Android versionCode: {VersionBumper.MaxAndroidCode(carriers)} · iOS build: {VersionBumper.IosBuild(carriers)}"));
 
             var full = _kit.Row();
             full.style.marginTop = 6f;
@@ -492,14 +481,19 @@ namespace Exerussus.Nexus.Pages.App
 
         // ============================================================ действия
 
-        private void ApplyVersionInput(string value)
+        private void ApplyVersionInput(string value, string shown)
         {
             value = (value ?? "").Trim();
-            var carriers = VersionBumper.Carriers();
-            if (value == VersionBumper.Current(carriers) && VersionBumper.InSync(carriers)) return;
-            if (!VersionBumper.TryParse(value, out _, out _, out _))
+            if (value == shown)
             {
-                Context.SetStatus($"«{value}» — не версия. Ожидается X.Y.Z.", StatusKind.Error);
+                // Поле не правили. Версию могли поднять мимо вкладки (команда, git pull) — показать её, а не вернуть старую.
+                if (VersionBumper.Current() != shown) Render();
+                return;
+            }
+
+            if (!VersionBumper.IsStrictSemver(value))
+            {
+                Context.SetStatus($"«{value}» — не версия. Ожидается X.Y.Z — три числа через точку.", StatusKind.Error);
                 Render();
                 return;
             }

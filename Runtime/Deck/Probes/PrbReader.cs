@@ -46,13 +46,24 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Сколько строк отброшено памятью (<c>! dropped N</c>).</summary>
         public int Dropped;
 
+        /// <summary>
+        /// Последняя строка оборвана на полуслове (игру убили посреди записи). Без части колонок её нет в <see cref="Rows"/>, а у
+        /// полной последнее значение может быть неполным.
+        /// </summary>
+        public bool Truncated;
+
         private static readonly string[] NoteColumns = { "text" };
 
         public static PrbFile Load(string path)
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             using var reader = new StreamReader(stream, Encoding.UTF8);
-            return Parse(reader.ReadToEnd());
+            string text = reader.ReadToEnd();
+            PrbFile file = Parse(text);
+
+            // Писатель каждую строку заканчивает переводом: файл без него оборван, даже если колонок в последней строке хватает.
+            if (text.Length > 0 && text[text.Length - 1] != '\n') file.Truncated = true;
+            return file;
         }
 
         public static PrbFile Parse(string text)
@@ -120,7 +131,7 @@ namespace Exerussus.AppCore.Deck
                         {
                             frame = f;
                             ms = m;
-                            if (parts.Length > 2) tick = ParseLong(parts[2]);
+                            tick = parts.Length > 2 ? ParseLong(parts[2]) : -1;
                         }
                         else
                         {
@@ -142,9 +153,13 @@ namespace Exerussus.AppCore.Deck
                     case '!':
                     {
                         string note = line.Length > 2 ? UnescapeNote(line.Substring(2)) : string.Empty;
-                        if (note.StartsWith("dropped ", StringComparison.Ordinal) &&
+                        // Служебная — только до первого кадра: времени у неё нет, строкой записи она не считается.
+                        if (!anyFrame && note.StartsWith("dropped ", StringComparison.Ordinal) &&
                             int.TryParse(note.Substring(8), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dropped))
+                        {
                             file.Dropped += dropped;
+                            continue;
+                        }
 
                         file.Rows.Add(new PrbRow { Tag = "!", Frame = frame, Ms = ms, Tick = tick, Values = new[] { note } });
                         continue;
@@ -153,6 +168,15 @@ namespace Exerussus.AppCore.Deck
                     default:
                     {
                         string[] parts = line.Split(' ');
+
+                        // Писатель каждую строку заканчивает переводом: последняя без него и без части колонок — обрывок.
+                        if (reader.Peek() < 0 && text[text.Length - 1] != '\n' && file.Schemas.TryGetValue(parts[0], out PrbSchema own) &&
+                            parts.Length - 1 < own.Columns.Length)
+                        {
+                            file.Truncated = true;
+                            continue;
+                        }
+
                         var values = new string[parts.Length - 1];
                         for (var i = 0; i < values.Length; i++)
                         {
@@ -266,14 +290,18 @@ namespace Exerussus.AppCore.Deck
                 sb.Append('\n');
             }
 
+            if (Dropped > 0) sb.Append("! dropped ").Append(Dropped).Append('\n');
+
             var first = true;
             long frame = 0, ms = 0, tick = -1;
             foreach (PrbRow row in rows)
             {
                 if (first || row.Frame != frame)
                 {
-                    sb.Append('>');
-                    if (first) sb.Append(row.Frame).Append(' ').Append(row.Ms);
+                    // Тик пропал — кадр абсолютный: в дельте его отсутствие не записать.
+                    bool absolute = !first && tick >= 0 && row.Tick < 0;
+                    sb.Append(absolute ? ">=" : ">");
+                    if (first || absolute) sb.Append(row.Frame).Append(' ').Append(row.Ms);
                     else sb.Append(row.Frame - frame).Append(' ').Append(row.Ms - ms);
                     if (row.Tick >= 0) sb.Append(' ').Append(first || tick < 0 ? row.Tick : row.Tick - tick);
                     sb.Append('\n');
@@ -379,6 +407,7 @@ namespace Exerussus.AppCore.Deck
               .Append("  мс ").Append(first.Ms).Append("..").Append(last.Ms)
               .Append("  (").Append(((last.Ms - first.Ms) / 1000.0).ToString("0.0", CultureInfo.InvariantCulture)).Append(" с)  строк ").Append(rows.Count);
             if (Dropped > 0) sb.Append("  отброшено ").Append(Dropped);
+            if (Truncated) sb.Append("  последняя строка оборвана");
             sb.Append('\n');
 
             var counts = new Dictionary<string, (int count, long firstFrame, long lastFrame)>(StringComparer.Ordinal);

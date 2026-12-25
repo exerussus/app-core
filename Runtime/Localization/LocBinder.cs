@@ -150,7 +150,6 @@ namespace Exerussus.AppCore.Localization
         private const byte FlagWatching = 4;   // подписан на прицепление к панели
         private const byte FlagForeign = 8;    // о записи мимо биндера уже предупредили
         private const byte FlagReturn = 16;    // снят с панели, ждём возвращения: срок уборки начнётся заново
-        private const byte FlagStale = 32;     // ключ пересчитан проходом, пока вью было скрыто
         private const byte FlagQueued = 64;    // лежит в очереди пересборки (снимает только сама очередь)
 
         /// <summary>Редкое у записи: аргументы, оформление, разбор процессора, подписки.</summary>
@@ -261,7 +260,7 @@ namespace Exerussus.AppCore.Localization
         // Вью скрыто: смена языка только помечается, пересборка — при показе (SetHidden(false)).
         private bool _hidden;
         private bool _staleLanguage;
-        private bool _staleKeys;
+        private HashSet<string> _staleKeySet;
 
         /// <summary>Скрыто ли вью этого биндера (ставит раннер). Скрытые тексты пересобираются при показе.</summary>
         public bool Hidden => _hidden;
@@ -281,7 +280,7 @@ namespace Exerussus.AppCore.Localization
                 _staleLanguage = false;
                 OnChanged();
             }
-            else if (_staleKeys) RefreshStale();
+            else if (_staleKeySet != null && _staleKeySet.Count > 0) RefreshStale();
         }
 
         public LocBinder(Object context = null, ILocTextProcessor processor = null) : this(context, processor, true) { }
@@ -598,8 +597,11 @@ namespace Exerussus.AppCore.Localization
 
                     if (SameExceptDecorate(x, args, named, plural, count))
                     {
+                        // шаблон и готовый текст — разные исходники
+                        var source = WantsPattern(x?.Decorate) != WantsPattern(decorate);
                         SetDecorate(i, decorate);
-                        Rebuild(i);
+                        if (source) Refresh(i);
+                        else Rebuild(i);
                         return;
                     }
 
@@ -620,8 +622,9 @@ namespace Exerussus.AppCore.Localization
             if (_disposed || !(NeedsBinding(template, enabled) || (hasArgs && !string.IsNullOrEmpty(template))))
             {
                 // Держать нечего: ни ключа, ни того, что хочет процессор.
-                var text = Loc.ComposeBinding(template, args, named, plural, count, Context);
-                SetText(element, decorate != null ? decorate(text) : text);
+                LocTemplate parsed = null;
+                var text = Loc.ComposeBinding(template, args, named, plural, count, Context, ref parsed, WantsPattern(decorate));
+                SetText(element, decorate != null ? Decorated(decorate, text, IsPattern(template, args, named, plural)) : text);
                 return;
             }
 
@@ -639,7 +642,37 @@ namespace Exerussus.AppCore.Localization
         }
 
         /// <summary>Пост-обработка «подставить аргументы». Устарело: передавайте аргументы в <c>Set</c>.</summary>
-        public static Func<string, string> Args(string key, params object[] args) => pattern => Loc.FormatPattern(key, pattern, args);
+        public static Func<string, string> Args(string key, params object[] args) => new ArgsDecoration(key, args).Apply;
+
+        // Своим типом, чтобы узнать его в записи: после этой подстановки скобки уже раскрыты.
+        private sealed class ArgsDecoration
+        {
+            private readonly string _key;
+            private readonly object[] _args;
+
+            public ArgsDecoration(string key, object[] args)
+            {
+                _key = key;
+                _args = args;
+            }
+
+            public string Apply(string pattern) => Loc.FormatPattern(_key, pattern, _args);
+        }
+
+        // Оформление получает шаблон: внутри бывает string.Format. Скобки, которые оно не раскрыло, раскрываются после него.
+        private static bool WantsPattern(Func<string, string> decorate) => decorate != null;
+
+        private static string Decorated(Func<string, string> decorate, string text, bool pattern)
+        {
+            var result = decorate(text);
+
+            // Удвоенные скобки раскрываются, только если они были в самом переводе: в подставленных данных («{{Neo}}») они — текст.
+            return pattern && decorate.Target is not ArgsDecoration && !ReferenceEquals(Loc.Unescape(text), text) ? Loc.Unescape(result) : result;
+        }
+
+        /// <summary>Аргументов нет: оформление получило шаблон ключа, а не готовый текст.</summary>
+        private static bool IsPattern(string template, object[] args, (string name, object value)[] named, bool plural) =>
+            !plural && (args == null || args.Length == 0) && (named == null || named.Length == 0) && Loc.IsKey(template) && Loc.Enabled;
 
         /// <summary>Снимает привязки с элемента и поддерева.</summary>
         public void Release(VisualElement element)
@@ -869,11 +902,29 @@ namespace Exerussus.AppCore.Localization
             if ((e.Flags & FlagQueued) == 0)
             {
                 e.Flags |= FlagQueued;
+                if (_dirty.Count >= _dirtyPruneAt) PruneDirty();
                 _dirty.Add(Pack(i, version));
             }
 
             // И у уже грязной записи: задача могла пропасть вместе с хостом — ScheduleFlush поставит новую.
             if (!_suspended) ScheduleFlush(e.Element);
+        }
+
+        private int _dirtyPruneAt = 64;
+
+        // Освобождённая запись остаётся в очереди до пересборки, а у приостановленного биндера её может не быть долго: мёртвые
+        // номера убираются, как только их набралось больше живых.
+        private void PruneDirty()
+        {
+            var kept = 0;
+            for (var k = 0; k < _dirty.Count; k++)
+            {
+                var packed = _dirty[k];
+                if (IsLive((int)(packed & 0xFFFFFFFF), (int)(packed >> 32))) _dirty[kept++] = packed;
+            }
+
+            _dirty.RemoveRange(kept, _dirty.Count - kept);
+            _dirtyPruneAt = Math.Max(64, kept * 2);
         }
 
         private static long Pack(int index, int version) => ((long)version << 32) | (uint)index;
@@ -986,7 +1037,7 @@ namespace Exerussus.AppCore.Localization
             if (_entries[i].Element == null) return;
 
             DisposeTracked(i);
-            _entries[i].Flags &= unchecked((byte)~(FlagSleeping | FlagDirty | FlagStale));
+            _entries[i].Flags &= unchecked((byte)~(FlagSleeping | FlagDirty));
 
             var x = _entries[i].Extra;
             var version = _entries[i].Version;
@@ -995,7 +1046,7 @@ namespace Exerussus.AppCore.Localization
             var parsed = x?.Parsed;
             var source = x == null
                 ? Loc.ComposeBinding(_entries[i].Template, null, null, false, 0, Context)
-                : Loc.ComposeBinding(_entries[i].Template, x.Args, x.Named, x.Plural, x.Count, Context, ref parsed);
+                : Loc.ComposeBinding(_entries[i].Template, x.Args, x.Named, x.Plural, x.Count, Context, ref parsed, WantsPattern(x.Decorate));
             if (x != null) x.Parsed = parsed;
 
             // Проход или ToString аргумента мог отвязать элемент, а его место — занять другой.
@@ -1070,7 +1121,7 @@ namespace Exerussus.AppCore.Localization
                 if (!ReferenceEquals(text, x.DecorateIn) && text != x.DecorateIn)
                 {
                     x.DecorateIn = text;
-                    try { x.DecorateOut = x.Decorate(text); }
+                    try { x.DecorateOut = Decorated(x.Decorate, text, IsPattern(_entries[i].Template, x.Args, x.Named, x.Plural)); }
                     catch (Exception e)
                     {
                         Debug.LogException(e, Context);
@@ -1437,37 +1488,51 @@ namespace Exerussus.AppCore.Localization
                 return;
             }
 
-            var set = keys as ICollection<string>;
+            // Скрытое вью собирает при показе: пока копятся только ключи, сами тексты не перебираются.
+            if (_hidden)
+            {
+                // Язык сменился — при показе соберётся всё.
+                if (_staleLanguage) return;
+                _staleKeySet ??= new HashSet<string>(StringComparer.Ordinal);
+
+                // Ключей больше, чем текстов: запомнить только свои, а не копию всего набора в каждом скрытом вью.
+                if (keys.Count > _live && keys is ICollection<string> all)
+                {
+                    for (var i = 0; i < _top; i++)
+                        if (_entries[i].Element != null && _entries[i].Key != null && all.Contains(_entries[i].Key)) _staleKeySet.Add(_entries[i].Key);
+                    return;
+                }
+
+                if (keys is HashSet<string> same)
+                    foreach (var key in same) _staleKeySet.Add(key);
+                else
+                    foreach (var key in keys) _staleKeySet.Add(key);
+                return;
+            }
+
             var buffer = TakeBuffer();
+            Collect(keys, buffer);
+            RefreshBuffered(buffer);
+        }
+
+        // Тексты с этими ключами. Снятый с панели текст уборка либо вернёт, либо отпустит.
+        private void Collect(IReadOnlyCollection<string> keys, List<long> buffer)
+        {
+            var set = keys as ICollection<string>;
             for (var i = 0; i < _top; i++)
             {
                 ref var e = ref _entries[i];
                 if (e.Element == null || e.Key == null || (e.Flags & FlagSleeping) != 0) continue;
-                if (!(set != null ? set.Contains(e.Key) : Contains(keys, e.Key))) continue;
-
-                // Скрытое вью собирает при показе; снятый с панели текст уборка либо вернёт, либо отпустит.
-                if (_hidden)
-                {
-                    e.Flags |= FlagStale;
-                    _staleKeys = true;
-                }
-                else buffer.Add(Pack(i, e.Version));
+                if (set != null ? set.Contains(e.Key) : Contains(keys, e.Key)) buffer.Add(Pack(i, e.Version));
             }
-
-            RefreshBuffered(buffer);
         }
 
         // Вью показано: собрать то, что пересчитали проходы, пока оно было скрыто. Язык не менялся.
         private void RefreshStale()
         {
-            _staleKeys = false;
             var buffer = TakeBuffer();
-            for (var i = 0; i < _top; i++)
-            {
-                ref var e = ref _entries[i];
-                if (e.Element != null && (e.Flags & FlagStale) != 0 && (e.Flags & FlagSleeping) == 0) buffer.Add(Pack(i, e.Version));
-            }
-
+            Collect(_staleKeySet, buffer);
+            _staleKeySet.Clear();
             RefreshBuffered(buffer);
         }
 
@@ -1531,7 +1596,7 @@ namespace Exerussus.AppCore.Localization
 
             // Обычные тексты пересобираются все, и снятые с панели: вернувшись, они уже на новом языке.
             // Подписанные на данные спят до прицепления — там проснутся полной сборкой.
-            _staleKeys = false;
+            _staleKeySet?.Clear();
             var buffer = TakeBuffer();
             for (var i = 0; i < _top; i++)
             {

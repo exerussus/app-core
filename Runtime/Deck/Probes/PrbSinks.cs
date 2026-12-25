@@ -35,6 +35,15 @@ namespace Exerussus.AppCore.Deck
 
         public string Path { get; }
 
+        /// <summary>Диск отказал: порции больше не пишутся.</summary>
+        public bool Failed
+        {
+            get
+            {
+                lock (_lock) return _failed;
+            }
+        }
+
         private PrbFileSink(string path, FileStream file)
         {
             Path = path;
@@ -76,7 +85,11 @@ namespace Exerussus.AppCore.Deck
         {
             lock (_lock)
             {
-                if (_stop || _failed) return;
+                if (_stop || _failed)
+                {
+                    _pool.Push(chunk);
+                    return;
+                }
 
                 _queue.Enqueue((chunk, count));
                 Monitor.PulseAll(_lock);
@@ -183,14 +196,34 @@ namespace Exerussus.AppCore.Deck
             _limit = Math.Max(64 * 1024, limit);
         }
 
-        public byte[] Rent(int size) => new byte[size];
+        private byte[] _spare;
+
+        public byte[] Rent(int size)
+        {
+            if (_spare == null || _spare.Length < size) return new byte[size];
+            byte[] spare = _spare;
+            _spare = null;
+            return spare;
+        }
 
         public void Write(byte[] chunk, int count)
         {
             var lines = 0;
+            var start = 0;
             for (var i = 0; i < count; i++)
             {
-                if (chunk[i] == (byte)'\n') lines++;
+                // Строка кадра (>) — время следующих строк, а не запись.
+                if (chunk[i] == (byte)'\n' && chunk[start] != (byte)'>') lines++;
+                if (chunk[i] == (byte)'\n') start = i + 1;
+            }
+
+            // Короткая порция (сброс посреди заполнения) держала бы весь свой массив, а предел считает только занятое.
+            if (count < chunk.Length / 4 * 3)
+            {
+                var exact = new byte[count];
+                Buffer.BlockCopy(chunk, 0, exact, 0, count);
+                _spare = chunk;
+                chunk = exact;
             }
 
             _chunks.Add((chunk, count, lines));

@@ -153,8 +153,9 @@ namespace Exerussus.AppCore.Deck
                 if (metrics.KindOf(slot) == MetricKind.Text)
                 {
                     string text = metrics.TextOf(slot);
-                    if (ReferenceEquals(text, _shownText)) return;
+                    if (_valueShown && ReferenceEquals(text, _shownText)) return;
 
+                    _valueShown = true;
                     _shownText = text;
                     _value.text = text ?? "—";
                     return;
@@ -165,7 +166,7 @@ namespace Exerussus.AppCore.Deck
 
                 _valueShown = true;
                 _shownValue = value;
-                _value.SetText((float)value, metrics.FormatOf(slot));
+                DeckNumber.Set(_value, value, metrics.FormatOf(slot));
             }
         }
     }

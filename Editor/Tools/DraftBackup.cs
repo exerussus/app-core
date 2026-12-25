@@ -12,7 +12,7 @@ namespace Exerussus.AppCore.Editor
     {
         public const string Folder = "Library/AppCoreDrafts";
 
-        /// <summary>Сохранить копию черновика. Исключений не бросает: перезагрузку скриптов она не держит.</summary>
+        /// <summary>Сохранить копию черновика. Исключений не бросает: ни закрытие окна, ни перезагрузку скриптов она не держит.</summary>
         public static void Save(string fileName, string text)
         {
             if (string.IsNullOrEmpty(text)) return;
@@ -21,7 +21,7 @@ namespace Exerussus.AppCore.Editor
                 Directory.CreateDirectory(Folder);
                 var path = $"{Folder}/{DateTime.Now:yyyyMMdd-HHmmss}-{fileName}";
                 File.WriteAllText(path, text);
-                Debug.LogWarning($"[AppCore] Скрипты перезагружаются, а на странице App были несохранённые правки. Их копия — {path}");
+                Debug.LogWarning($"[AppCore] Страница App закрылась (окно, выход или перезагрузка скриптов) с несохранёнными правками. Их копия — {path}");
             }
             catch (Exception e)
             {

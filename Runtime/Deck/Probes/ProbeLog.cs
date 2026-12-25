@@ -7,10 +7,12 @@ namespace Exerussus.AppCore.Deck
     public readonly struct ProbeRecord
     {
         internal readonly int Index;
+        internal readonly PrbStream Stream;   // номер — внутри своего потока: в другом это была бы чужая схема
 
-        internal ProbeRecord(int index)
+        internal ProbeRecord(int index, PrbStream stream)
         {
             Index = index;
+            Stream = stream;
         }
 
         public bool IsValid => Index > 0;
@@ -104,20 +106,19 @@ namespace Exerussus.AppCore.Deck
             if (probe == null) throw new ArgumentNullException(nameof(probe));
             if (string.IsNullOrWhiteSpace(record)) throw new ArgumentException("У записи нет имени.", nameof(record));
 
-            _stream ??= new PrbStream();
-            return new ProbeRecord(_stream.Define(probe.Id, record.Trim(), columns));
+            Open();
+            return new ProbeRecord(_stream.Define(probe.Id, record.Trim(), columns), _stream);
         }
 
         /// <summary>Свободная строка лога: <c>! текст</c>.</summary>
         public static void Note(string text)
         {
-            _stream ??= new PrbStream();
-            _stream.Note(text);
+            Open().Note(text);
         }
 
         internal static ProbeRow BeginRow(ProbeRecord record)
         {
-            if (_stream == null || !record.IsValid) return default;
+            if (_stream == null || !record.IsValid || !ReferenceEquals(record.Stream, _stream)) return default;
             return new ProbeRow(_stream.BeginRow(record.Index));
         }
 
@@ -148,6 +149,26 @@ namespace Exerussus.AppCore.Deck
             }
         }
 
+        /// <summary>
+        /// Приложение выходит: накопленное — на диск. Файл остаётся открытым: сервисы и пробы разбираются позже, и их последние
+        /// строки пишутся туда же — сразу, без порций.
+        /// </summary>
+        internal static void Quit()
+        {
+            _quitting = true;
+            _stream?.Quit();
+        }
+
+        private static bool _quitting;
+
+        private static PrbStream Open()
+        {
+            if (_stream != null) return _stream;
+            _stream = new PrbStream();
+            if (_quitting) _stream.Quit();
+            return _stream;
+        }
+
         /// <summary>Конец запуска: дописать и закрыть.</summary>
         internal static void Close()
         {
@@ -155,6 +176,10 @@ namespace Exerussus.AppCore.Deck
             _stream = null;
         }
 
-        internal static void Reset() => Close();
+        internal static void Reset()
+        {
+            Close();
+            _quitting = false;
+        }
     }
 }

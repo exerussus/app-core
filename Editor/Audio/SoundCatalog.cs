@@ -51,9 +51,11 @@ namespace Exerussus.AppCore.Audio.Editor
         /// Записать каталог: сортировка по ключу (ordinal) — это номера констант, запись ассета, генерация
         /// <c>AppSounds.cs</c> (только при изменении текста). Undo — одним шагом.
         /// </summary>
+        /// <param name="undoName">Имя шага Undo. <c>null</c> — отменить нельзя: вместе с каталогом менялись файлы клипов, и прежние записи ссылались бы на корзину.</param>
         public static void Commit(SoundSettings settings, SoundEntry[] entries, string undoName)
         {
-            Undo.RecordObject(settings, undoName);
+            if (undoName != null) Undo.RecordObject(settings, undoName);
+            else Undo.ClearUndo(settings);
             SoundEntry[] sorted = Sorted(entries);
             settings.SetEntries(sorted);
             EditorUtility.SetDirty(settings);
@@ -74,6 +76,17 @@ namespace Exerussus.AppCore.Audio.Editor
             for (int i = 1; i < entries.Length; i++)
                 if (string.CompareOrdinal(entries[i - 1].key, entries[i].key) > 0) return false;
             return true;
+        }
+
+        /// <summary>
+        /// Файл констант построен по этому каталогу. Номер константы — место записи в каталоге: после Undo или слияния веток
+        /// (git легко сливает оба файла без конфликта) старый файл молча указывал бы на соседние записи.
+        /// </summary>
+        public static bool IsGeneratedUpToDate(SoundSettings settings)
+        {
+            if (!System.IO.File.Exists(SoundSettings.KeysPath)) return true;   // констант нет — путать нечего
+            var text = System.IO.File.ReadAllText(SoundSettings.KeysPath);
+            return string.Equals(text.Replace("\r\n", "\n"), SoundKeys.Generate(Sorted(settings.Entries)).Replace("\r\n", "\n"), StringComparison.Ordinal);
         }
 
         /// <summary>Перегенерировать <c>AppSounds.cs</c>. true — файл изменился (будет перекомпиляция).</summary>

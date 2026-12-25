@@ -23,8 +23,14 @@ namespace Exerussus.AppCore.Localization
             public string Form;
             public int Epoch;
             public string Text;
+            /// <summary>Text с раскрытыми <c>{{ }}</c> — для показа без аргументов. <c>null</c> — раскрывать нечего.</summary>
+            public string Plain;
+            /// <summary>С какого языка начинать поиск. <c>null</c> — с текущего.</summary>
+            public string From;
             public string Language;
             public bool Missing;
+
+            public string Shown => Plain ?? Text;
             public LocTemplate Template;
             public int[] TextPasses;
             public bool Stale;            // просили обновить посреди заполнения
@@ -36,13 +42,24 @@ namespace Exerussus.AppCore.Localization
         private static readonly Dictionary<string, Slot> ByPrefixed = new(StringComparer.Ordinal);
         private static readonly Dictionary<string, Slot> ByKey = new(StringComparer.Ordinal);
 
-        // Окончания: правило языка, с которого строка реально берётся, и слоты по формам.
+        private const int CategoryCount = (int)PluralCategory.Other + 1;
+
+        /// <summary>Язык цепочки, на котором у ключа есть хоть одно значение: его правило окончаний и его формы.</summary>
+        private struct PluralLanguage
+        {
+            public string Code;
+            public string Rule;
+            public int Forms;   // бит FormIndex: 0 — основное значение
+        }
+
+        // Окончания: языки по цепочке фолбэков и слоты «язык × форма».
         private sealed class PluralEntry
         {
             public string Key;
-            public string Rule;
             public int Epoch;
-            public readonly Slot[] Slots = new Slot[(int)PluralCategory.Other + 1];
+            public int Count;
+            public PluralLanguage[] Languages = new PluralLanguage[2];
+            public Slot[] Slots = new Slot[2 * CategoryCount];
         }
 
         private static readonly Dictionary<string, PluralEntry> PluralByPrefixed = new(StringComparer.Ordinal);
@@ -120,6 +137,7 @@ namespace Exerussus.AppCore.Localization
             ByKey.Clear();
             PluralByPrefixed.Clear();
             PluralByKey.Clear();
+            _looseKeys = 0;
             Templates.Clear();
             ReportedFormat.Clear();
             ReportedTokens.Clear();
@@ -224,12 +242,49 @@ namespace Exerussus.AppCore.Localization
             return slot;
         }
 
+        // Слотов у ключей, которых в таблице нет (их дал резолвер или не дал никто), — не больше предела: ключи, собранные из id
+        // объектов, иначе копились бы всю сессию. У ключей таблицы предела нет — их число конечно.
+        private const int MaxLooseKeys = 4096;
+        private static int _looseKeys;
+
+        private static void CountLoose(string key)
+        {
+            if (TryKeyId(key, out _)) return;
+
+            // Посреди заполнения слоты на руках у внешних вызовов: уборка подождёт следующего запроса.
+            if (++_looseKeys <= MaxLooseKeys || Filling.Count > 0) return;
+            _looseKeys = 1;
+
+            // Слот убирается отовсюду сразу: у ключа он один, второй не нашёл бы RefreshPass. Показанные тексты слота не держат и
+            // при обновлении заведут новый.
+            DropLoose(ByKey);
+            DropLoose(ByPrefixed);
+            DropLoose(PluralByKey);
+            DropLoose(PluralByPrefixed);
+            Array.Clear(RefKeys, 0, RefKeys.Length);
+            Array.Clear(RefSlots, 0, RefSlots.Length);
+            Array.Clear(_slotsById, 0, _slotsById.Length);   // слоты ключей таблицы вернутся из ByKey
+            ResolvedBy.Clear();
+        }
+
+        private static readonly List<string> LooseBuffer = new();
+
+        private static void DropLoose<T>(Dictionary<string, T> cache)
+        {
+            LooseBuffer.Clear();
+            foreach (var pair in cache)
+                if (!TryKeyId(KeyOf(pair.Key), out _)) LooseBuffer.Add(pair.Key);
+            for (var i = 0; i < LooseBuffer.Count; i++) cache.Remove(LooseBuffer[i]);
+            LooseBuffer.Clear();
+        }
+
         private static Slot SlotOfKey(string key)
         {
             CheckThread();
             if (ByKey.TryGetValue(key, out var slot)) return Fresh(slot, true);
 
             // В словарь — до заполнения: запрос того же ключа изнутри найдёт этот же слот.
+            CountLoose(key);
             slot = new Slot { Key = key };
             ByKey[key] = slot;
             Fill(slot, true);
@@ -381,13 +436,14 @@ namespace Exerussus.AppCore.Localization
             var form = slot.Form;
             slot.Epoch = _epoch;
             slot.Text = null;
+            slot.Plain = null;
             slot.Language = null;
             slot.Missing = false;
             slot.Stub = false;
             slot.Template = null;
             slot.TextPasses = null;
 
-            var text = Resolve(key, _language, form, out var used) ?? (passes ? TryResolvers(key, _language, out _) : null);
+            var text = Resolve(key, slot.From ?? _language, form, out var used) ?? (passes ? TryResolvers(key, _language, out _) : null);
 
             if (text == null)
             {
@@ -400,10 +456,40 @@ namespace Exerussus.AppCore.Localization
             slot.Text = text;
             slot.Stub = false;   // её мог поставить вложенный запрос, пока резолвер искал ответ
             slot.Language = used ?? _language;
+            if (passes && PatternPasses.Count > 0) ApplyPatternPasses(slot);
+            slot.Plain = Unbrace(slot.Text);
             if (!passes) return;
-            if (PatternPasses.Count > 0) ApplyPatternPasses(slot);
             if (TextPasses.Count > 0) PlanTextPasses(slot);
         }
+
+        /// <summary>«{{» и «}}» — буквальные скобки. Токены остаются как есть: значений для них нет. <c>null</c> — удвоенных нет.</summary>
+        private static string Unbrace(string text)
+        {
+            if (text == null || (text.IndexOf("{{", StringComparison.Ordinal) < 0 && text.IndexOf("}}", StringComparison.Ordinal) < 0)) return null;
+
+            // Тем же разбором, что и подстановка: в «{cost:{0}}» две закрывающие скобки — разные, а не одна удвоенная.
+            var template = LocTemplate.Parse(text);
+            if (!template.HasArguments) return ReferenceEquals(template.Plain, text) ? null : template.Plain;
+
+            var sb = new System.Text.StringBuilder(text.Length);
+            foreach (var segment in template.Segments) sb.Append(segment.Kind == LocSegmentKind.Literal ? segment.Text : segment.Raw);
+            return sb.Length == text.Length ? null : sb.ToString();
+        }
+
+        /// <summary>Текст, собранный оформлением из шаблона: удвоенные скобки, которые остались, — буквальные.</summary>
+        internal static string Unescape(string text) => Unbrace(text) ?? text;
+
+        /// <summary>
+        /// Шаблон перевода как записан: с <c>{0}</c>, <c>{имя}</c> и удвоенными скобками — для своей подстановки
+        /// (<c>string.Format(Loc.Pattern(key), …)</c>, <see cref="FormatPattern(string,string,object[])"/>). <see cref="Get(string)"/> отдаёт текст
+        /// для показа: в нём <c>{{ }}</c> уже одинарные. Проходы стадии Text не применяются.
+        /// </summary>
+        public static string Pattern(string text)
+        {
+            if (!IsKey(text) || !EnsureInitialized()) return text;
+            return SlotOf(text).Text;
+        }
+
 
         private static PluralEntry PluralOf(string prefixed)
         {
@@ -418,36 +504,96 @@ namespace Exerussus.AppCore.Localization
         {
             if (PluralByKey.TryGetValue(key, out var entry)) return FreshPlural(entry);
 
+            CountLoose(key);
             entry = new PluralEntry { Key = key };
             FreshPlural(entry);
             PluralByKey[key] = entry;
             return entry;
         }
 
-        // Правило берётся у языка, с которого строка реально идёт, — после смены языка пересчитывается.
+        // Языки — та же цепочка, что у Resolve; после смены языка пересчитываются. Язык, у которого заданы только формы,
+        // переведён: раньше он уступал место фолбэку, и рядом с готовыми русскими формами показывался английский.
         private static PluralEntry FreshPlural(PluralEntry entry)
         {
             if (entry.Epoch == _epoch) return entry;
-
             entry.Epoch = _epoch;
-            Resolve(entry.Key, _language, null, out var used);
-            var language = used ?? _language;
-            var found = FindLanguage(language);
-            entry.Rule = found != null ? PluralRules.RuleFor(found) : PluralRules.RuleFor(language);
+            entry.Count = 0;
+
+            var values = TryKeyId(entry.Key, out var id) ? _values[id] : null;
+            if (values != null)
+            {
+                var visited = 0;
+                var current = _language;
+                while (!string.IsNullOrEmpty(current) && visited++ < 8)
+                {
+                    AddPluralLanguage(entry, values, current);
+                    var next = FindLanguage(current)?.Fallback;
+                    if (string.IsNullOrEmpty(next) || LocSlots.Same(next, current)) break;
+                    current = next;
+                }
+
+                AddPluralLanguage(entry, values, _primary);
+                AddPluralLanguage(entry, values, "en");
+            }
+
+            // Ключа нет ни на одном языке: форма — по текущему, текст даст резолвер или заглушка.
+            if (entry.Count == 0) SetPluralLanguage(entry, _language, 0);
             return entry;
+        }
+
+        private static void AddPluralLanguage(PluralEntry entry, SlotValue[] values, string code)
+        {
+            if (string.IsNullOrEmpty(code) || !LanguageIds.TryGetValue(code, out var language)) return;
+            for (var i = 0; i < entry.Count; i++)
+                if (LocSlots.Same(entry.Languages[i].Code, code)) return;
+
+            var forms = 0;
+            for (var form = 0; form <= CategoryCount; form++)
+                if (TryGetSlot(values, SlotOf(language, form), out _)) forms |= 1 << form;
+            if (forms != 0) SetPluralLanguage(entry, code, forms);
+        }
+
+        private static void SetPluralLanguage(PluralEntry entry, string code, int forms)
+        {
+            var at = entry.Count++;
+            if (at == entry.Languages.Length)
+            {
+                Array.Resize(ref entry.Languages, at * 2);
+                Array.Resize(ref entry.Slots, at * 2 * CategoryCount);
+            }
+
+            var found = FindLanguage(code);
+            entry.Languages[at] = new PluralLanguage { Code = code, Rule = found != null ? PluralRules.RuleFor(found) : PluralRules.RuleFor(code), Forms = forms };
+
+            // Слоты места переходят новому языку: их эпоха уже прошла, текст заполнится заново.
+            for (var i = at * CategoryCount; i < (at + 1) * CategoryCount; i++)
+                if (entry.Slots[i] != null) entry.Slots[i].From = code;
         }
 
         private static Slot PluralSlot(PluralEntry entry, double count)
         {
-            var category = PluralRules.Select(entry.Rule, count);
-            var slot = entry.Slots[(int)category];
+            // Первый язык цепочки, у которого есть форма для этого числа или основное значение, — каждый по своему правилу.
+            var at = 0;
+            var category = PluralRules.Select(entry.Languages[0].Rule, count);
+            for (var i = 0; i < entry.Count; i++)
+            {
+                var own = i == 0 ? category : PluralRules.Select(entry.Languages[i].Rule, count);
+                var bit = own == PluralCategory.Other ? 0 : (int)own + 1;
+                if ((entry.Languages[i].Forms & ((1 << bit) | 1)) == 0) continue;
+                at = i;
+                category = own;
+                break;
+            }
+
+            var index = at * CategoryCount + (int)category;
+            var slot = entry.Slots[index];
             if (slot != null) return Fresh(slot, true);
 
             var form = category == PluralCategory.Other ? null : LocSlots.FormOf(category);
 
             // Место занимается до заполнения: проход, сменивший своё состояние, найдёт этот слот и пометит его устаревшим.
-            slot = new Slot { Key = entry.Key, Form = form };
-            entry.Slots[(int)category] = slot;
+            slot = new Slot { Key = entry.Key, Form = form, From = entry.Languages[at].Code };
+            entry.Slots[index] = slot;
             Fill(slot, true);
             return slot;
         }
@@ -479,7 +625,7 @@ namespace Exerussus.AppCore.Localization
         {
             if (!IsKey(text) || !EnsureInitialized()) return text;
             var slot = SlotOf(text);
-            return slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, null);
+            return slot.TextPasses == null ? slot.Shown : ApplyTextPasses(slot, slot.Shown, null);
         }
 
         /// <summary>
@@ -492,7 +638,7 @@ namespace Exerussus.AppCore.Localization
             if (!EnsureInitialized()) return key.Template;
 
             var slot = SlotOfId(key.Id - 1);
-            return slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, null);
+            return slot.TextPasses == null ? slot.Shown : ApplyTextPasses(slot, slot.Shown, null);
         }
 
         private static Slot SlotOfId(int id)
@@ -513,7 +659,7 @@ namespace Exerussus.AppCore.Localization
             if (!EnsureInitialized()) return key;
 
             var slot = SlotOfKey(key);
-            return slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, null);
+            return slot.TextPasses == null ? slot.Shown : ApplyTextPasses(slot, slot.Shown, null);
         }
 
         /// <summary>Перевод ключа без префикса. False — нет нигде и резолвер не дал (заглушка не подставляется).</summary>
@@ -532,6 +678,7 @@ namespace Exerussus.AppCore.Localization
                 // (без заглушки и без предупреждения — их даст Get, если ключ всё же попросят).
                 if (TryMisses.Contains(key)) return false;
 
+                CountLoose(key);
                 slot = new Slot { Key = key };
                 ByKey[key] = slot;
                 Fill(slot, false);
@@ -563,7 +710,7 @@ namespace Exerussus.AppCore.Localization
             // Без текста — ключ спросили изнутри его же заполнения; заглушку этот метод не подставляет.
             if (slot.Missing || slot.Stub || slot.Text == null) return false;
 
-            text = slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, null);
+            text = slot.TextPasses == null ? slot.Shown : ApplyTextPasses(slot, slot.Shown, null);
             return true;
         }
 
@@ -778,9 +925,10 @@ namespace Exerussus.AppCore.Localization
             return ComposeBinding(template, args, named, plural, count, owner, ref parsed);
         }
 
+        /// <param name="raw">Без аргументов отдать шаблон с «{{ }}»: значения в него подставит оформление (<see cref="LocBinder.Args"/>).</param>
         /// <param name="parsed">Разобранный литерал (не ключ) — хранит его запись биндера: строка у неё постоянна.</param>
         internal static string ComposeBinding(string template, object[] args, (string name, object value)[] named, bool plural, double count,
-                                              object owner, ref LocTemplate parsed)
+                                              object owner, ref LocTemplate parsed, bool raw = false)
         {
             var source = new MixedArgs(args, named);
             var hasArgs = (args != null && args.Length > 0) || (named != null && named.Length > 0);
@@ -795,7 +943,12 @@ namespace Exerussus.AppCore.Localization
             if (!IsKey(template) || !EnsureInitialized()) return hasArgs ? RenderLoose(template, ref source, ref parsed) : template;
 
             var slot = SlotOf(template);
-            if (!hasArgs) return slot.TextPasses == null ? slot.Text : ApplyTextPasses(slot, slot.Text, owner);
+            if (!hasArgs)
+            {
+                var shown = raw ? slot.Text : slot.Shown;
+                return slot.TextPasses == null ? shown : ApplyTextPasses(slot, shown, owner);
+            }
+
             return Finish(slot, ref source, owner);
         }
 

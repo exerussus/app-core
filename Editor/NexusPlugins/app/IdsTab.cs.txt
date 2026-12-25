@@ -90,6 +90,8 @@ namespace Exerussus.Nexus.Pages.App
 
         public VisualElement Build()
         {
+            AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
+            AssemblyReloadEvents.beforeAssemblyReload += BackupDraft;
             _root = new VisualElement();
 
             var bar = _kit.Row();
@@ -233,6 +235,16 @@ namespace Exerussus.Nexus.Pages.App
         // ============================================================ проверка
 
         // «main_menu» → «main-menu»: папка у строки та же и своя
+        /// <summary>В папке вью уже что-то лежит: переименованное вью получило бы чужие вёрстку и контроллер.</summary>
+        private static bool HasFiles(ViewKind kind, string id)
+        {
+            var dir = AppCorePaths.ViewDir(kind, id);
+            if (!Directory.Exists(dir)) return false;
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                if (!file.EndsWith(".meta", StringComparison.Ordinal)) return true;
+            return false;
+        }
+
         private static bool SameFolder(string from, string to) =>
             from != null && string.Equals(AppNaming.TypeName(from), AppNaming.TypeName(to), StringComparison.OrdinalIgnoreCase);
 
@@ -264,8 +276,14 @@ namespace Exerussus.Nexus.Pages.App
                 // Цель — прежний id другой переименованной строки (a → b, b → c): папка ещё занята, и вью осталось бы без
                 // контроллера. Папку называет имя типа, а не id. Такое — в два Apply.
                 var leaving = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var removed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var row in reg.Rows)
                     if (row.OriginalId != null && row.OriginalId != (row.Id ?? "").Trim()) leaving.Add(AppNaming.TypeName(row.OriginalId));
+
+                // Удалённое вью: строки нет, но папка с его файлами остаётся — переименованное вью получило бы чужую вёрстку.
+                foreach (var id in reg.OriginalIds)
+                    if (!reg.Rows.Exists(r => r.OriginalId == id) && AssetDatabase.IsValidFolder(AppCorePaths.ViewDir(reg.Kind, id)))
+                        removed.Add(AppNaming.TypeName(id));
 
                 var ids = new Dictionary<string, int>(StringComparer.Ordinal);
 
@@ -287,6 +305,10 @@ namespace Exerussus.Nexus.Pages.App
                 {
                     var id = (row.Id ?? "").Trim();
                     var conflict = id.Length == 0 || ids[id] > 1 || types[AppNaming.TypeName(id)] > 1
+                                   || (row.OriginalId != id && AppNavigation.IsReservedId(reg.Kind, id))   // прежнее вью «app» без контроллера работает
+                                   || (row.OriginalId != null && row.OriginalId != id && removed.Contains(AppNaming.TypeName(id)))
+                                   || (row.OriginalId != null && row.OriginalId != id && !SameFolder(row.OriginalId, id) && HasFiles(reg.Kind, id)
+                                       && HasFiles(reg.Kind, row.OriginalId))   // прежней папки нет — её переименовали руками, файлы в новой свои
                                    || (row.OriginalId != id && leaving.Contains(AppNaming.TypeName(id)) && !SameFolder(row.OriginalId, id));
 
                     if (!conflict && reg.HasClasses)
@@ -306,7 +328,7 @@ namespace Exerussus.Nexus.Pages.App
             if (_summary != null)
             {
                 _summary.text = errors > 0
-                    ? $"Проблем: {errors} — пустой или повторяющийся id, одинаковое имя типа, совпадающий или недопустимый класс, переименование цепочкой (a → b, b → c — в два Apply)."
+                    ? $"Проблем: {errors} — пустой или повторяющийся id, одинаковое имя типа, совпадающий или недопустимый класс, id «app», переименование цепочкой (a → b, b → c — в два Apply) или в id, чья папка с файлами ещё лежит в проекте (удалённое вью — удалите или перенесите папку)."
                     : $"{_regs[0].Rows.Count} стр. · {_regs[1].Rows.Count} поп. · {_regs[2].Rows.Count} фрагм." + (_dirty ? " · есть неприменённые правки" : "");
                 NexusClass.SetFg(_summary, errors > 0 ? NexusToken.Error : NexusToken.TextDim);
             }
@@ -565,10 +587,18 @@ namespace Exerussus.Nexus.Pages.App
             if (oldName != newName && File.Exists(oldController))
             {
                 var target = $"{dir}/{newName}.cs";
+                string code = null;
                 if (File.Exists(target)) notes.Add($"{oldId}→{newId}: контроллер {target} уже есть — класс {oldName} оставлен");
                 else
                 {
-                    var text = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(oldController), $@"\b{oldName}\b", newName);
+                    // Другая кодировка: перезапись превратила бы русские строки и комментарии в «�».
+                    try { code = Exerussus.AppCore.Editor.Localization.LocEditor.ReadText(oldController); }
+                    catch (System.Text.DecoderFallbackException) { notes.Add($"{oldId}→{newId}: {oldController} не в UTF-8 — класс {oldName} оставлен, пересохраните файл и переименуйте его сами"); }
+                }
+
+                if (code != null)
+                {
+                    var text = System.Text.RegularExpressions.Regex.Replace(code, $@"\b{oldName}\b", newName);
                     var err = AssetDatabase.MoveAsset(oldController, target);
                     if (string.IsNullOrEmpty(err))
                     {
@@ -610,6 +640,8 @@ namespace Exerussus.Nexus.Pages.App
 
         public void Refresh()
         {
+            if (_dirty && !EditorUtility.DisplayDialog("App", "Перечитать реестр? Неприменённые правки пропадут.", "Перечитать", "Отмена")) return;
+            _dirty = false;
             Load();
             Context.SetStatus("Реестр перечитан из NavigationSettings.", StatusKind.Info);
         }
@@ -621,6 +653,28 @@ namespace Exerussus.Nexus.Pages.App
             return false;
         }
 
-        public void Dispose() { }
+        public void Dispose()
+        {
+            AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
+            BackupDraft();
+        }
+
+        // Закрытие окна и перекомпиляция (Apply соседней вкладки, правка кода) стирают правки без вопроса.
+        private void BackupDraft()
+        {
+            if (!_dirty || !_loaded) return;
+            _dirty = false;
+            var sb = new System.Text.StringBuilder();
+            foreach (var reg in _regs)
+            {
+                sb.AppendLine($"{reg.Title}: префикс «{reg.Prefix}», постфикс «{reg.Postfix}»");
+                foreach (var row in reg.Rows)
+                    sb.AppendLine(row.OriginalId == null ? $"  + {row.Id}" : row.OriginalId == row.Id ? $"  {row.Id}" : $"  {row.OriginalId} → {row.Id}");
+                foreach (var id in reg.OriginalIds)
+                    if (!reg.Rows.Exists(r => r.OriginalId == id)) sb.AppendLine($"  − {id}");
+            }
+
+            DraftBackup.Save("registry.txt", sb.ToString());
+        }
     }
 }

@@ -347,11 +347,14 @@ namespace Exerussus.Nexus.Pages.App
                 }
                 else
                 {
-                    var covered = _report.Required - _report.Uncovered.Count;
+                    var covered = _report.Required - _report.Uncovered.Count - _report.MissingFromSets.Count;
                     card.Add(_kit.Status(StatusKind.Ok, $"{covered} символов покрыты цепочкой"));
 
                     if (_report.CoveredByFallback.Count > 0)
                         card.Add(_kit.Faint($"Из них {_report.CoveredByFallback.Count} — запасными шрифтами."));
+
+                    if (_report.MissingFromSets.Count > 0)
+                        card.Add(_kit.Faint($"{_report.MissingFromSets.Count} — из наборов настроек: в шрифтах их нет, в исходниках они не встречаются. Сборку не останавливают."));
 
                     if (_report.Uncovered.Count > 0)
                     {

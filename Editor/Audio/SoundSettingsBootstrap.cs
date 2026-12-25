@@ -86,6 +86,44 @@ namespace Exerussus.AppCore.Audio.Editor
             foreach (SoundCatalog.Issue issue in SoundCatalog.Validate(settings.Entries))
                 if (issue.Level == SoundCatalog.IssueLevel.Error)
                     throw new BuildFailedException($"[AppSound] {issue.Key}: {issue.Text}");
+
+            if (!SoundCatalog.IsGeneratedUpToDate(settings))
+                throw new BuildFailedException($"[AppSound] {SoundSettings.KeysPath} не соответствует каталогу (слияние веток, Undo): вместо звуков играли бы соседние. " +
+                                               "Откройте Nexus → App → Звуки (или Exerussus/App/Sounds/Синхронизировать) и закоммитьте файл.");
+        }
+    }
+
+    /// <summary>
+    /// Undo и Redo возвращают каталог, но не <c>AppSounds.cs</c>: константы указали бы на соседние звуки. На следующем тике
+    /// ассет сохраняется, а файл перегенерируется.
+    /// </summary>
+    [InitializeOnLoad]
+    internal static class SoundUndoWatcher
+    {
+        static SoundUndoWatcher()
+        {
+            Undo.undoRedoPerformed -= OnUndoRedo;
+            Undo.undoRedoPerformed += OnUndoRedo;
+        }
+
+        private static void OnUndoRedo()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            SoundSettings settings = SoundCatalog.Load();
+            if (settings == null || !EditorUtility.IsDirty(settings) || SoundCatalog.IsGeneratedUpToDate(settings)) return;
+
+            // Ассеты нельзя импортировать прямо из колбэка Undo; update, а не delayCall — тот не приходит без фокуса.
+            EditorApplication.update -= Regenerate;
+            EditorApplication.update += Regenerate;
+        }
+
+        private static void Regenerate()
+        {
+            EditorApplication.update -= Regenerate;
+            SoundSettings settings = SoundCatalog.Load();
+            if (settings == null) return;
+            AssetDatabase.SaveAssetIfDirty(settings);
+            SoundCatalog.Generate(SoundCatalog.Sorted(settings.Entries));
         }
     }
 

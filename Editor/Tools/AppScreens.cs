@@ -84,8 +84,15 @@ namespace Exerussus.AppCore.Editor
                 var hasFile = AssetDatabase.LoadAssetAtPath<MonoScript>(AppCorePaths.ScreenControllerPath(kind)) != null;
 
                 // Файл по канону ещё не значит тип по канону: другой namespace или базовый класс сломали бы фабрику.
-                var problem = hasFile ? CanonicalProblem(kind) : null;
-                if (problem != null)
+                var unknownBase = string.Empty;
+                var problem = hasFile ? CanonicalProblem(kind, out unknownBase) : null;
+                if (hasFile && unknownBase.Length > 0)
+                {
+                    // Не нашли базовый класс — не повод снимать работающий контроллер; новый без него не подключаем.
+                    if (row.ControllerType != canonical)
+                        lines.Add($"! скрин {Name(kind)}: {AppCorePaths.ScreenControllerPath(kind)} — базовый класс {unknownBase} не найден; контроллер не подключён, после компиляции — app.generate");
+                }
+                else if (problem != null)
                 {
                     if (row.ControllerType == canonical)
                     {
@@ -276,8 +283,12 @@ namespace {AppCorePaths.ScreensNamespace}
         /// Что не так с файлом контроллера по канону: класс, namespace и базовый тип читаются из текста — скрипт
         /// подключается в одной компиляции с фабрикой, до неё типа ещё нет. <c>null</c> — подходит.
         /// </summary>
-        public static string CanonicalProblem(ScreenKind kind)
+        public static string CanonicalProblem(ScreenKind kind) => CanonicalProblem(kind, out _);
+
+        /// <param name="unknownBase">Базовый класс, о котором ничего не известно: ни файла, ни собранного типа. Пусто — всё ясно.</param>
+        internal static string CanonicalProblem(ScreenKind kind, out string unknownBase)
         {
+            unknownBase = string.Empty;
             string text;
             try { text = File.ReadAllText(AppCorePaths.ScreenControllerPath(kind)); }
             catch (Exception) { return null; }
@@ -287,20 +298,47 @@ namespace {AppCorePaths.ScreensNamespace}
             if (!System.Text.RegularExpressions.Regex.IsMatch(text, @"\bnamespace\s+" + ns + @"\s*[{;]"))
                 return $"класс не в namespace {AppCorePaths.ScreensNamespace}";
 
-            var baseName = kind switch
+            var expected = kind switch
             {
-                ScreenKind.Loading => nameof(LoadingScreenController),
-                ScreenKind.Error => nameof(ErrorScreenController),
-                _ => nameof(CriticalScreenController),
+                ScreenKind.Loading => typeof(LoadingScreenController),
+                ScreenKind.Error => typeof(ErrorScreenController),
+                _ => typeof(CriticalScreenController),
             };
 
             var declaration = System.Text.RegularExpressions.Regex.Match(text, @"\bclass\s+" + name + @"\b[^{]*");
             if (!declaration.Success) return $"нет класса {name}";
-            if (!System.Text.RegularExpressions.Regex.IsMatch(declaration.Value, @":\s*([\w.]+\.)?" + baseName + @"\b"))
-                return $"{name} должен наследовать {baseName}";
+            var inherits = Inherits(declaration.Value, expected, 0, ref unknownBase);
+            if (inherits == false) return $"{name} должен наследовать {expected.Name}";
             if (System.Text.RegularExpressions.Regex.IsMatch(declaration.Value, @"\babstract\b") ||
                 System.Text.RegularExpressions.Regex.IsMatch(text, @"\babstract\s+(sealed\s+|partial\s+)*class\s+" + name + @"\b"))
                 return $"{name} абстрактный";
+            return null;
+        }
+
+        /// <summary>
+        /// Объявление класса ведёт к нужной базе — прямо или через свои промежуточные классы. Сначала тексты скриптов (собранный
+        /// тип после правки ещё прежний), затем собранные типы. <c>null</c> — базовый класс не нашёлся.
+        /// </summary>
+        private static bool? Inherits(string declaration, Type expected, int depth, ref string unknownBase)
+        {
+            var match = System.Text.RegularExpressions.Regex.Match(declaration, @":\s*(?:global::)?(?:[\w]+\.)*(\w+)");
+            if (!match.Success) return false;
+            var name = match.Groups[1].Value;
+            if (name == expected.Name) return true;
+            if (depth >= 8) return false;
+
+            foreach (var guid in AssetDatabase.FindAssets(name + " t:MonoScript"))
+            {
+                var path = AssetDatabase.GUIDToAssetPath(guid);
+                if (Path.GetFileNameWithoutExtension(path) != name || !File.Exists(path)) continue;
+                var next = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(path), @"\bclass\s+" + name + @"\b[^{]*");
+                if (next.Success) return Inherits(next.Value, expected, depth + 1, ref unknownBase);
+            }
+
+            foreach (var type in TypeCache.GetTypesDerivedFrom<AppScreenController>())
+                if (type.Name == name || type.Name.StartsWith(name + "`", StringComparison.Ordinal)) return expected.IsAssignableFrom(type);
+
+            unknownBase = name;
             return null;
         }
 
@@ -368,7 +406,11 @@ namespace {AppCorePaths.ScreensNamespace}
             var s = AppCoreAssets.FindNavigationSettings();
             if (s == null) return;
 
-            try { AppScreens.SyncAndGenerate(s, out _); }
+            try
+            {
+                foreach (var line in AppScreens.SyncAndGenerate(s, out _))
+                    if (line.StartsWith("!", StringComparison.Ordinal)) Debug.LogWarning("[AppCore] " + line.Substring(1).Trim());
+            }
             catch (Exception e) { Debug.LogException(e); }
         }
 

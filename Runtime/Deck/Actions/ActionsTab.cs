@@ -74,7 +74,9 @@ namespace Exerussus.AppCore.Deck
         private string _flashId;
         private bool _flashOk;
         private float _flashUntil;
-        private string _armedId;
+        // Взведена одна кнопка, а не id: у одноимённых он общий, и нажатие одной сняло бы защиту с другой.
+        private int _armedSlot = -1;
+        private bool _armedCommand;
         private float _armedUntil;
         private float _time;
 
@@ -170,6 +172,7 @@ namespace Exerussus.AppCore.Deck
             if (actions.Version != _seenActions || commands.Version != _seenCommands)
             {
                 _seenActions = actions.Version;
+                _armedSlot = -1;   // номера слотов сменились
                 _seenCommands = commands.Version;
                 RebuildEntries(actions, commands);
                 _filterDirty = true;
@@ -193,9 +196,9 @@ namespace Exerussus.AppCore.Deck
                 _grid.Refresh(true);
             }
 
-            if (_armedId != null && _time >= _armedUntil)
+            if (_armedSlot >= 0 && _time >= _armedUntil)
             {
-                _armedId = null;
+                _armedSlot = -1;
                 _grid.Refresh(true);
             }
 
@@ -382,7 +385,7 @@ namespace Exerussus.AppCore.Deck
 
                 int state = 0;
                 if (_flashId != null && e.Id == _flashId) state = _flashOk ? 1 : 2;
-                else if (_armedId != null && e.Id == _armedId) state = 3;
+                else if (IsArmed(in e)) state = 3;
 
                 cell.Bind(entry, e.Title, e.Tags, e.Tooltip, e.HasForm, e.Pinned, state);
             }
@@ -413,7 +416,7 @@ namespace Exerussus.AppCore.Deck
                        AppDeck.Actions.Version == _seenActions && AppDeck.Commands.Version == _seenCommands &&   // номера слотов ещё верны
                        ((Vector2)evt.position - _pressedAt).sqrMagnitude <= TapSlop * TapSlop;
             _pressedCell = null;
-            if (!tap || _grid.TouchScrolled) return;
+            if (!tap || (_grid.TouchScrolled && evt.pointerType == UnityEngine.UIElements.PointerType.touch)) return;
 
             ref Entry e = ref _entries[cell.Entry];
 
@@ -427,17 +430,20 @@ namespace Exerussus.AppCore.Deck
             if (evt.button != 0) return;
             evt.StopPropagation();
 
-            if (e.Confirm && _armedId != e.Id)
+            if (e.Confirm && !IsArmed(in e))
             {
-                _armedId = e.Id;
+                _armedSlot = e.Slot;
+                _armedCommand = e.FromCommand;
                 _armedUntil = _time + ConfirmSeconds;
                 _grid.Refresh(true);
                 return;
             }
 
-            _armedId = null;
+            _armedSlot = -1;
             Activate(in e);
         }
+
+        private bool IsArmed(in Entry e) => _armedSlot >= 0 && e.Slot == _armedSlot && e.FromCommand == _armedCommand;
 
         private void Activate(in Entry e)
         {
@@ -511,6 +517,6 @@ namespace Exerussus.AppCore.Deck
             }
         }
 
-        private void SavePins() => PlayerPrefs.SetString(PrefsPins, string.Join("\n", _pins));
+        private void SavePins() => DeckPrefs.SetString(PrefsPins, string.Join("\n", _pins));
     }
 }

@@ -59,10 +59,11 @@ namespace Exerussus.Nexus.Pages.App
             {
                 // все форматы профиля разом; --out — папка
                 var folder = OutPath(ctx);
-                var paths = AnalyticsReports.RunProfile(profile, prefs, folder);
+                var paths = AnalyticsReports.RunProfile(profile, prefs, Options(ctx, prefs), folder, out var built);
+                ctx.Print(AnalyticsReports.Describe(built));
                 foreach (var p in paths) ctx.Print(p);
                 ctx.Data = new Dictionary<string, object> { { "profile", profile.Id }, { "paths", paths } };
-                return NexusCommandContext.Exit.Ok;
+                return built.Packets == 0 ? NexusCommandContext.Exit.Failed : NexusCommandContext.Exit.Ok;
             }
 
             ExportFormat format;

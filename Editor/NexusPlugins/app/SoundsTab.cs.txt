@@ -17,6 +17,7 @@ using System.IO;
 using System.Text;
 using Exerussus.AppCore.Audio;
 using Exerussus.AppCore.Audio.Editor;
+using Exerussus.AppCore.Editor;
 using Exerussus.Nexus.Abstractions;
 using UnityEditor;
 using UnityEditor.UIElements;
@@ -92,6 +93,8 @@ namespace Exerussus.Nexus.Pages.App
             _selected = SessionState.GetString(Context.GetSessionKey("sounds.key"), null);
             foreach (string c in SessionState.GetString(Context.GetSessionKey("sounds.collapsed"), string.Empty).Split('|'))
                 if (c.Length > 0) _collapsed.Add(c);
+            AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
+            AssemblyReloadEvents.beforeAssemblyReload += BackupDraft;
             return _root;
         }
 
@@ -114,14 +117,31 @@ namespace Exerussus.Nexus.Pages.App
             Show();
         }
 
-        public bool CanClose() => !_dirty || ConfirmDiscard();
+        public bool CanClose()
+        {
+            if (!_dirty) return true;
+            if (!ConfirmDiscard()) return false;
+            Render();   // закрытие может отменить другая вкладка: карточка не должна держать отброшенный черновик
+            return true;
+        }
 
         public void Dispose()
         {
+            AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
+            BackupDraft();
             Flush();
             _preview.Dispose();
             _so?.Dispose();
             _so = null;
+        }
+
+        // Закрытие окна и перекомпиляция стирают черновик без вопроса.
+        private void BackupDraft()
+        {
+            if (!_dirty || _draft == null) return;
+            _dirty = false;
+            var clips = _draft.Clips.ConvertAll(c => $"{(c.Clip != null ? AssetDatabase.GetAssetPath(c.Clip) : c.ExternalPath)} · {c.Volume:0.##}");
+            DraftBackup.Save("sound.txt", JsonUtility.ToJson(_draft.Entry, true) + "\n" + string.Join("\n", clips));
         }
 
         // ============================================================ данные
@@ -175,7 +195,9 @@ namespace Exerussus.Nexus.Pages.App
                 $"У звука {_draft?.Entry.key} есть неприменённые правки.", "Применить", "Остаться", "Отбросить");
             if (choice == 1) return false;
             if (choice == 0) return ApplyDraft();
-            _dirty = false;
+
+            // Отбросить — вернуть сохранённое: иначе черновик ждал бы следующей правки и записался вместе с ней.
+            SelectKey(_draft?.OriginalKey, false);
             return true;
         }
 
@@ -658,6 +680,9 @@ namespace Exerussus.Nexus.Pages.App
             content.Add(Context.Ui.Segmented(isDefault ? DefaultModes : EventModes, selected, i =>
             {
                 _draft.Entry.mode = isDefault ? (i == 0 ? SoundMode.Off : SoundMode.Custom) : (SoundMode)i;
+                if (!isDefault && _draft.Entry.mode == SoundMode.Default && string.IsNullOrEmpty(_draft.Entry.defaultKey))
+                    foreach (SoundEntry e in Entries)
+                        if (e.isDefault && !string.IsNullOrEmpty(e.key)) { _draft.Entry.defaultKey = e.key; break; }
                 Changed();
                 FillMode(content);
             }));
@@ -684,14 +709,19 @@ namespace Exerussus.Nexus.Pages.App
                     return;
                 }
 
-                int index = Math.Max(0, defaults.IndexOf(_draft.Entry.defaultKey));
-                if (_draft.Entry.defaultKey != defaults[index])
+                // Пропавший или невыбранный дефолт показывается как есть: просмотр карточки не должен ничего менять. Новый звук —
+                // другое дело: без дефолта он молчал бы.
+                if (_draft.OriginalKey == null && string.IsNullOrEmpty(_draft.Entry.defaultKey)) _draft.Entry.defaultKey = defaults[0];
+                int index = defaults.IndexOf(_draft.Entry.defaultKey);
+                var titles = new List<string>(defaults);
+                if (index < 0)
                 {
-                    _draft.Entry.defaultKey = defaults[index];
-                    Changed();
+                    titles.Insert(0, string.IsNullOrEmpty(_draft.Entry.defaultKey) ? "не выбран" : $"нет такого: {_draft.Entry.defaultKey}");
+                    defaults.Insert(0, _draft.Entry.defaultKey);
+                    index = 0;
                 }
 
-                var dd = _kit.Dropdown("Дефолт", defaults, index, i =>
+                var dd = _kit.Dropdown("Дефолт", titles, index, i =>
                 {
                     _draft.Entry.defaultKey = defaults[i];
                     Changed();
@@ -1198,7 +1228,8 @@ namespace Exerussus.Nexus.Pages.App
                 key.style.unityFontStyleAndWeight = FontStyle.Bold;
                 line.Add(key);
                 if (diff.IsNew) { line.Add(_kit.Gap(6f)); line.Add(_kit.Tag(NexusTagColor.Green, "новый")); }
-                if (diff.ClipsChanged) { line.Add(_kit.Gap(6f)); line.Add(_kit.Tag(NexusTagColor.Amber, "клипы")); }
+                if (diff.ClipsRemoved) { line.Add(_kit.Gap(6f)); line.Add(_kit.Badge(StatusKind.Error, "удаление клипов")); }
+                else if (diff.ClipsChanged) { line.Add(_kit.Gap(6f)); line.Add(_kit.Tag(NexusTagColor.Amber, "клипы")); }
                 box.Add(line);
 
                 foreach (string c in diff.Changes)
@@ -1228,11 +1259,21 @@ namespace Exerussus.Nexus.Pages.App
         {
             if (_pack == null) return;
             var report = new List<string>();
-            SoundExchange.Apply(_settings, _pack, _diffs, report);
-            Context.SetStatus(report.Count == 0 ? "Ничего не выбрано." : "Импорт: " + string.Join("; ", report), report.Count == 0 ? StatusKind.Info : StatusKind.Ok);
-            _pack = null;
-            _diffs = null;
+            int failed = SoundExchange.Apply(_settings, _pack, _diffs, report);
+            Context.SetStatus(report.Count == 0 ? "Ничего не выбрано." : (failed > 0 ? $"Не применено ключей: {failed}. " : "Импорт: ") + string.Join("; ", report),
+                              report.Count == 0 ? StatusKind.Info : failed > 0 ? StatusKind.Error : StatusKind.Ok);
             Load();
+
+            // Часть не применилась — пакет остаётся открытым: разница пересчитана, видно, что осталось.
+            var before = _diffs;
+            _diffs = failed > 0 ? SoundExchange.Diff(_settings, _pack) : null;
+            if (_diffs != null && before != null)
+                foreach (SoundExchange.KeyDiff diff in _diffs)
+                {
+                    SoundExchange.KeyDiff old = before.Find(d => d.Key == diff.Key);
+                    if (old != null && !old.Selected) diff.Selected = false;   // снятое пользователем остаётся снятым
+                }
+            if (failed == 0) _pack = null;
             Render();
         }
 

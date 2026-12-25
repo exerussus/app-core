@@ -25,7 +25,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             if (runs > 0) node.Set("perRun", N((double)hits.Count / runs));
             node.Set("hits", hits.Count);
 
-            DaySeries(ctx, hits, aggs[0], node, "series");
+            DaySeries(ctx, scope, hits, aggs[0], node, "series");
 
             if (ctx.GroupBy != null && ctx.GroupBy.Count > 0)
                 GroupTable(ctx, GroupAgg(ctx, scope, hits, ctx.GroupBy, aggs), ctx.GroupBy, aggs, DefaultTop, node, tables, null, ctx.View.DisplayTitle);
@@ -34,8 +34,22 @@ namespace Exerussus.AppCore.Analytics.Reports
         }
 
         /// <summary>Ряд по дням: значение агрегата в каждой корзине (для спарклайнов и линий).</summary>
-        private static void DaySeries(Ctx ctx, List<Hit> hits, AggSpec agg, JsonNode node, string name, string bucket = "day")
+        /// <summary>День без событий: сколько и на сколько — ноль; медианы и среднего у него нет.</summary>
+        private static bool EmptyIsZero(AggSpec agg) => agg.Op == "count" || agg.Op == "sum" || agg.Op == "distinct";
+
+        private static void DaySeries(Ctx ctx, Scope scope, List<Hit> hits, AggSpec agg, JsonNode node, string name, string bucket = "day")
         {
+            if (agg.Op == "share")
+            {
+                // у доли есть знаменатель: единицы, начавшиеся в этой корзине
+                var shares = ShareByBucket(ctx, scope, hits, bucket);
+                var x = Buckets(ctx, bucket, shares.Keys);
+                var y = new List<double>();
+                foreach (var k in x) y.Add(ShareIn(shares, k));
+                node.Set(name, JsonNode.Obj().Set("x", Strings(x)).Set("y", Numbers(y)).Set("bucket", bucket).Set("fmt", "pct"));
+                return;
+            }
+
             var byBucket = new Dictionary<string, List<Hit>>(StringComparer.Ordinal);
             foreach (var h in hits)
             {
@@ -52,7 +66,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             {
                 if (!byBucket.TryGetValue(k, out var list))
                 {
-                    values.Add(agg.Op == "count" ? 0 : double.NaN);
+                    values.Add(EmptyIsZero(agg) ? 0 : double.NaN);
                     continue;
                 }
 
@@ -94,7 +108,7 @@ namespace Exerussus.AppCore.Analytics.Reports
                 var run = key as ReportRun;
                 var real = ctx.View.RealClock;
                 // вне прогона интервал без конца закрывается концом сессии
-                var end = run != null ? (real ? run.RealEnd : run.AxisEnd) : ((ReportSession)key).Duration;
+                var end = run != null ? (real ? run.RealEnd : run.AxisEnd) : ((ReportSession)key).LastTime;
 
                 foreach (var h in list)
                 {
@@ -114,7 +128,7 @@ namespace Exerussus.AppCore.Analytics.Reports
 
                         open[subject] = new ReportInterval
                         {
-                            Session = h.E.Session, Run = run, Name = ctx.View.Id, Subject = subject, Start = axis, End = axis, BeginEvent = h.E,
+                            Session = h.E.Session, Run = run, Name = ctx.View.Id, Subject = subject, Start = axis, End = axis, BeginEvent = h.E, Begin = h,
                         };
                         continue;
                     }
@@ -148,9 +162,11 @@ namespace Exerussus.AppCore.Analytics.Reports
             var intervals = Pair(ctx, hits, out var measures);
             var durations = new List<double>();
             var closed = 0;
+            var inRuns = 0.0; // интервалы вне прогонов ко времени прогонов не относятся
             foreach (var i in intervals)
             {
                 durations.Add(i.Duration);
+                if (i.Run != null) inRuns += i.Duration;
                 if (i.Closed) closed++;
             }
 
@@ -169,7 +185,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             {
                 var keys = new string[dims.Count];
                 for (var k = 0; k < dims.Count; k++)
-                    keys[k] = dims[k] == "subject" ? i.Subject : Dim(ctx, i.BeginEvent, dims[k].StartsWith("@", StringComparison.Ordinal) ? dims[k] : "@" + dims[k]);
+                    keys[k] = dims[k] == "subject" ? i.Subject : Text(Resolve(ctx, i.Begin, dims[k]));
                 var id = string.Join("\u0001", keys);
                 if (!groups.TryGetValue(id, out var list))
                 {
@@ -197,19 +213,25 @@ namespace Exerussus.AppCore.Analytics.Reports
                 var runs = new HashSet<ReportRun>();
                 var m = new List<double>();
                 var total = 0.0;
+                var perRun = 0.0;
                 foreach (var i in list)
                 {
                     d.Add(i.Duration);
                     total += i.Duration;
                     if (i.Closed) c++;
-                    if (i.Run != null) runs.Add(i.Run);
+                    if (i.Run != null)
+                    {
+                        runs.Add(i.Run);
+                        perRun += i.Duration;
+                    }
+
                     if (measures.TryGetValue(i, out var mv)) m.Add(mv);
                 }
 
                 var row = JsonNode.Arr();
                 foreach (var k in keysOf[id]) row.Add(JsonNode.Of(k));
                 row.Add(JsonNode.Of(list.Count)).Add(JsonNode.Of(c)).Add(JsonNode.Of(runs.Count))
-                   .Add(N(Stats.Median(d))).Add(N(Stats.Percentile(d, 0.9))).Add(runs.Count > 0 ? N(total / runs.Count) : new JsonNode());
+                   .Add(N(Stats.Median(d))).Add(N(Stats.Percentile(d, 0.9))).Add(runs.Count > 0 ? N(perRun / runs.Count) : new JsonNode());
                 if (anyMeasure) row.Add(N(Stats.Median(m)));
                 rows.Add(new KeyValuePair<double, JsonNode>(total, row));
             }
@@ -229,7 +251,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             // доля времени области под интервалом (по прогонам с осью)
             var runTime = 0.0;
             foreach (var r in scope.Runs) runTime += ctx.View.RealClock ? r.RealEnd : r.AxisEnd;
-            if (runTime > 0) node.Set("timeShare", N(Math.Min(1, Sum(durations) / runTime)));
+            if (runTime > 0) node.Set("timeShare", N(Math.Min(1, inRuns / runTime)));
 
             if (scope.Tag == null)
             {
@@ -259,7 +281,7 @@ namespace Exerussus.AppCore.Analytics.Reports
         private static void Funnel(Ctx ctx, Scope scope, List<Hit> hits, JsonNode node, List<ReportTable> tables, bool progress)
         {
             var unit = ctx.Unit;
-            var steps = new Dictionary<object, List<KeyValuePair<double, string>>>();
+            var steps = new Dictionary<object, List<KeyValuePair<ReportEvent, string>>>();
             var done = new Dictionary<object, HashSet<string>>();
             foreach (var h in hits)
             {
@@ -273,8 +295,8 @@ namespace Exerussus.AppCore.Analytics.Reports
                     continue;
                 }
 
-                if (!steps.TryGetValue(u, out var list)) steps[u] = list = new List<KeyValuePair<double, string>>();
-                list.Add(new KeyValuePair<double, string>(h.E.Absolute, step));
+                if (!steps.TryGetValue(u, out var list)) steps[u] = list = new List<KeyValuePair<ReportEvent, string>>();
+                list.Add(new KeyValuePair<ReportEvent, string>(h.E, step));
             }
 
             // порядок шагов: заданный или по медиане позиции первого появления
@@ -283,13 +305,13 @@ namespace Exerussus.AppCore.Analytics.Reports
             var firstTime = new Dictionary<object, Dictionary<string, double>>();
             foreach (var pair in steps)
             {
-                pair.Value.Sort((a, b) => a.Key.CompareTo(b.Key));
+                pair.Value.Sort((a, b) => CompareEvents(a.Key, b.Key));
                 var seen = new Dictionary<string, double>(StringComparer.Ordinal);
                 var index = 0;
                 foreach (var s in pair.Value)
                 {
                     if (seen.ContainsKey(s.Value)) continue;
-                    seen[s.Value] = s.Key;
+                    seen[s.Value] = s.Key.Absolute;
                     if (!positions.TryGetValue(s.Value, out var p)) positions[s.Value] = p = new List<double>();
                     p.Add(index++);
                 }
@@ -332,14 +354,16 @@ namespace Exerussus.AppCore.Analytics.Reports
 
                 // воронка — по порядку: шаг засчитан, только если пройдены все до него и он случился не раньше прошлого
                 var list = pair.Value; // отсортирован по времени
-                double origin = double.NaN, prev = double.NegativeInfinity;
+                var origin = double.NaN;
+                var from = 0;
                 for (var i = 0; i < order.Count; i++)
                 {
                     var t = double.NaN;
-                    foreach (var s in list)
-                        if (s.Value == order[i] && s.Key >= prev)
+                    for (var k = from; k < list.Count; k++)
+                        if (list[k].Value == order[i])
                         {
-                            t = s.Key;
+                            t = list[k].Key.Absolute;
+                            from = k + 1;
                             break;
                         }
 
@@ -350,7 +374,6 @@ namespace Exerussus.AppCore.Analytics.Reports
                         started++;
                     }
 
-                    prev = t;
                     reached[i]++;
                     times[i].Add(t - origin);
                     if (done.TryGetValue(pair.Key, out var set) && set.Contains(order[i])) closed[i]++;
@@ -691,20 +714,10 @@ namespace Exerussus.AppCore.Analytics.Reports
                 .Set("n", population.Count).Set("totals", JsonNode.Obj().Set("with", with.Count).Set("population", population.Count).Set("share", N(share)));
 
             // тренд: доля по дням начала единицы
-            var byDay = new Dictionary<string, int[]>(StringComparer.Ordinal);
-            foreach (var u in population)
-            {
-                var t = UnitTime(u);
-                if (t == null) continue;
-                var d = ctx.Time.Day(t.Value);
-                if (!byDay.TryGetValue(d, out var c)) byDay[d] = c = new int[2];
-                c[1]++;
-                if (with.Contains(u)) c[0]++;
-            }
-
+            var byDay = ShareByBucket(ctx, scope, hits, "day");
             var days = Buckets(ctx, "day", byDay.Keys);
             var y = new List<double>();
-            foreach (var d in days) y.Add(byDay.TryGetValue(d, out var c) && c[1] > 0 ? (double)c[0] / c[1] : double.NaN);
+            foreach (var d in days) y.Add(ShareIn(byDay, d));
             node.Set("series", JsonNode.Obj().Set("x", Strings(days)).Set("y", Numbers(y)).Set("bucket", "day").Set("fmt", "pct"));
 
             var dims = ctx.GroupBy != null && ctx.GroupBy.Count > 0 ? ctx.GroupBy : new List<string>();
@@ -726,6 +739,8 @@ namespace Exerussus.AppCore.Analytics.Reports
                 tables.Add(TableOf(ctx, null, ctx.View.DisplayTitle, columns, rows));
             }
         }
+
+        private static double ShareIn(Dictionary<string, int[]> map, string key) => map.TryGetValue(key, out var c) && c[1] > 0 ? (double)c[0] / c[1] : double.NaN;
 
         // ============================================================ конверсия
 
@@ -829,7 +844,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             var bucket = string.IsNullOrEmpty(ctx.View.Bucket) ? "day" : ctx.View.Bucket;
             var aggs = ParseAggs(ctx.Aggs, "count");
             var agg = aggs[0];
-            DaySeries(ctx, hits, agg, node, "series", bucket);
+            DaySeries(ctx, scope, hits, agg, node, "series", bucket);
             node["series"].Set("label", agg.Label).SetIf("fmt", agg.Fmt);
 
             var y = node["series"]["y"].Items;
@@ -841,6 +856,8 @@ namespace Exerussus.AppCore.Analytics.Reports
                     sum += v.Number;
                     count++;
                 }
+
+            if (bucket == "hour" && EmptyIsZero(agg) && count > 0) count = HoursOf(ctx, count);
 
             var units = new HashSet<object>();
             foreach (var h in hits)
@@ -866,12 +883,15 @@ namespace Exerussus.AppCore.Analytics.Reports
             }
 
             var empty = new Scope { Events = new List<ReportEvent>(), Runs = new List<ReportRun>(), Sessions = new List<ReportSession>(), Profiles = new List<string>() };
+            Dictionary<string, int[]> shareOf = null;
+            foreach (var a in aggs)
+                if (a.Op == "share") shareOf = ShareByBucket(ctx, scope, hits, bucket);
             foreach (var x in xs)
             {
                 var row = JsonNode.Arr().Add(JsonNode.Of(x.Text));
                 perBucket.TryGetValue(x.Text, out var l);
                 var g = l != null ? GroupAgg(ctx, empty, l, new List<string>(), aggs) : new List<Group>();
-                foreach (var a in aggs) row.Add(g.Count > 0 ? N(AggValue(g[0], a)) : (a.Op == "count" ? JsonNode.Of(0) : new JsonNode()));
+                foreach (var a in aggs) row.Add(a.Op == "share" ? N(ShareIn(shareOf, x.Text)) : g.Count > 0 ? N(AggValue(g[0], a)) : (EmptyIsZero(a) ? JsonNode.Of(0) : new JsonNode()));
                 rows.Add(row);
             }
 
@@ -898,6 +918,10 @@ namespace Exerussus.AppCore.Analytics.Reports
             }
 
             var days = Buckets(ctx, "day", byDay.Keys);
+
+            // Последняя сессия перешла полночь — день без начатых сессий ещё не прожит: активность в нём не ноль, а неизвестна.
+            var last = ctx.Data.LastStart != null ? ctx.Time.Day(ctx.Data.LastStart.Value) : null;
+            while (last != null && days.Count > 1 && string.CompareOrdinal(days[days.Count - 1], last) > 0) days.RemoveAt(days.Count - 1);
             var dau = new List<double>();
             var wau = new List<double>();
             var mau = new List<double>();
@@ -1197,13 +1221,13 @@ namespace Exerussus.AppCore.Analytics.Reports
         private static void Transitions(Ctx ctx, Scope scope, List<Hit> hits, JsonNode node, List<ReportTable> tables)
         {
             var unit = ctx.Unit == CountUnit.Events ? CountUnit.Runs : ctx.Unit;
-            var seqs = new Dictionary<object, List<KeyValuePair<double, string>>>();
+            var seqs = new Dictionary<object, List<KeyValuePair<ReportEvent, string>>>();
             foreach (var h in hits)
             {
                 var u = UnitOf(ctx, h.E, unit);
                 if (u == null || h.B.Subject == null) continue;
-                if (!seqs.TryGetValue(u, out var list)) seqs[u] = list = new List<KeyValuePair<double, string>>();
-                list.Add(new KeyValuePair<double, string>(h.E.Absolute, Text(h.E.Field(h.B.Subject))));
+                if (!seqs.TryGetValue(u, out var list)) seqs[u] = list = new List<KeyValuePair<ReportEvent, string>>();
+                list.Add(new KeyValuePair<ReportEvent, string>(h.E, Text(h.E.Field(h.B.Subject))));
             }
 
             var pairs = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -1211,7 +1235,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             var totals = new Dictionary<string, int>(StringComparer.Ordinal);
             foreach (var list in seqs.Values)
             {
-                list.Sort((a, b) => a.Key.CompareTo(b.Key));
+                list.Sort((a, b) => CompareEvents(a.Key, b.Key));
                 var prev = StartNode;
                 foreach (var s in list)
                 {

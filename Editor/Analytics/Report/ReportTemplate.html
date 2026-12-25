@@ -147,11 +147,15 @@ var D = /*__REPORT_DATA__*/null;
   function dur(sec) {
     if (!isNum(sec)) return "—";
     var s = Math.abs(sec), sign = sec < 0 ? "−" : "";
-    if (s < 60) return sign + (s < 10 ? s.toFixed(1) : Math.round(s)) + " с";
-    if (s < 3600) return sign + Math.floor(s / 60) + " мин " + Math.round(s % 60) + " с";
-    return sign + Math.floor(s / 3600) + " ч " + Math.round((s % 3600) / 60) + " мин";
+    if (s < 9.95) return sign + s.toFixed(1) + " с";
+    // сначала округление, потом единицы: иначе 119,7 с — «1 мин 60 с»
+    s = Math.round(s);
+    if (s < 60) return sign + s + " с";
+    if (s < 3600) return sign + Math.floor(s / 60) + " мин " + (s % 60) + " с";
+    var m = Math.round(s / 60);
+    return sign + Math.floor(m / 60) + " ч " + (m % 60) + " мин";
   }
-  function pctf(v, d) { return isNum(v) ? (v * 100).toLocaleString("ru-RU", { maximumFractionDigits: d == null ? (Math.abs(v) < 0.1 ? 1 : 0) : d }) + "%" : "—"; }
+  function pctf(v, d) { return isNum(v) ? (v * 100).toLocaleString("ru-RU", { maximumFractionDigits: d == null ? (Math.abs(v) < 0.001 ? 3 : Math.abs(v) < 0.1 ? 1 : 0) : d }) + "%" : "—"; }
   function fmt(v, f) { if (typeof v === "string") return v; return f === "pct" ? pctf(v) : f === "dur" ? dur(v) : num(v); }
   function date(iso) { if (!iso) return "—"; var d = new Date(iso); return isNaN(d) ? iso : d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }); }
   function day(iso) { return iso ? iso.slice(0, 10) : "—"; }

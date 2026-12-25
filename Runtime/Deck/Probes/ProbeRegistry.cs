@@ -31,6 +31,12 @@ namespace Exerussus.AppCore.Deck
 
             /// <summary>Enable пробы бросил посередине — есть что возвращать. Отказ через <c>ctx.Error</c> — не сбой: проба сама решила не включаться.</summary>
             public bool Entered;
+
+            /// <summary>Enable не принял значение аргумента (число вне границ) — ошибка ввода, а не поломка пробы.</summary>
+            public bool BadArgs;
+
+            /// <summary>Включалась из памяти, но отказалась (нет героя, цели): попробует снова, когда они появятся.</summary>
+            public bool Waiting;
         }
 
         private const string MemoryKey = "AppCore.Probes.Memory";
@@ -107,8 +113,23 @@ namespace Exerussus.AppCore.Deck
         private static void OnQuit()
         {
             // включённые пробы не выключаем: мир уже рушится, а Disable полез бы в него
+            ProbeLog.Quit();
+
+#if UNITY_EDITOR
+            // процесс редактора живёт дальше: файл закрывается, когда разобрана и сцена
+            UnityEditor.EditorApplication.playModeStateChanged -= CloseInEditMode;
+            UnityEditor.EditorApplication.playModeStateChanged += CloseInEditMode;
+#endif
+        }
+
+#if UNITY_EDITOR
+        private static void CloseInEditMode(UnityEditor.PlayModeStateChange state)
+        {
+            if (state != UnityEditor.PlayModeStateChange.EnteredEditMode) return;
+            UnityEditor.EditorApplication.playModeStateChanged -= CloseInEditMode;
             ProbeLog.Close();
         }
+#endif
 
         // ================================================================ поиск по атрибуту
 
@@ -195,12 +216,13 @@ namespace Exerussus.AppCore.Deck
 
             for (int i = _entries.Count - 1; i >= 0; i--)
             {
+                // Disable — код проекта: мог сам снять пробы или закрыть скоуп.
+                if (i >= _entries.Count) continue;
                 Entry entry = _entries[i];
                 if (entry.Owner == null || !Equals(entry.Owner, owner)) continue;
 
-                if (entry.Enabled) DisableCore(entry, "снята");
-                _entries.RemoveAt(i);
-                _byId.Remove(entry.Id);
+                DisableCore(entry, "снята");
+                if (_entries.Remove(entry)) _byId.Remove(entry.Id);
             }
         }
 
@@ -256,7 +278,14 @@ namespace Exerussus.AppCore.Deck
             entry.EnableHandler = ctx =>
             {
                 entry.Entered = true;
-                entry.Probe.Enable(ctx);
+                entry.BadArgs = false;
+                try { entry.Probe.Enable(ctx); }
+                catch (CommandArgumentException)
+                {
+                    entry.BadArgs = true;
+                    throw;
+                }
+
                 entry.Entered = false;
             };
 
@@ -265,7 +294,7 @@ namespace Exerussus.AppCore.Deck
             _entries.Insert(at, entry);
             _byId.Add(id, entry);
 
-            if (IsAvailable(entry) && _memory.TryGetValue(id, out string remembered)) EnableCore(entry, remembered, "память");
+            if (IsAvailable(entry) && _memory.TryGetValue(id, out string remembered)) EnableCore(entry, remembered, FromMemory);
         }
 
         // ================================================================ скоупы
@@ -290,7 +319,7 @@ namespace Exerussus.AppCore.Deck
             {
                 Entry entry = _entries[i];
                 if (entry.Enabled || !Same(entry.Scope, scope) || !IsAvailable(entry)) continue;
-                if (_memory.TryGetValue(entry.Id, out string remembered)) EnableCore(entry, remembered, "память");
+                if (_memory.TryGetValue(entry.Id, out string remembered)) EnableCore(entry, remembered, FromMemory);
             }
         }
 
@@ -300,7 +329,8 @@ namespace Exerussus.AppCore.Deck
 
             for (int i = _scopeOwners.Count - 1; i >= 0; i--)
             {
-                if (!Equals(_scopeOwners[i], owner)) continue;
+                // Disable пробы — код проекта и может закрыть скоуп (тот же или другой) прямо отсюда.
+                if (i >= _scopeOwners.Count || !Equals(_scopeOwners[i], owner)) continue;
 
                 string scope = _scopeNames[i];
                 _scopeNames.RemoveAt(i);
@@ -309,6 +339,7 @@ namespace Exerussus.AppCore.Deck
 
                 for (int e = _entries.Count - 1; e >= 0; e--)
                 {
+                    if (e >= _entries.Count) continue;
                     Entry entry = _entries[e];
                     if (entry.Enabled && Same(entry.Scope, scope)) DisableCore(entry, "скоуп " + scope + " закрыт");
                 }
@@ -363,13 +394,48 @@ namespace Exerussus.AppCore.Deck
                 return true;
             }
 
-            if (entry.Enabled)
+            if (!entry.Enabled) return EnableCore(entry, args, null);
+            if (_memory.TryGetValue(entry.Id, out string current) && current == args) return true;
+
+            // Опечатка в аргументах работающую пробу не останавливает.
+            if (!CommandRegistry.CheckArgs(entry.Spec, LineOf(entry, args), AppDeck.Target, out string error))
             {
-                if (_memory.TryGetValue(entry.Id, out string current) && current == args) return true;
-                DisableCore(entry, null);
+                AppDeck.Print(error, DeckLogType.Error);
+                return false;
             }
 
-            return EnableCore(entry, args, null);
+            DisableCore(entry, null);
+            if (EnableCore(entry, args, null)) return true;
+
+            // Проба отказалась от новых аргументов сама: возвращаются прежние. Упала — остаётся выключенной.
+            if (current != null && _memory.ContainsKey(entry.Id)) EnableCore(entry, current, "прежние аргументы");
+            return false;
+        }
+
+        private static string LineOf(Entry entry, string args) => string.IsNullOrEmpty(args) ? entry.Id : entry.Id + " " + args;
+
+        /// <summary>
+        /// Появилась цель или резолвер: пробы, которым при включении из памяти их не хватило, пробуют снова. У проб без скоупа
+        /// другого повода нет: память читается раньше, чем проект успевает их назвать.
+        /// </summary>
+        internal static void RetryWaiting()
+        {
+            for (int i = _entries.Count - 1; i >= 0; i--)
+            {
+                if (i >= _entries.Count) continue;
+                Entry entry = _entries[i];
+                if (!entry.Waiting || entry.Enabled || !IsAvailable(entry)) continue;
+
+                entry.Waiting = false;
+                if (!_memory.TryGetValue(entry.Id, out string remembered)) continue;
+
+                // Цель может меняться часто (следует за курсором): об отказе уже сказано один раз.
+                AppDeck.Muted = true;
+                bool ok;
+                try { ok = EnableCore(entry, remembered, FromMemory); }
+                finally { AppDeck.Muted = false; }
+                if (ok) AppDeck.Print($"{entry.Id}: on ({FromMemory})");
+            }
         }
 
         internal static bool DisableById(string id)
@@ -378,6 +444,7 @@ namespace Exerussus.AppCore.Deck
             if (entry == null) return false;
 
             Forget(entry.Id);
+            entry.Waiting = false;
             if (entry.Enabled) DisableCore(entry, null);
             return true;
         }
@@ -391,14 +458,19 @@ namespace Exerussus.AppCore.Deck
 
             for (int i = _entries.Count - 1; i >= 0; i--)
             {
-                if (_entries[i].Enabled) DisableCore(_entries[i], null);
+                if (i >= _entries.Count) continue;
+                _entries[i].Waiting = false;
+                DisableCore(_entries[i], null);
             }
         }
 
+        private const string FromMemory = "память";
+
         private static bool EnableCore(Entry entry, string args, string reason)
         {
-            string line = string.IsNullOrEmpty(args) ? entry.Id : entry.Id + " " + args;
+            string line = LineOf(entry, args);
             entry.Entered = false;
+            entry.Waiting = false;
             bool ok = AppDeck.Commands.ExecuteWith(entry.Spec, entry.EnableHandler, line, CommandSource.Code, AppDeck.Target);
 
             if (!ok)
@@ -409,9 +481,14 @@ namespace Exerussus.AppCore.Deck
                 {
                     try { entry.Probe.Disable(); }
                     catch (Exception e) { AppDeck.Print($"{entry.Id}: Disable после сбоя Enable упал: {e.GetType().Name}: {e.Message}", DeckLogType.Error, e.ToString()); }
+
+                    // Падала бы при каждом запуске.
+                    if (!entry.BadArgs) Forget(entry.Id);
+                    return false;
                 }
 
-                Forget(entry.Id);
+                // Отказ — не выбор пользователя: героя или цели ещё нет. Память остаётся до следующего случая.
+                entry.Waiting = reason == FromMemory || IsRemembered(entry.Id);
                 return false;
             }
 
@@ -427,6 +504,7 @@ namespace Exerussus.AppCore.Deck
 
         private static void DisableCore(Entry entry, string reason)
         {
+            if (!entry.Enabled) return;
             entry.Enabled = false;
             _enabledCount--;
             RemoveTick(entry);
@@ -486,6 +564,9 @@ namespace Exerussus.AppCore.Deck
                 catch (Exception e)
                 {
                     AppDeck.Print($"{entry.Id}: Tick упал: {e.GetType().Name}: {e.Message}", DeckLogType.Error, e.ToString());
+
+                    // Проба могла выключиться до падения (сама закрыла свой скоуп): выключать и забывать уже нечего.
+                    if (!entry.Enabled) continue;
                     Forget(entry.Id);
                     DisableCore(entry, "ошибка");
                 }
@@ -506,6 +587,9 @@ namespace Exerussus.AppCore.Deck
         }
 
         // ================================================================ память
+
+        /// <summary>Работает или ждёт своего скоупа: команда без on/off выключает именно это.</summary>
+        internal static bool IsActive(Entry entry) => entry.Enabled || entry.Waiting || (!IsAvailable(entry) && IsRemembered(entry.Id));
 
         private static void Remember(string id, string args)
         {
@@ -548,8 +632,8 @@ namespace Exerussus.AppCore.Deck
             var sb = new StringBuilder();
             foreach (KeyValuePair<string, string> pair in _memory) sb.Append(pair.Key).Append('\t').Append(pair.Value).Append('\n');
 
-            PlayerPrefs.SetString(MemoryKey, sb.ToString());
-            PlayerPrefs.Save();
+            DeckPrefs.SetString(MemoryKey, sb.ToString());
+            DeckPrefs.Save();
 #endif
         }
     }

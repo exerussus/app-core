@@ -123,8 +123,11 @@ namespace Exerussus.Nexus.Pages.App
 
             var limit = Math.Max(1, ctx.GetInt("limit", 50));
             var parseErrors = new List<string>();
-            var merged = LocEditor.ReadMerged(parseErrors);
+            var notes = new List<string>();
+            var merged = LocEditor.ReadMerged(parseErrors, notes);
             foreach (var error in parseErrors.Take(limit)) ctx.Warn(error);
+            foreach (var note in notes.Take(limit)) ctx.Warn(note);
+            foreach (var missing in LocEditor.MissingMain(merged).Take(limit)) ctx.Warn($"{missing}: есть формы числа, но нет основного значения — для дробей и недостающих форм возьмётся другой язык");
 
             var report = LocKeyScanner.Check(merged, settings);
             if (!report.Complete) ctx.Warn("обход употреблений прерван — «не употребляются» неполно");
@@ -152,6 +155,10 @@ namespace Exerussus.Nexus.Pages.App
             var workspace = LocWorkspace.Load();
             if (!workspace.Merged.Contains(from)) throw new NexusCommandException($"ключа {from} нет в таблицах", NexusCommandContext.Exit.Failed);
             if (workspace.Merged.Contains(to)) throw new NexusCommandException($"ключ {to} уже есть", NexusCommandContext.Exit.Failed);
+
+            var locked = workspace.ReadOnlyFilesOf(from);
+            if (locked.Count > 0)
+                throw new NexusCommandException($"ключ {from} лежит в файлах только для чтения ({string.Join(", ", locked.Select(f => f.Info.Path))}) — там он не переименуется, а код ссылался бы на новое имя", NexusCommandContext.Exit.Failed);
 
             var keys = new HashSet<string>(LocEditor.BuiltinKeys, StringComparer.Ordinal);
             foreach (var entry in workspace.Merged.Entries) keys.Add(entry.Key);

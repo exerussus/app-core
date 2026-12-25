@@ -93,6 +93,10 @@ namespace Exerussus.AppCore.Analytics.Editor
                 if (issue.Level == AnalyticsCatalog.IssueLevel.Error)
                     throw new BuildFailedException($"[AppAnalytics] {issue.Key}: {issue.Text}");
 
+            if (!AnalyticsCatalog.IsGeneratedUpToDate(settings))
+                throw new BuildFailedException($"[AppAnalytics] {AnalyticsSettings.KeysPath} не соответствует каталогу (слияние веток, Undo): события ушли бы под чужими именами. " +
+                                               "Exerussus/App/Analytics/Синхронизировать каталог — и закоммитьте файл.");
+
             WarnOutOfRange(settings);
         }
 
@@ -123,6 +127,40 @@ namespace Exerussus.AppCore.Analytics.Editor
             Check("retryBase", 0.1f, 3600);
             Check("retryMax", 0.1f, 86400);
             Check("maxInFlight", 1, 16);
+        }
+    }
+
+    /// <summary>
+    /// Undo и Redo возвращают каталог, но не <c>AppEvents.cs</c>: номера событий сдвинулись бы. На следующем тике ассет
+    /// сохраняется, а файл перегенерируется.
+    /// </summary>
+    [InitializeOnLoad]
+    internal static class AnalyticsUndoWatcher
+    {
+        static AnalyticsUndoWatcher()
+        {
+            Undo.undoRedoPerformed -= OnUndoRedo;
+            Undo.undoRedoPerformed += OnUndoRedo;
+        }
+
+        private static void OnUndoRedo()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode) return;
+            var settings = AnalyticsCatalog.Load();
+            if (settings == null || !EditorUtility.IsDirty(settings) || AnalyticsCatalog.IsGeneratedUpToDate(settings)) return;
+
+            // Ассеты нельзя импортировать прямо из колбэка Undo; update, а не delayCall — тот не приходит без фокуса.
+            EditorApplication.update -= Regenerate;
+            EditorApplication.update += Regenerate;
+        }
+
+        private static void Regenerate()
+        {
+            EditorApplication.update -= Regenerate;
+            var settings = AnalyticsCatalog.Load();
+            if (settings == null) return;
+            AssetDatabase.SaveAssetIfDirty(settings);
+            AnalyticsCatalog.Generate(AnalyticsCatalog.Sorted(settings.Entries));
         }
     }
 

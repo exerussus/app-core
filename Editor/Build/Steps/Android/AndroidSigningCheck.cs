@@ -1,7 +1,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Text;
 
 namespace Exerussus.AppCore.Editor.Build
 {
@@ -32,7 +31,7 @@ namespace Exerussus.AppCore.Editor.Build
                 return false;
             }
 
-            if (Exec(keytool, out var output, "-list", "-keystore", signing.keystore, "-storepass", signing.keystorePass, "-alias", signing.alias) != 0)
+            if (Exec(keytool, signing.keystorePass, signing.aliasPass, out var output, "-list", "-keystore", signing.keystore, StorePass, StorePassEnv, "-alias", signing.alias) != 0)
             {
                 message = output.IndexOf("password", StringComparison.OrdinalIgnoreCase) >= 0
                     ? "Неверный пароль keystore"
@@ -40,7 +39,9 @@ namespace Exerussus.AppCore.Editor.Build
                 return false;
             }
 
-            if (Exec(keytool, out _, "-certreq", "-keystore", signing.keystore, "-storepass", signing.keystorePass, "-alias", signing.alias, "-keypass", signing.aliasPass) != 0)
+            // У PKCS12 пароль ключа всегда равен паролю хранилища: другой keytool молча отбрасывает, а подпись сборки на нём упадёт.
+            if (Exec(keytool, signing.keystorePass, signing.aliasPass, out output, "-certreq", "-keystore", signing.keystore, StorePass, StorePassEnv, "-alias", signing.alias, KeyPass, KeyPassEnv) != 0 ||
+                output.IndexOf("Ignoring user-specified -keypass", StringComparison.OrdinalIgnoreCase) >= 0)
             {
                 message = "Неверный пароль алиаса";
                 return false;
@@ -78,16 +79,16 @@ namespace Exerussus.AppCore.Editor.Build
             }
         }
 
-        // Правила командной строки Windows: косые перед кавычкой (и перед закрывающей) удваиваются.
-        private static string Escape(string arg) =>
-            System.Text.RegularExpressions.Regex.Replace(arg ?? "", @"(\\*)(""|$)", m => m.Groups[1].Value + m.Groups[1].Value + (m.Groups[2].Length > 0 ? "\\\"" : ""));
+        // Пароли — через окружение: командную строку видят все процессы машины, и она оседает в журналах.
+        public const string StorePass = "-storepass:env";
+        public const string KeyPass = "-keypass:env";
+        public const string StorePassEnv = "APPCORE_STORE_PASS";
+        public const string KeyPassEnv = "APPCORE_KEY_PASS";
 
         /// <summary>Запуск keytool; вывод (stdout + stderr) — в output; ответ на английском, чтобы разбирать ошибки.</summary>
-        public static int Exec(string file, out string output, params string[] args)
+        public static int Exec(string file, string storePass, string keyPass, out string output, params string[] args)
         {
-            var line = new StringBuilder();
-            foreach (var a in args) line.Append(line.Length == 0 ? "" : " ").Append('"').Append(Escape(a)).Append('"');
-            var psi = new ProcessStartInfo(file, line.ToString())
+            var psi = new ProcessStartInfo(file, CommandLine.Join(args))
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -95,6 +96,8 @@ namespace Exerussus.AppCore.Editor.Build
                 CreateNoWindow = true,
             };
             psi.Environment["JAVA_TOOL_OPTIONS"] = "-Duser.language=en";
+            psi.Environment[StorePassEnv] = storePass ?? "";
+            psi.Environment[KeyPassEnv] = keyPass ?? "";
             using (var p = Process.Start(psi))
             {
                 var err = p.StandardError.ReadToEndAsync();

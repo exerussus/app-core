@@ -26,6 +26,9 @@ namespace Exerussus.AppCore.Localization
 
         [Tooltip("Путь внутри StreamingAssets — читается с диска в игре.")]
         public string streamingPath;
+
+        [Tooltip("Пакет мода: ограничения модов (защищённые ключи, разметка, удаление) действуют и в сборке.")]
+        public bool isMod;
     }
 
     /// <summary>

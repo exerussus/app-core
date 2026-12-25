@@ -190,6 +190,9 @@ namespace Exerussus.AppCore
             catch (Exception e)
             {
                 ok = false;
+
+                // Колбэк мог упасть на чужом потоке, а разбор сбоя трогает экран загрузки и вью.
+                if (Thread.CurrentThread.ManagedThreadId != _mainThreadId) await UniTask.SwitchToMainThread();
                 ReportHookFault(wait.Slot, wait.Hook, e, wait.Entering && !wait.Released, wait.Hold, wait.Released ? wait.HoldAtRelease : int.MaxValue);
             }
 

@@ -30,6 +30,9 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Теги через запятую: <c>"cheat, economy"</c>. Для фильтра во вкладке Actions.</summary>
         public readonly string Tags;
 
+        /// <summary>«имя=значение» не разбирать: хвост — аргументы другой команды (пробы), и имена в нём её.</summary>
+        internal bool PositionalOnly;
+
         public CommandSpec(string name, string summary = null, ArgSpec[] args = null, bool hidden = false,
                            bool asAction = false, string title = null, string tags = null)
         {

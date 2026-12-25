@@ -81,6 +81,7 @@ namespace Exerussus.AppCore.Deck
             if (kind != _shownKind)
             {
                 _shownKind = kind;
+                _valueShown = false;
                 DisplayStyle counter = kind == MetricKind.Counter ? DisplayStyle.Flex : DisplayStyle.None;
                 _rate.style.display = counter;
                 _rateUnit.style.display = counter;
@@ -89,8 +90,9 @@ namespace Exerussus.AppCore.Deck
             if (kind == MetricKind.Text)
             {
                 string text = metrics.TextOf(slot);
-                if (!ReferenceEquals(text, _shownText))
+                if (!_valueShown || !ReferenceEquals(text, _shownText))
                 {
+                    _valueShown = true;
                     _shownText = text;
                     _value.text = text ?? "—";
                 }
@@ -102,7 +104,7 @@ namespace Exerussus.AppCore.Deck
                 {
                     _valueShown = true;
                     _shownValue = value;
-                    _value.SetText((float)value, metrics.FormatOf(slot));
+                    DeckNumber.Set(_value, value, metrics.FormatOf(slot));
                 }
 
                 if (kind == MetricKind.Counter)
@@ -112,7 +114,7 @@ namespace Exerussus.AppCore.Deck
                     {
                         _rateShown = true;
                         _shownRate = rate;
-                        _rate.SetText((float)rate, "F1");
+                        DeckNumber.Set(_rate, rate, "F1");
                     }
                 }
             }

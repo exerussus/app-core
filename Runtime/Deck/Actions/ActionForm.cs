@@ -75,6 +75,13 @@ namespace Exerussus.AppCore.Deck
             footer.Add(run);
 
             RegisterCallback<KeyDownEvent>(OnKeyDown, TrickleDown.TrickleDown);
+            RegisterCallback<KeyUpEvent>(OnKeyUp, TrickleDown.TrickleDown);
+            // Фокус ушёл из формы: отпускание придёт уже не сюда. Внутри формы движок двигает его и сам, посреди удержания.
+            RegisterCallback<FocusOutEvent>(e =>
+            {
+                if (!(e.relatedTarget is VisualElement to) || !Contains(to)) _enterHeld = false;
+            });
+            RegisterCallback<NavigationSubmitEvent>(OnSubmit, TrickleDown.TrickleDown);
         }
 
         public bool IsShown => style.display == DisplayStyle.Flex;
@@ -93,6 +100,7 @@ namespace Exerussus.AppCore.Deck
         {
             _spec = spec;
             _id = id;
+            _enterHeld = false;
             _title.text = title;
             _signature.text = string.IsNullOrEmpty(spec.Summary) ? spec.Signature : spec.Signature + "\n" + spec.Summary;
 
@@ -155,6 +163,14 @@ namespace Exerussus.AppCore.Deck
 
             switch (arg.Kind)
             {
+                // Необязательный без умолчания: «не задан» — третье значение (команда может, например, переключать).
+                case ArgKind.Bool when arg.Optional && arg.DefaultText == null:
+                    int state = CommandRegistry.TryParseBool(initial.AsSpan(), out bool set) ? (set ? 1 : 2) : 0;
+                    binding.Choice = new DropdownField(new List<string> { string.Empty, "true", "false" }, state);
+                    binding.Choice.AddToClassList("appdeck-form__choice");
+                    row.Add(binding.Choice);
+                    break;
+
                 case ArgKind.Bool:
                     bool on = CommandRegistry.TryParseBool(initial.AsSpan(), out bool parsed) && parsed;
                     binding.Toggle = new Toggle { value = on };
@@ -250,10 +266,43 @@ namespace Exerussus.AppCore.Deck
 
         private void OnKeyDown(KeyDownEvent evt)
         {
-            if (evt.keyCode != UnityEngine.KeyCode.Return && evt.keyCode != UnityEngine.KeyCode.KeypadEnter) return;
+            if (!InTextField(evt.target as VisualElement)) return;
 
-            Run();
+            // Парное «символьное» событие той же клавиши: поле приняло бы его за конец ввода.
+            if (evt.character == '\n' || evt.character == '\r')
+            {
+                evt.StopImmediatePropagation();
+                if (!IsEnter(evt.keyCode)) return;
+            }
+
+            if (!IsEnter(evt.keyCode)) return;
+
             evt.StopImmediatePropagation();
+            if (_enterHeld) return;   // автоповтор удерживаемой клавиши
+            _enterHeld = true;
+            Run();
+        }
+
+        private bool _enterHeld;
+
+        private void OnKeyUp(KeyUpEvent evt)
+        {
+            if (IsEnter(evt.keyCode)) _enterHeld = false;
+        }
+
+        // Enter из поля уже выполнил команду; у кнопок («Выполнить», «✕», «◎») — их собственное нажатие.
+        private void OnSubmit(NavigationSubmitEvent evt)
+        {
+            if (InTextField(evt.target as VisualElement)) evt.StopImmediatePropagation();
+        }
+
+        private static bool IsEnter(UnityEngine.KeyCode key) => key == UnityEngine.KeyCode.Return || key == UnityEngine.KeyCode.KeypadEnter;
+
+        private static bool InTextField(VisualElement element)
+        {
+            for (var e = element; e != null; e = e.hierarchy.parent)
+                if (e is TextField) return true;
+            return false;
         }
 
         private void Run()
@@ -262,11 +311,13 @@ namespace Exerussus.AppCore.Deck
 
             // позиционные аргументы: хвост пустых отбрасываем, пустые в середине — умолчание или пропуск
             var values = new string[_bindings.Count];
+            var typed = new string[_bindings.Count];   // запоминается введённое, а не подставленная цель
             int last = -1;
 
             for (var i = 0; i < _bindings.Count; i++)
             {
                 values[i] = ValueOf(_bindings[i]);
+                typed[i] = _bindings[i].TargetLabel != null ? _bindings[i].Text?.value?.Trim() : values[i];
                 if (!string.IsNullOrEmpty(values[i])) last = i;
             }
 
@@ -287,11 +338,23 @@ namespace Exerussus.AppCore.Deck
 
                 sb.Append(' ');
                 if (gap) sb.Append(arg.Name).Append('=').Append(CommandLine.Quote(value));
+                else if (LooksNamed(value)) sb.Append(CommandLine.ForceQuote(value));
                 else sb.Append(arg.Kind == ArgKind.Rest ? RestValue(value) : CommandLine.Quote(value));
             }
 
-            _lastValues[_spec.Name] = values;
+            _lastValues[_spec.Name] = typed;
             _owner.RunFromForm(_id, sb.ToString());
+        }
+
+        /// <summary>Текст начинается с «имя=», где имя — аргумент команды: без кавычек парсер принял бы его за именованный.</summary>
+        private bool LooksNamed(string value)
+        {
+            int eq = value.IndexOf('=');
+            if (eq <= 0) return false;
+            ReadOnlySpan<char> name = value.AsSpan(0, eq);
+            for (var i = 0; i < _bindings.Count; i++)
+                if (name.Equals(_bindings[i].Arg.Name.AsSpan(), StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
         }
 
         /// <summary>

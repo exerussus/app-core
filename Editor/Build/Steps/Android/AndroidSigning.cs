@@ -20,6 +20,9 @@ namespace Exerussus.AppCore.Editor.Build
         public string keystorePass = "";
         public string aliasPass = "";
 
+        /// <summary>Файл есть, но не прочитан: полей в нём не видно, и писать поверх нельзя — сотрём пароли.</summary>
+        [NonSerialized] public bool Broken;
+
         public bool Complete => !string.IsNullOrEmpty(keystore) && !string.IsNullOrEmpty(alias) && !string.IsNullOrEmpty(keystorePass) && !string.IsNullOrEmpty(aliasPass);
 
         public static AndroidSigning Load(string path)
@@ -30,7 +33,8 @@ namespace Exerussus.AppCore.Editor.Build
             }
             catch (Exception ex)
             {
-                Debug.LogWarning("[Build] Ключ подписи не прочитан: " + ex.Message);
+                Debug.LogWarning($"[Build] Ключ подписи не прочитан ({path}): {ex.Message}");
+                return new AndroidSigning { Broken = true };
             }
 
             return new AndroidSigning();
@@ -38,8 +42,13 @@ namespace Exerussus.AppCore.Editor.Build
 
         public void Save(string path)
         {
+            if (Broken) throw new InvalidOperationException($"{path} не читается — не перезаписан, чтобы не потерять пароли. Почините или удалите файл.");
             Directory.CreateDirectory(Path.GetDirectoryName(path));
-            File.WriteAllText(path, JsonUtility.ToJson(this, true), new UTF8Encoding(false));
+            // через временный файл: обрыв записи не должен оставить половину
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, JsonUtility.ToJson(this, true), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
         }
     }
 }

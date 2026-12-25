@@ -83,5 +83,37 @@ namespace Exerussus.AppCore.Tests
             foreach (string value in new[] { "a b", "$x", "-", "c:\\path", "line\nnext", "тест слово" })
                 Assert.AreEqual(value, PrbFile.Unescape(PrbFile.Escape(value)));
         }
+
+        [Test]
+        public void Dropped_is_not_a_row_and_survives_rewriting()
+        {
+            PrbFile file = PrbFile.Parse("#prb 1 app=x\n@a t:r v\n! dropped 7\n>=900 5000\na 1\n");
+            Assert.AreEqual(7, file.Dropped);
+            Assert.AreEqual(1, file.Rows.Count);
+            Assert.AreEqual(900, file.Rows[0].Frame);
+            Assert.AreEqual(7, PrbFile.Parse(file.ToPrb(file.Rows)).Dropped);
+        }
+
+        [Test]
+        public void Absolute_frame_without_tick_means_no_tick()
+        {
+            PrbFile file = PrbFile.Parse("#prb 1 app=x\n@a t:r v\n>1 10 500\na 1\n>=2 20\na 2\n>=3 30 700\na 3\n");
+            Assert.AreEqual(500, file.Rows[0].Tick);
+            Assert.AreEqual(-1, file.Rows[1].Tick);
+            Assert.AreEqual(700, file.Rows[2].Tick);
+
+            PrbFile again = PrbFile.Parse(file.ToPrb(file.Rows));
+            Assert.AreEqual(-1, again.Rows[1].Tick);
+            Assert.AreEqual(700, again.Rows[2].Tick);
+        }
+
+        [Test]
+        public void Torn_last_row_is_marked_not_returned()
+        {
+            PrbFile file = PrbFile.Parse("#prb 1 app=x\n@a t:r x y dmg\n>1 10\na 1 2 3\na 7 12");
+            Assert.IsTrue(file.Truncated);
+            Assert.AreEqual(1, file.Rows.Count);
+            Assert.IsFalse(PrbFile.Parse("@a t:r x\n>1 10\na 1").Truncated);
+        }
     }
 }

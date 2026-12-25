@@ -185,6 +185,7 @@ namespace Exerussus.AppCore
             // Корень панели PanelRenderer отдаёт только колбэком — слои и старт бут-машины уезжают в OnUIReload.
             // Регистрация строго последней: до неё стоят ранние return по невалидной конфигурации.
             _panelRenderer = GetComponent<PanelRenderer>();
+            CheckPanelSettings();
 
             // Сначала снимаем референс и подменяем настройки копией, потом строим правило кадра.
             SetupFramePanelSettings();
@@ -192,6 +193,13 @@ namespace Exerussus.AppCore
 
             _panelRenderer.RegisterUIReloadCallback(OnUIReload);
             _uiCallbackRegistered = true;
+        }
+
+        /// <summary>Без Panel Settings движок панель не строит и колбэк корня не зовёт: бут не начнётся, экран пустой — и молча.</summary>
+        private void CheckPanelSettings()
+        {
+            if (_panelRenderer != null && _panelRenderer.panelSettings == null)
+                Debug.LogError($"[AppCore] У PanelRenderer раннера нет Panel Settings — приложение не запустится, пока ассет не назначен. Обычно это {AppCorePaths.PanelSettingsPath}.", this);
         }
 
         /// <summary>
@@ -211,6 +219,7 @@ namespace Exerussus.AppCore
 
             _panelRenderer = GetComponent<PanelRenderer>();
             if (_panelRenderer == null) return;
+            CheckPanelSettings();
 
             _panelRenderer.RegisterUIReloadCallback(OnUIReload);
             _uiCallbackRegistered = true;

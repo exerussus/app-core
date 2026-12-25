@@ -33,6 +33,10 @@ namespace Exerussus.AppCore.Editor.Localization
             public LocPackageFile Info;
             public LocTable Table;
             public readonly List<LocError> Errors = new();
+            public readonly List<LocError> Warnings = new();
+
+            /// <summary>Файл не в UTF-8: ключи целы, а тексты прочитаны с заменой знаков — переносить их нельзя.</summary>
+            public bool Damaged { get; internal set; }
 
             /// <summary>Текст при чтении; <c>null</c> — файла ещё нет (создаётся сохранением).</summary>
             public string LoadedText;
@@ -158,10 +162,20 @@ namespace Exerussus.AppCore.Editor.Localization
                 {
                     try
                     {
-                        file.LoadedText = System.IO.File.ReadAllText(info.FullPath);
+                        file.LoadedText = LocEditor.ReadText(info.FullPath);
                         var parsed = LocFormat.ParseLenient(file.LoadedText);
                         file.Table = parsed.Table;
                         file.Errors.AddRange(parsed.Errors);
+                        file.Warnings.AddRange(parsed.Warnings);
+                    }
+                    catch (DecoderFallbackException)
+                    {
+                        // Прочитанный с заменой знаков файл первое же сохранение записало бы таким навсегда.
+                        // Ключи при этом целы: без них пропали бы константы L, и проект перестал бы компилироваться.
+                        file.Table = LocFormat.ParseLenient(System.IO.File.ReadAllText(info.FullPath)).Table;
+                        file.Damaged = true;
+                        file.Errors.Add(new LocError(0, "файл не в UTF-8 — пересохраните его в UTF-8, иначе правка стёрла бы тексты"));
+                        file.Info.ReadOnly = true;
                     }
                     catch (Exception e)
                     {
@@ -330,6 +344,17 @@ namespace Exerussus.AppCore.Editor.Localization
             return true;
         }
 
+        /// <summary>
+        /// Файлы только для чтения, где есть ключ: там он останется под старым именем, и переименование разорвало бы его надвое.
+        /// </summary>
+        public List<File> ReadOnlyFilesOf(string key)
+        {
+            var list = new List<File>();
+            foreach (var file in FilesOf(key))
+                if (!file.Writable) list.Add(file);
+            return list;
+        }
+
         public File FindFile(string idOrPath)
         {
             foreach (var file in _files)
@@ -392,6 +417,11 @@ namespace Exerussus.AppCore.Editor.Localization
             _baseline.Remove(key);
             _home.Remove(key);
             _moved.Remove(key);
+
+            // Ключ могут добавить заново в другой пакет: прежние файлы его значений больше не определяют, куда писать.
+            // Файл только для чтения остаётся — его значение никуда не делось.
+            if (_writers.TryGetValue(key, out var slots))
+                foreach (var writers in slots.Values) writers.RemoveAll(f => f.Writable);
             _ops.Add(new Op(OpKind.Delete, key, null));
             return true;
         }
@@ -400,6 +430,8 @@ namespace Exerussus.AppCore.Editor.Localization
         public bool MoveKey(string key, File target)
         {
             if (target == null || !target.Writable || !Merged.Contains(key)) return false;
+            foreach (var file in FilesOf(key))
+                if (file.Damaged) return false;
 
             _home[key] = target;
             _moved.Add(key);
@@ -525,6 +557,11 @@ namespace Exerussus.AppCore.Editor.Localization
                     }
 
                     Edit(home).GetOrAdd(key);
+
+                    // «KEY ~» в позднем файле снимет ключ снова. Само удаление не трогаем: оно может быть намеренным.
+                    for (var i = home.Index + 1; i < _files.Count; i++)
+                        if ((tables.TryGetValue(_files[i], out var edited) ? edited : _files[i].Table).Get(key) is { RemoveKey: true })
+                            result.Warnings.Add($"{key}: записан в {home.Info.Path}, но {_files[i].Info.Path} ниже по порядку его удаляет («{key} ~») — в игре ключа не будет");
                 }
 
                 foreach (var value in entry.Values)
@@ -625,8 +662,7 @@ namespace Exerussus.AppCore.Editor.Localization
             }
 
             foreach (var path in result.Written)
-                if (path.StartsWith("Assets/", StringComparison.Ordinal) || path.StartsWith("Packages/", StringComparison.Ordinal))
-                    AssetDatabase.ImportAsset(path);
+                if (LocPackageCatalog.AssetPathOf(path) is { } asset) AssetDatabase.ImportAsset(asset);
 
             Reload();
             return result;

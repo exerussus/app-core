@@ -43,6 +43,19 @@ namespace Exerussus.AppCore.Editor.Build
         public BuildStage Stage       { get; }
         public string     Description { get; set; } = "";
 
+        /// <summary>
+        /// Место нового шага в конвейере: меньше — раньше. Уже сохранённый порядок не меняется, но пайплайн предупредит,
+        /// если публикация стоит раньше файлов, которые должна забрать.
+        /// </summary>
+        public int        Order       { get; set; }
+
+        /// <summary>Дописывает файлы в папку сборки (version.json).</summary>
+        public const int OrderFiles   = 10;
+        /// <summary>Упаковывает папку сборки.</summary>
+        public const int OrderArchive = 20;
+        /// <summary>Отправляет сборку наружу.</summary>
+        public const int OrderPublish = 100;
+
         public BuildStepAttribute(string id, string name, BuildStage stage)
         {
             Id    = id;
@@ -129,6 +142,8 @@ namespace Exerussus.AppCore.Editor.Build
     public sealed class BuildStepContext
     {
         public BuildStage  Stage;
+        /// <summary>Ключ профиля в build-config.json (GUID ассета или «platform»).</summary>
+        public string      ProfileKey      = "";
         public string      ProfileName     = "";
         public BuildTarget Target;
         public string      ProductName     = "";
@@ -161,6 +176,29 @@ namespace Exerussus.AppCore.Editor.Build
         public readonly List<string> CompletedSteps = new List<string>();
 
         public readonly List<string> LogLines = new List<string>();
+
+        private readonly List<Action> _cleanup = new List<Action>();
+
+        /// <summary>
+        /// Вернуть после сборки то, что шаг поменял в проекте. Выполняется всегда — и после упавшей или отменённой сборки, —
+        /// в обратном порядке.
+        /// </summary>
+        public void OnFinished(Action cleanup)
+        {
+            if (cleanup != null) _cleanup.Add(cleanup);
+        }
+
+        /// <summary>Выполнить возвраты шагов. Зовёт пайплайн; исключение одного не мешает остальным.</summary>
+        public void RunCleanup()
+        {
+            for (var i = _cleanup.Count - 1; i >= 0; i--)
+            {
+                try { _cleanup[i](); }
+                catch (Exception ex) { Debug.LogException(ex); }
+            }
+
+            _cleanup.Clear();
+        }
 
         public void Log(string message)
         {

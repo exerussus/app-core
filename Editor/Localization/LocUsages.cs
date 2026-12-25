@@ -212,6 +212,16 @@ namespace Exerussus.AppCore.Editor.Localization
             @"^[ \t]*(?:-[ \t]+)?(?:[^\s:#'""{}\[\],][^:\r\n]*:[ \t]+)?(?<q>[""']?)\^(?<key>[A-Za-z][A-Za-z0-9_.\-]*[A-Za-z0-9_]|[A-Za-z])\k<q>[ \t]*\r?$",
             RegexOptions.Compiled | RegexOptions.Multiline);
 
+        // Ключ на цифру или «_» допустим, но так же начинаются и регулярки («^1», «^_»): засчитывается только известный таблице.
+        internal static readonly Regex CaretDigitPattern = new(@"(?<=[""'\s=,;|>]|&#10;)\^([0-9_][A-Za-z0-9_.\-]*[A-Za-z0-9_]|[0-9_])", RegexOptions.Compiled);
+        internal static readonly Regex CaretDigitCodePattern = new(@"(?<="")\^([0-9_][A-Za-z0-9_.\-]*[A-Za-z0-9_]|[0-9_])(?="")", RegexOptions.Compiled);
+        internal static readonly Regex CaretDigitYamlPattern = new(
+            @"^[ \t]*(?:-[ \t]+)?(?:[^\s:#'""{}\[\],][^:\r\n]*:[ \t]+)?(?<q>[""']?)\^(?<key>[0-9_][A-Za-z0-9_.\-]*[A-Za-z0-9_]|[0-9_])\k<q>[ \t]*\r?$",
+            RegexOptions.Compiled | RegexOptions.Multiline);
+
+        // Начало собираемого ключа: "^greet." + id, $"^ITEM_{id}". Литерал на «_» целиком ловит CaretCodePattern.
+        internal static readonly Regex CaretPrefixPattern = new(@"(?<="")\^([A-Za-z0-9_][A-Za-z0-9_.\-]*(?:[.\-](?="")|[._\-](?=\{(?!\{))))", RegexOptions.Compiled);
+
         internal static readonly Regex ConstPattern = new(@"\bL\.([A-Za-z_][A-Za-z0-9_]*)\b", RegexOptions.Compiled);
 
         private static List<ILocUsageProvider> _providers;
@@ -357,6 +367,17 @@ namespace Exerussus.AppCore.Editor.Localization
                     Kind = CaretKind, Regex = CaretCodePattern, GroupIndex = 1, Extensions = ExtensionSet(new[] { ".cs" }),
                     Folders = folders, Replace = LocUsageReplace.Key,
                 });
+
+            // Те же записи с ключом на цифру или «_» и начала собираемых ключей.
+            if (markup.Count > 0)
+                rules.Add(new Rule { Kind = CaretKind, Regex = CaretDigitPattern, GroupIndex = 1, Extensions = markup, Folders = folders, Replace = LocUsageReplace.Key, KnownOnly = true });
+            if (yaml.Count > 0)
+                rules.Add(new Rule { Kind = CaretKind, Regex = CaretDigitYamlPattern, GroupName = "key", Extensions = yaml, Folders = folders, Replace = LocUsageReplace.Key, KnownOnly = true });
+            if (code)
+            {
+                rules.Add(new Rule { Kind = CaretKind, Regex = CaretDigitCodePattern, GroupIndex = 1, Extensions = ExtensionSet(new[] { ".cs" }), Folders = folders, Replace = LocUsageReplace.Key, KnownOnly = true });
+                rules.Add(new Rule { Kind = CaretKind, Regex = CaretPrefixPattern, GroupIndex = 1, Extensions = ExtensionSet(new[] { ".cs" }), Folders = folders, Replace = LocUsageReplace.None, KnownOnly = true });
+            }
 
             rules.Add(new Rule
             {
@@ -1026,51 +1047,12 @@ namespace Exerussus.AppCore.Editor.Localization
             foreach (var path in changed)
             {
                 imported = true;
-                var asset = AssetPathOf(path, packages);
+                var asset = LocPackageCatalog.AssetPathOf(path, packages);
                 if (asset != null) AssetDatabase.ImportAsset(asset);
             }
 
             if (imported) AssetDatabase.Refresh();
             return plan.Count;
-        }
-
-        [Serializable]
-        private sealed class PackageJson
-        {
-            public string name;
-        }
-
-        // Путь в AssetDatabase: Assets — как есть; встроенный пакет лежит в Packages/<папка>, а виден как Packages/<имя>.
-        private static string AssetPathOf(string relative, Dictionary<string, string> names)
-        {
-            if (relative == null) return null;
-            if (relative.StartsWith("Assets/", StringComparison.Ordinal)) return relative;
-
-            const string packages = "Packages/";
-            if (!relative.StartsWith(packages, StringComparison.Ordinal)) return null;
-
-            var slash = relative.IndexOf('/', packages.Length);
-            if (slash < 0) return null;
-
-            var folder = relative.Substring(packages.Length, slash - packages.Length);
-            if (!names.TryGetValue(folder, out var name))
-            {
-                name = null;
-                var manifest = LocPackageCatalog.ProjectRoot + "/" + packages + folder + "/package.json";
-                try
-                {
-                    if (System.IO.File.Exists(manifest)) name = JsonUtility.FromJson<PackageJson>(System.IO.File.ReadAllText(manifest))?.name;
-                }
-                catch (Exception e)
-                {
-                    // без имени пакета файл подхватит общий Refresh
-                    Debug.LogWarning($"[Loc] {manifest}: {e.Message}");
-                }
-
-                names[folder] = string.IsNullOrEmpty(name) ? null : name;
-            }
-
-            return names[folder] == null ? null : packages + names[folder] + relative.Substring(slash);
         }
 
         private static readonly UTF8Encoding StrictUtf8 = new(false, true);

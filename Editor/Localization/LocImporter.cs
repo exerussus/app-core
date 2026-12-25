@@ -15,7 +15,14 @@ namespace Exerussus.AppCore.Editor.Localization
     {
         public override void OnImportAsset(AssetImportContext ctx)
         {
-            var text = File.ReadAllText(ctx.assetPath);
+            string text;
+            try { text = LocEditor.ReadText(ctx.assetPath); }
+            catch (System.Text.DecoderFallbackException)
+            {
+                ctx.LogImportError($"[Loc] {ctx.assetPath}: файл не в UTF-8 — вместо букв будут «�». Пересохраните его в UTF-8.");
+                text = File.ReadAllText(ctx.assetPath);
+            }
+
             var asset = new TextAsset(text);
 
             ctx.AddObjectToAsset("text", asset);
@@ -24,6 +31,8 @@ namespace Exerussus.AppCore.Editor.Localization
             var parsed = LocFormat.Parse(text);
             foreach (var error in parsed.Errors)
                 ctx.LogImportError($"[Loc] {ctx.assetPath}, {error}");
+            foreach (var warning in parsed.Warnings)
+                ctx.LogImportWarning($"[Loc] {ctx.assetPath}, {warning}");
         }
     }
 }

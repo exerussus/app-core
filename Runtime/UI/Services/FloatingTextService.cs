@@ -1,4 +1,5 @@
 using Exerussus.AppCore.Layers;
+using Exerussus.AppCore.Localization;
 using LitMotion;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -60,8 +61,13 @@ namespace Exerussus.AppCore.UI
         /// <summary>Текст над точкой мира; следует за ней, пока жив.</summary>
         public UiHandle Spawn(Vector3 worldPosition, string text, int variant = -1) => SpawnCore(worldPosition, default, true, text, variant);
 
+        /// <summary>Перевод ключа берётся в момент появления: текст живёт секунду, смену языка он не догоняет.</summary>
+        public UiHandle Spawn(Vector3 worldPosition, LocKey text, int variant = -1) => Spawn(worldPosition, Loc.Get(text), variant);
+
         /// <summary>Текст в точке панели (координаты слоя: 0,0 — левый верх полосы кадра).</summary>
         public UiHandle SpawnAt(Vector2 panelPosition, string text, int variant = -1) => SpawnCore(default, panelPosition, false, text, variant);
+
+        public UiHandle SpawnAt(Vector2 panelPosition, LocKey text, int variant = -1) => SpawnAt(panelPosition, Loc.Get(text), variant);
 
         public void Hide(UiHandle handle)
         {
@@ -108,8 +114,13 @@ namespace Exerussus.AppCore.UI
             _ready = true;
         }
 
+        private const float MaxStep = 0.1f;
+
         internal void Tick(float dt)
         {
+            // Подвисание — не время показа: текст, созданный в кадре после него, исчез бы, не появившись.
+            dt = Mathf.Min(dt, MaxStep);
+
             var life = _settings.Lifetime;
             var fadeStart = _settings.FadeStart;
             var popTime = _settings.PopTime;
@@ -128,6 +139,17 @@ namespace Exerussus.AppCore.UI
 
                 var item = _items[slot];
                 var style = item.style;
+                var k = t / life;
+
+                // Прозрачность и масштаб пишем только на своих участках жизни: в середине — одна запись translate. И у точки за
+                // камерой: иначе вернувшийся в кадр текст остался бы увеличенным.
+                if (k > fadeStart) style.opacity = 1f - (k - fadeStart) / Mathf.Max(0.0001f, 1f - fadeStart);
+
+                if (popScale != 1f && popTime > 0f && t - dt < popTime)
+                {
+                    var s = t >= popTime ? 1f : popScale + (1f - popScale) * (t / popTime);
+                    style.scale = new Scale(new Vector3(s, s, 1f));
+                }
 
                 Vector2 point;
                 if (_followsWorld[slot])
@@ -145,18 +167,8 @@ namespace Exerussus.AppCore.UI
                     point = _point[slot];
                 }
 
-                var k = t / life;
                 var rise = _settings.RiseEase == Ease.Linear ? k : EaseUtility.Evaluate(k, _settings.RiseEase);
                 style.translate = new Translate(point.x, point.y - _settings.Rise * rise);
-
-                // Прозрачность и масштаб пишем только на своих участках жизни: в середине — одна запись translate.
-                if (k > fadeStart) style.opacity = 1f - (k - fadeStart) / Mathf.Max(0.0001f, 1f - fadeStart);
-
-                if (popScale != 1f && popTime > 0f && t - dt < popTime)
-                {
-                    var s = t >= popTime ? 1f : popScale + (1f - popScale) * (t / popTime);
-                    style.scale = new Scale(new Vector3(s, s, 1f));
-                }
             }
         }
 

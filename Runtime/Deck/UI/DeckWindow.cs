@@ -134,7 +134,7 @@ namespace Exerussus.AppCore.Deck
             if (_layout == layout) return;
 
             _layout = layout;
-            PlayerPrefs.SetInt(PrefsLayout, (int)layout);
+            DeckPrefs.SetInt(PrefsLayout, (int)layout);
             ApplyLayout();
         }
 
@@ -215,7 +215,7 @@ namespace Exerussus.AppCore.Deck
 
             _dragging = false;
             _resizer.ReleasePointer(evt.pointerId);
-            PlayerPrefs.SetFloat(PrefsHeight, _partialHeight);
+            DeckPrefs.SetFloat(PrefsHeight, _partialHeight);
         }
 
         // ---------------------------------------------------------------- вкладки
@@ -295,7 +295,7 @@ namespace Exerussus.AppCore.Deck
 
             _active = tab;
             _wantedTab = tab.Id;
-            PlayerPrefs.SetString(PrefsTab, tab.Id);
+            DeckPrefs.SetString(PrefsTab, tab.Id);
 
             if (!tab.IsBuilt)
             {

@@ -830,6 +830,20 @@ namespace Exerussus.AppCore
 
         // ------------------------------------------------------------------ видимость и тик
 
+        private void HideTexts(int slot, bool hidden)
+        {
+            try { _texts[slot]?.SetHidden(hidden); }
+            catch (Exception e) { Debug.LogException(e, this); }
+        }
+
+        /// <summary>Вью, которому принадлежит фрагмент, сейчас не на экране.</summary>
+        private bool IsOwnerHidden(int slot)
+        {
+            if (_views.Kinds[slot] != ViewKind.Fragment) return false;
+            var owner = _views.FragmentOwnerSlot[_views.FragmentPosition(slot)];
+            return owner >= 0 && !_visible[owner];
+        }
+
         private void SetVisible(int slot, bool visible)
         {
             if (_visible[slot] == visible) return;
@@ -837,8 +851,12 @@ namespace Exerussus.AppCore
 
             // Скрытое вью не пересобирает тексты при смене языка — соберёт при показе. Обработчик проекта, которого
             // пересборка задела, показ вью не обрывает.
-            try { _texts[slot]?.SetHidden(!visible); }
-            catch (Exception e) { Debug.LogException(e, this); }
+            // Фрагмент скрыт и тогда, когда спрятано вью, в хосте которого он показан.
+            HideTexts(slot, !visible || IsOwnerHidden(slot));
+            var shownHere = _shownInHost[slot];
+            if (shownHere != null)
+                for (var i = 0; i < shownHere.Length; i++)
+                    if (shownHere[i] >= 0) HideTexts(shownHere[i], !visible || !_visible[shownHere[i]]);
 
             var ticker = _tickers[slot];
             if (ticker == null) return;

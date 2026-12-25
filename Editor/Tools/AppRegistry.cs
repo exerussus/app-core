@@ -310,7 +310,7 @@ namespace Exerussus.AppCore.Editor
                 }
 
                 // Наследник кнопки под своим тегом посчитается лишним: раннер тогда просто проверит больше элементов.
-                if (any && counted && !IsButtonTag(el.Name.LocalName)) elements++;
+                if (any && counted && !IsButtonTag(el.Name)) elements++;
             }
 
             return string.Join(" ", found);
@@ -326,9 +326,12 @@ namespace Exerussus.AppCore.Editor
             return false;
         }
 
-        private static bool IsButtonTag(string tag) =>
-            tag == "Button" || tag == "SignalButton" || tag.EndsWith(".Button", StringComparison.Ordinal) ||
-            tag.EndsWith(".SignalButton", StringComparison.Ordinal);
+        // Кнопка Unity или AppCore, а не чужой элемент с тем же именем: его раннер кнопкой не считает и без счёта пропустил бы.
+        private static bool IsButtonTag(XName tag)
+        {
+            var full = tag.NamespaceName.Length > 0 ? tag.NamespaceName + "." + tag.LocalName : tag.LocalName;
+            return full is "Button" or "SignalButton" || full == typeof(UnityEngine.UIElements.Button).FullName || full == typeof(Exerussus.AppCore.Signals.SignalButton).FullName;
+        }
 
         // ============================================================ общее
 

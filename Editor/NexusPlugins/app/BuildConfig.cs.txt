@@ -175,9 +175,25 @@ namespace Exerussus.Nexus.Pages.App
 
             var dir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(path, json);
+            // через временный файл: обрыв записи не должен оставить половину
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, json);
+            if (existed) File.Replace(temp, path, null);
+            else File.Move(temp, path);
             Known[path] = json;
             return !existed;
+        }
+
+        /// <summary>Сохранить личный файл с ключами. Не прочитанный — не перезаписывается: в нём могут быть другие ключи.</summary>
+        public static void SaveSecrets(string path, object obj)
+        {
+            if (IsBroken(path))
+            {
+                Debug.LogError($"[Build] {path} не читается — не перезаписан, чтобы не потерять ключи. Почините или удалите файл.");
+                return;
+            }
+
+            Save(path, obj);
         }
 
         /// <summary>Сохранить файл внутри Assets и импортировать при первом создании.</summary>

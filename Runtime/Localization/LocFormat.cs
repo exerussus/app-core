@@ -10,6 +10,9 @@ namespace Exerussus.AppCore.Localization
         public LocTable Table;
         public readonly List<LocError> Errors = new();
 
+        /// <summary>Замечания: таблица прочитана верно, но, похоже, написана не то, что задумано. На <see cref="Ok"/> не влияют.</summary>
+        public readonly List<LocError> Warnings = new();
+
         public bool Ok => Errors.Count == 0;
 
         /// <summary>Ошибки одной строкой — для лога.</summary>
@@ -86,6 +89,7 @@ namespace Exerussus.AppCore.Localization
             LocValue value = null;
             var valueIndent = 0;
             StringBuilder continuation = null;
+            var blankAt = 0;   // пустая строка после значения: пока неизвестно, внутри она или после
 
             void FlushValue()
             {
@@ -112,11 +116,18 @@ namespace Exerussus.AppCore.Localization
                 var indent = Indent(raw, out var start);
                 var body = raw.Substring(start).TrimEnd();
 
-                if (body.Length == 0) continue;
+                if (body.Length == 0)
+                {
+                    if (value != null && blankAt == 0) blankAt = lineNo;
+                    continue;
+                }
 
                 // Продолжение многострочного значения: глубже строки значения.
                 if (value != null && indent > valueIndent && value.Text != null)
                 {
+                    if (blankAt > 0) result.Warnings.Add(new LocError(blankAt, $"{entry.Key} / {value.Slot}: пустая строка внутри значения пропущена — абзац пишется \\n"));
+                    if (body[0] == '#') result.Warnings.Add(new LocError(lineNo, $"{entry.Key} / {value.Slot}: «#» внутри многострочного значения — это текст, а не комментарий. Комментарий — над ключом, текст — через \\#"));
+                    blankAt = 0;
                     continuation ??= new StringBuilder(value.Text);
                     if (continuation.Length > 0) continuation.Append('\n');
                     continuation.Append(Unescape(body));
@@ -124,10 +135,12 @@ namespace Exerussus.AppCore.Localization
                 }
 
                 FlushValue();
+                blankAt = 0;
 
                 if (body[0] == '#')
                 {
-                    comments.Add(body);
+                    // С отступом — внутри ключа: иначе комментарий после последнего значения ушёл бы к следующему.
+                    (indent > 0 && entry != null ? entry.Comments : comments).Add(body);
                     continue;
                 }
 
@@ -269,7 +282,7 @@ namespace Exerussus.AppCore.Localization
                 {
                     case "plural":
                         if (!PluralRules.Has(optionValue))
-                            result.Errors.Add(new LocError(lineNo, $"неизвестное правило окончаний «{optionValue}» (есть: {string.Join(", ", PluralRules.Names)})"));
+                            result.Warnings.Add(new LocError(lineNo, $"правила окончаний «{optionValue}» нет (есть: {string.Join(", ", PluralRules.Names)}) — если оно своё, зарегистрируйте его и в редакторе"));
                         language.Plural = optionValue;
                         break;
                     case "fallback":

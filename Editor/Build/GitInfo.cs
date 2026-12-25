@@ -13,10 +13,12 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using Unity.Scripting.LifecycleManagement;
 using UnityEngine;
 
 namespace Exerussus.AppCore.Editor.Build
 {
+    [NoAutoStaticsCleanup]
     public static class GitInfo
     {
         public struct Snapshot
@@ -33,6 +35,27 @@ namespace Exerussus.AppCore.Editor.Build
         private const int GitTimeoutMs = 5000;
 
         public static string ProjectRoot => Path.GetFullPath(Path.Combine(Application.dataPath, ".."));
+
+        /// <summary>
+        /// Снимок на время сборки: пре-шаги сами меняют настройки проекта (номер сборки, подпись), и штамп, прочитавший
+        /// git после них, пометил бы сборку чистого дерева «-dirty». Ставит и снимает тот, кто ведёт сборку.
+        /// </summary>
+        public static Snapshot? BuildSnapshot { get; set; }
+
+        /// <summary>
+        /// Снимок для сборки: кроме правок считает и файлы, которых git не знает (новый скрипт без git add), — в билд они
+        /// попадают, а по хешу их не найти. Грязность не проверилась — <see cref="Snapshot.DirtyKnown"/> ложно.
+        /// </summary>
+        public static Snapshot ReadForBuild(int hashLength, bool checkDirty)
+        {
+            var s = Read(hashLength, checkDirty);
+            if (!checkDirty || !s.DirtyKnown || s.IsDirty) return s;
+
+            if (TryRun(ProjectRoot, "ls-files --others --exclude-standard --directory --no-empty-directory -- Assets Packages ProjectSettings", out var added))
+                s.IsDirty = added.Length > 0;
+            else s.DirtyKnown = false;
+            return s;
+        }
 
         public static Snapshot Read(int hashLength, bool checkDirty)
         {

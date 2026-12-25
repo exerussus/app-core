@@ -467,7 +467,8 @@ namespace Exerussus.Nexus.Pages.App
             var list = new List<Object>();
             foreach (Object asset in PlayerSettings.GetPreloadedAssets())
             {
-                if (asset != null && asset != _asset) list.Add(asset);
+                // пустые записи остаются: чей это ассет и почему он сейчас не грузится, отсюда не видно
+                if (asset != _asset || asset == null) list.Add(asset);
             }
 
             list.Add(_asset);

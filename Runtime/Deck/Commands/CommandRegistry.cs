@@ -293,6 +293,14 @@ namespace Exerussus.AppCore.Deck
             return Run(spec, handler, line, 0, line.Length, tokens.Slice(0, count), source, target);
         }
 
+        /// <summary>Разбираются ли аргументы строки — без выполнения.</summary>
+        internal static bool CheckArgs(CommandSpec spec, string line, DeckTarget target, out string error)
+        {
+            Span<TokenRange> tokens = stackalloc TokenRange[CommandLine.MaxTokens];
+            int count = CommandLine.Tokenize(line, 0, line.Length, tokens);
+            return BindArgs(spec, line, tokens.Slice(0, count), line.Length, new ArgValue[Math.Max(1, spec.Args.Length)], target, out error);
+        }
+
         private bool Run(CommandSpec spec, CommandHandler handler, string line, int start, int end,
                          ReadOnlySpan<TokenRange> tokens, CommandSource source, DeckTarget target)
         {
@@ -318,6 +326,11 @@ namespace Exerussus.AppCore.Deck
 
                 handler(ctx);
                 return !ctx.Failed;
+            }
+            catch (CommandArgumentException e)
+            {
+                AppDeck.Print($"«{spec.Name}»: {e.Message}\n  {spec.Signature}", DeckLogType.Error);
+                return false;
             }
             catch (Exception e)
             {
@@ -352,7 +365,8 @@ namespace Exerussus.AppCore.Deck
             for (var t = 1; t < tokens.Length; t++)
             {
                 TokenRange token = tokens[t];
-                int index = NamedIndex(args, line, token, out TokenRange valueToken);
+                TokenRange valueToken = default;
+                int index = spec.PositionalOnly ? -1 : NamedIndex(args, line, token, out valueToken);
 
                 if (index >= 0)
                 {
@@ -508,6 +522,8 @@ namespace Exerussus.AppCore.Deck
             return index;
         }
 
+        private const double MaxLong = 9223372036854775808d;   // 2^63: приведение большего к long даёт случайное число
+
         /// <summary>Разобрать значение одного аргумента из токена.</summary>
         internal static bool TryParse(ArgSpec arg, string text, in TokenRange token, DeckTarget target,
                                       ref ArgValue value, out string error)
@@ -526,20 +542,26 @@ namespace Exerussus.AppCore.Deck
                     }
 
                     // «1.0» в целом аргументе — не повод ругаться, если число целое
-                    if (TryParseFloat(span, out double asFloat) && Math.Abs(asFloat - Math.Round(asFloat)) < 1e-9)
+                    // Запятая — только у дробных: «1,000» в целом — это тысяча, а не единица.
+                    bool number = double.TryParse(span, NumberStyles.Float, CultureInfo.InvariantCulture, out double asFloat);
+                    if (number && Math.Abs(asFloat) < MaxLong && Math.Abs(asFloat - Math.Round(asFloat)) < 1e-9)
                     {
                         value.Int = (long)Math.Round(asFloat);
                         value.Float = value.Int;
                         return true;
                     }
 
-                    error = $"«{arg.Name}» — нужно целое, а не «{span.ToString()}».";
+                    error = number && Math.Abs(asFloat) >= MaxLong
+                        ? $"«{arg.Name}» — слишком большое число: «{span.ToString()}»."
+                        : $"«{arg.Name}» — нужно целое, а не «{span.ToString()}».";
                     return false;
 
                 case ArgKind.Float:
-                    if (TryParseFloat(span, out value.Float))
+                    // Бесконечность и NaN — только те, что автор команды сам поставил умолчанием (форма отправляет их текстом).
+                    if (TryParseFloat(span, out value.Float) &&
+                        ((!double.IsNaN(value.Float) && !double.IsInfinity(value.Float)) || (arg.DefaultText != null && span.SequenceEqual(arg.DefaultText.AsSpan()))))
                     {
-                        value.Int = (long)value.Float;
+                        value.Int = Math.Abs(value.Float) < MaxLong ? (long)value.Float : value.Float < 0d ? long.MinValue : long.MaxValue;
                         return true;
                     }
 
@@ -567,7 +589,7 @@ namespace Exerussus.AppCore.Deck
                     return false;
 
                 case ArgKind.Target:
-                    if (span.Length == 0 || span[0] == '$')
+                    if (span.Length == 0 || (span.Length == 1 && span[0] == '$'))
                     {
                         value.Target = target;
                         value.Present = target.IsValid;

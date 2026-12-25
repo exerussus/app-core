@@ -55,6 +55,8 @@ namespace Exerussus.AppCore.Deck
             {
                 case RuntimePlatform.WindowsPlayer:
                 case RuntimePlatform.LinuxPlayer:
+                case RuntimePlatform.WindowsServer:
+                case RuntimePlatform.LinuxServer:
                     // <корень>/<Имя>_Data
                     return Path.GetDirectoryName(Application.dataPath);
                 case RuntimePlatform.OSXPlayer:

@@ -104,11 +104,24 @@ namespace Exerussus.AppCore.Deck
 
         public long GetLong(int index, long fallback = 0) => Has(index) ? _values[index].Int : fallback;
 
-        public int GetInt(int index, int fallback = 0) => Has(index) ? (int)_values[index].Int : fallback;
+        /// <summary>Число больше int — ошибка команды с именем аргумента: обрезанное, оно стало бы другим числом.</summary>
+        public int GetInt(int index, int fallback = 0)
+        {
+            if (!Has(index)) return fallback;
+            long value = _values[index].Int;
+            if (value < int.MinValue || value > int.MaxValue) throw new CommandArgumentException($"«{Spec.Args[index].Name}» — слишком большое число: {value}.");
+            return (int)value;
+        }
 
         public double GetDouble(int index, double fallback = 0) => Has(index) ? _values[index].Float : fallback;
 
-        public float GetFloat(int index, float fallback = 0) => Has(index) ? (float)_values[index].Float : fallback;
+        public float GetFloat(int index, float fallback = 0)
+        {
+            if (!Has(index)) return fallback;
+            var value = (float)_values[index].Float;
+            if (float.IsInfinity(value) && !double.IsInfinity(_values[index].Float)) throw new CommandArgumentException($"«{Spec.Args[index].Name}» — слишком большое число.");
+            return value;
+        }
 
         public bool GetBool(int index, bool fallback = false) => Has(index) ? _values[index].Bool : fallback;
 
@@ -144,5 +157,11 @@ namespace Exerussus.AppCore.Deck
             Failed = true;
             AppDeck.Print(message, DeckLogType.Error);
         }
+    }
+
+    /// <summary>Значение аргумента обработчику не подходит: сообщение печатается как ошибка разбора, без стека.</summary>
+    internal sealed class CommandArgumentException : Exception
+    {
+        public CommandArgumentException(string message) : base(message) { }
     }
 }

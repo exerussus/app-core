@@ -38,6 +38,10 @@ namespace Exerussus.AppCore
 
         /// <summary>Перезапуск сбросил глобальное (курсор, время). Для того, что живёт через перезапуск, — консоль.</summary>
         internal static event Action GlobalsReset;
+
+        /// <summary>Перезапуск вот-вот разберёт вью и сервисы: они ещё живы.</summary>
+        internal static event Action SessionEnding;
+
         private CancellationTokenSource _sessionCts;
         private bool _isRestarting;
         private bool _bootSceneRequested;
@@ -214,6 +218,10 @@ namespace Exerussus.AppCore
             CancelSafely(_bootCts);
 
             try { CaptureLeakSnapshot(); }
+            catch (Exception e) { Debug.LogException(e); }
+
+            // Аналитика: незаконченный прогон закроется, пока адаптер ещё назначен.
+            try { SessionEnding?.Invoke(); }
             catch (Exception e) { Debug.LogException(e); }
 
             // 4. Разборка в обратном порядке и сброс глобального.

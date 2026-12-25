@@ -4,6 +4,46 @@
 
 AppCore release notes, from the latest version to the earliest. See the [English reference](./reference.en.md) for current usage.
 
+## [7.6.0]
+
+A review of arbitrary areas of the package: analytics reports, builds and uploads, view tools, localization, the console and probes, and the UI kit. Restore and apply the App page after updating.
+
+### Please note
+
+- **Analytics reports will show different numbers.** Different players on one device used to be merged, sessions with a wrong device clock stretched the period, and shares inside groups were counted from the wrong units. Rebuild old reports.
+- `.Elements.cs` files of all controllers are rewritten once (the class no longer repeats `public`).
+- A build now stops when `NavTargets`, `AppEvents`, or `AppSounds` differ from the registry or catalog (`app.generate`), or when platforms have an unverified factory or registry. An S3 upload in sync mode stops when another profile uploads a folder to the same path.
+- Files git does not know make a build dirty. The version must be exactly X.Y.Z.
+- In the console, `GetInt` with a number outside `int`, `1,000`, `NaN`, and infinity are command errors; `$word` goes to resolvers and only `$` is the selected target; only `\"` and `\\` are escapes inside quotes.
+- `{{` and `}}` without arguments show as single braces, and `Loc.Get` returns them that way. Your own substitution needs the pattern: `string.Format(Loc.Pattern("^KEY"), …)`; `decorate` in `Text.Set` still receives the pattern.
+- A mod no longer changes `plural=` and `fallback=` of a game language, even when the game's header does not state them.
+- The sound exchange file is version 2; an older file is still read, but it does not offer to remove clips.
+
+### Added
+
+- Reports: `@prop['ab-test']` for properties with any name, `ver(@build)` to compare versions, and warnings about unknown fields, dates, and misplaced shares.
+- Build steps: `BuildStepAttribute.Order` with a warning when an archive or upload comes before the files it should contain, and `BuildStepContext.OnFinished` for cleanup after any build, failed ones included.
+- Dotted iOS build numbers (`1.2.17`); a personal path to `ph`.
+- Keys in the UI kit: `ConfirmRequest(LocKey, …)`, `TooltipService.Show(…, LocKey)`, and `FloatingTextService.Spawn(…, LocKey)`.
+- `Loc.Pattern(key)` returns a translation as written, for your own substitution.
+- Drafts of the Localization, Analytics, Sounds, and Ids tabs are kept when the window closes; Undo in the Sounds and Analytics tabs.
+- PRB: `PrbFile.Truncated`. An error in the log and in `app.validate` when the runner has no Panel Settings.
+- `.loc` warnings: a missing base value for plural forms, `#` or an empty line among continuation lines, a package of another platform in a build, and rejected mod edits.
+- Tests `DeckArgumentLimitsTests`, `DeckProbeStateTests`, `BuildToolsTests`, and `LocFormsTests`.
+
+### Fixed
+
+- **Reports:** joining players across ID changes, packet lines torn by an export, day and hour boundaries, funnels and retention, a filter that excluded its own denominator, event and share comparison, anonymizing inside values, and small numbers lost in exports.
+- **Builds:** Android signing no longer stays in Project Settings, passwords do not appear in the process list, the Android step does not overwrite the iOS number, and the BuildInfo stamp is reverted in batch mode too; argument quoting for git, ph, and S3 on macOS and Linux. PlayFlow and Unity Play survive a one-off network failure and do not create a second game.
+- **View tools:** IDs that collide by type name or with a reserved word; a repeated `app.create fragment` keeps `unmountOnHide`; `app.delete` leaves a folder that differs only in case; screen controllers with an intermediate base class; nested and non-partial controller classes.
+- **Sounds, events, texts:** an exchange file no longer deletes clips it did not know about; an import into a read-only catalog is refused before anything is written; an interrupted import does not leave half the files; all characters missing from the fonts are named at once.
+- **Localization:** untranslated plurals use the rule of their own language; a mod patch does not change a language header; a mod package stays a mod in Auto mode; a file that is not UTF-8 is not overwritten; usages of `^ITEM_` + id are found in interpolated strings too; the language choice is written to disk at once, and a failed write does not cancel it; keys made on the fly do not pile up for the whole session; texts of a fragment on a hidden page are not rebuilt.
+- **Navigation:** a callback that throws on another thread no longer leaves the loading screen up forever.
+- **Analytics:** the result of a run is no longer lost on restart when a service removes the adapter in `Destroy`.
+- **UI kit:** a drag starts even when one fast move leaves the element, and a second finger does not take it over; a second finger does not turn a completed hold into a click; a tooltip does not flash in its old place and shows even when its text changes every frame; floating text does not stay enlarged or vanish after a hitch; `UiRing` returns to its defaults; a dashed line with a negative gap does not hang the repaint.
+- **AppDeck:** Enter on form buttons ran the command an extra time; confirming one button disarmed another with the same title; `ExportLog`, `CopyLog`, and `ClearLog` see entries of the current frame; the console is not empty after Live Reload; Tab with values containing spaces and at a low frame rate; a form can leave an optional bool unset; large counters keep all digits; a PlayerPrefs failure does not abort a command.
+- **Probes:** a refusal or a typo neither clears the memory nor stops a running probe; a throw in `Tick` after the scope closed does not break the count; arguments named `id` and `args` work. PRB: rows written on quit go to the same file, a disk failure switches to memory, and large numbers, a lost tick, and the `dropped` count are correct.
+
 ## [7.5.1]
 
 ### Fixed

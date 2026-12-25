@@ -44,6 +44,8 @@ namespace Exerussus.AppCore.UI
         private bool _warned;
         private bool _switch;
         private int _measureFrame;
+        private Rect _placedAt;
+        private int _placeFrame = -1;   // кадр, в котором сменился текст видимого тултипа: место — по новой раскладке
 
         public TooltipService(AppRunner runner, TooltipSettings settings)
         {
@@ -72,6 +74,8 @@ namespace Exerussus.AppCore.UI
 
         /// <summary>Показать сразу, без задержки.</summary>
         public void Show(VisualElement anchor, string text) => Request(anchor, text, 0f);
+
+        public void Show(VisualElement anchor, LocKey text) => Show(anchor, Loc.Get(text));
 
         public void Hide()
         {
@@ -102,8 +106,32 @@ namespace Exerussus.AppCore.UI
                 return;
             }
 
+            var sameAnchor = ReferenceEquals(_anchor, anchor);
+            var sameText = string.Equals(_text, text, StringComparison.Ordinal);
             _anchor = anchor;
             _text = text;
+
+            // Тот же запрос каждый кадр ничего не начинает заново; якорь уехал — тултип едет за ним.
+            if (_phase is Phase.Enter or Phase.Open && sameAnchor && sameText)
+            {
+                if (anchor?.panel != null && anchor.worldBound != _placedAt) Place();
+                return;
+            }
+
+            // Раскладку уже ждём: меняется то, что покажем. Ожидание не продлевается, иначе текст, новый в каждом кадре, не
+            // показался бы никогда; под его размер тултип встанет кадром позже.
+            if (_phase == Phase.Measuring && anchor?.panel != null)
+            {
+                if (!sameText) Retext();
+                return;
+            }
+
+            // Тот же якорь, новый текст: видимый тултип не прячется — подвинется на месте, когда готова раскладка.
+            if (_phase is Phase.Enter or Phase.Open && sameAnchor && anchor?.panel != null)
+            {
+                Retext();
+                return;
+            }
 
             // Уже на экране или только что уходит — переставляем без задержки и без повторного входа: при переходе
             // между соседями Leave старого приходит раньше Enter нового, и тултип в этот момент уже в Exit.
@@ -115,6 +143,12 @@ namespace Exerussus.AppCore.UI
 
             _phase = Phase.Waiting;
             _time = delay;
+        }
+
+        private void Retext()
+        {
+            if (_label != null) _label.text = _text ?? string.Empty;
+            if (_placeFrame < 0) _placeFrame = Time.frameCount;
         }
 
         internal void Cancel(VisualElement anchor)
@@ -146,6 +180,12 @@ namespace Exerussus.AppCore.UI
 
         internal void Tick(float dt)
         {
+            if (_placeFrame >= 0 && Time.frameCount > _placeFrame && _phase is Phase.Enter or Phase.Open)
+            {
+                _placeFrame = -1;
+                if (_anchor?.panel != null) Place();
+            }
+
             switch (_phase)
             {
                 case Phase.Open:
@@ -163,6 +203,7 @@ namespace Exerussus.AppCore.UI
                     // до тика сервиса (из тика вью, из обработчика события).
                     if (Time.frameCount <= _measureFrame) break;
                     Place();
+                    _root.style.visibility = StyleKeyword.Null;
                     _phase = _switch ? Phase.Open : Phase.Enter;
                     _time = 0f;
                     break;
@@ -218,6 +259,9 @@ namespace Exerussus.AppCore.UI
             // Перестановка видимого тултипа — без нового входа; новый показ — из скрытого состояния.
             _switch = visible;
             _settings.Enter.Apply(_root, visible ? 1f : 0f);
+            // До готовой раскладки не виден: иначе кадр новый текст стоял бы на старом месте.
+            _root.style.visibility = Visibility.Hidden;
+            _placeFrame = -1;
             _measureFrame = Time.frameCount;
             _phase = Phase.Measuring;
         }
@@ -226,7 +270,7 @@ namespace Exerussus.AppCore.UI
         {
             var size = _root.layout.size;
             var area = _safe.layout.size;
-            var bounds = _anchor.worldBound;
+            var bounds = _placedAt = _anchor.worldBound;
             var min = _safe.WorldToLocal(bounds.min);
             var max = _safe.WorldToLocal(bounds.max);
             var gap = _settings.Gap;
@@ -249,7 +293,10 @@ namespace Exerussus.AppCore.UI
             _phase = Phase.Hidden;
             _anchor = null;
             _text = null;
-            if (_root != null) _root.style.display = DisplayStyle.None;
+            _placeFrame = -1;
+            if (_root == null) return;
+            _root.style.display = DisplayStyle.None;
+            _root.style.visibility = StyleKeyword.Null;
         }
 
         private void WarnOnce()

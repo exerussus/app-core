@@ -463,7 +463,7 @@ namespace Exerussus.AppCore.Analytics.Reports
                     if (v.Kind == JsonKind.String) w.Write(CsvCell(v.Text, delimiter));
                     else
                     {
-                        var text = v.AsText() ?? string.Empty;
+                        var text = v.Kind == JsonKind.Number && v.Text == null ? ReportFormat.Export(v.Number) : v.AsText() ?? string.Empty;
                         if (decimalComma && v.Kind == JsonKind.Number) text = text.Replace('.', ',');
                         w.Write(text);
                     }

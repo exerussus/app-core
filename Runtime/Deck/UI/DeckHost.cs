@@ -494,7 +494,7 @@ namespace Exerussus.AppCore.Deck
             if (_renderer != null) _renderer.UnregisterUIReloadCallback(OnUIReload);
 
             ReleaseCursor();
-            PlayerPrefs.Save();
+            DeckPrefs.Save();
 
             if (_panelClone != null) Destroy(_panelClone);
             AppDeck.DetachHost(this);
@@ -502,7 +502,7 @@ namespace Exerussus.AppCore.Deck
 
         private void OnApplicationPause(bool paused)
         {
-            if (paused) PlayerPrefs.Save();
+            if (paused) DeckPrefs.Save();
         }
     }
 }

@@ -243,7 +243,15 @@ namespace Exerussus.AppCore.Analytics.Editor
         public static List<string> RunProfile(ExportProfile profile, AnalyticsReportPrefs prefs = null, string folder = null)
         {
             prefs = ApplyProfile(prefs, profile);
-            var data = Build(prefs);
+            return RunProfile(profile, prefs, Options(prefs), folder, out _);
+        }
+
+        /// <summary>
+        /// То же с готовыми настройками: профиль в них уже учтён, и перекрытия вызова (период, теги, представления) сильнее его.
+        /// </summary>
+        public static List<string> RunProfile(ExportProfile profile, AnalyticsReportPrefs prefs, ReportOptions options, string folder, out ReportData data)
+        {
+            data = ReportBuilder.Build(Sources(prefs), Catalog(), options);
             var dir = string.IsNullOrWhiteSpace(folder) ? OutputDir(prefs) : folder;
             var stamp = Stamp();
             var paths = new List<string>();

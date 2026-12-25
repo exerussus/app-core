@@ -43,6 +43,7 @@ namespace Exerussus.AppCore.Analytics
             _adapter = null;
             _store = null;
             _gameClock = null;
+            _sessionEnding = false;
             _collecting = false;
             _profileId = string.Empty;
             _sessionId = string.Empty;
@@ -151,6 +152,7 @@ namespace Exerussus.AppCore.Analytics
             if (!_resetHooked)
             {
                 _resetHooked = true;
+                AppRunner.SessionEnding += OnSessionEnding;
                 AppRunner.GlobalsReset += OnAppRestarted;
             }
 
@@ -169,11 +171,35 @@ namespace Exerussus.AppCore.Analytics
             WriteSystem("app.session.start");
         }
 
-        /// <summary>Перезапуск приложения: незаконченный прогон и часы принадлежали разобранной игре.</summary>
+        /// <summary>
+        /// Перезапуск приложения начинает разборку. Итог прогона вправе поставить сам проект (<c>EndRun</c> в <c>Destroy</c>), поэтому
+        /// закрывается он, только когда снимают адаптер, — после писать было бы некуда — либо в конце.
+        /// </summary>
+        private static void OnSessionEnding()
+        {
+            _sessionEnding = true;
+
+            // Игровое время — последнее, пока владелец часов жив: после разборки они звали бы уничтоженное.
+            if (_runId == null || _gameClock == null) return;
+            var game = double.NaN;
+            try { game = _gameClock(); }
+            catch (Exception e) { Debug.LogWarning($"[AppAnalytics] Игровые часы упали при перезапуске: {e.GetType().Name}: {e.Message}"); }
+            _gameClock = () => game;
+        }
+
+        private static bool _sessionEnding;
+
+        private static void EndRunOnRestart()
+        {
+            if (_sessionEnding && _booted && _runId != null) EndRun("restart");
+        }
+
+        /// <summary>Приложение разобрано: часы принадлежали ему. Прогон, начатый посреди разборки, — тоже.</summary>
         private static void OnAppRestarted()
         {
-            if (!_booted) return;
-            if (_runId != null) EndRun("restart");
+            _sessionEnding = true;
+            EndRunOnRestart();
+            _sessionEnding = false;
             _gameClock = null;
         }
 
@@ -340,6 +366,7 @@ namespace Exerussus.AppCore.Analytics
             if (_resetHooked)
             {
                 _resetHooked = false;
+                AppRunner.SessionEnding -= OnSessionEnding;
                 AppRunner.GlobalsReset -= OnAppRestarted;
             }
 

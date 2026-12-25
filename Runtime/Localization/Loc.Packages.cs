@@ -195,10 +195,11 @@ namespace Exerussus.AppCore.Localization
                     continue;
                 }
 
+                var source = reference.isMod ? LocSource.Mod : LocSource.Project;
                 LocPackage package = null;
                 if (reference.asset != null)
                 {
-                    package = LocPackage.FromText(reference.id, reference.asset.text, LocSource.Project, lenient);
+                    package = LocPackage.FromText(reference.id, reference.asset.text, source, lenient);
                 }
                 else if (!string.IsNullOrEmpty(reference.streamingPath))
                 {
@@ -210,7 +211,7 @@ namespace Exerussus.AppCore.Localization
                         continue;
                     }
 
-                    package = LocPackage.FromFile(reference.id, path, LocSource.Project, lenient);
+                    package = LocPackage.FromFile(reference.id, path, source, lenient);
                 }
 
                 if (package == null) continue;

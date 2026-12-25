@@ -71,15 +71,17 @@ namespace Exerussus.AppCore.UI
         public void Cancel() => Stop(true);
 
         private TrickleDown _downPhase;
-        private int _completedPointer = -1;
+        private int _completedPointers;   // бит — указатель, чьё удержание завершено, а палец ещё не отпущен
         private int _swallowFrame = -1;
+
+        private static int BitOf(int pointerId) => 1 << (pointerId & 31);
 
         // Захват снят, но движок сообщит об этом кнопке только со следующим событием указателя. Палец не двигался — это само
         // отпускание, и кнопка приняла бы его за клик.
         private void SwallowUp(PointerUpEvent e)
         {
-            if (e.pointerId != _completedPointer) return;
-            _completedPointer = -1;
+            if ((_completedPointers & BitOf(e.pointerId)) == 0) return;
+            _completedPointers &= ~BitOf(e.pointerId);
             _swallowFrame = Time.frameCount;
 
             // Удержал и потащил: отпускание — конец перетаскивания, оно само погасит клик.
@@ -97,7 +99,8 @@ namespace Exerussus.AppCore.UI
 
         private void OnDown(PointerDownEvent e)
         {
-            _completedPointer = -1;
+            // Второй палец защиту первого не снимает: тот ещё на элементе, и его отпускание — не клик.
+            _completedPointers &= ~BitOf(e.pointerId);
             _swallowFrame = -1;
             if (IsHolding || !CanStartManipulation(e)) return;
 
@@ -169,7 +172,7 @@ namespace Exerussus.AppCore.UI
             // Обработчик прогресса мог сам прервать удержание.
             if (!IsHolding || Progress < 1f) return;
 
-            _completedPointer = _pointerId;
+            _completedPointers |= BitOf(_pointerId);
             Finish(true);
             Completed?.Invoke(this);
         }

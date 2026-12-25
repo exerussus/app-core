@@ -19,7 +19,7 @@ using UnityEngine.UIElements;
 
 namespace Exerussus.Nexus.Pages.App
 {
-    [BuildStep("version-json", "version.json рядом с билдом", BuildStage.Post,
+    [BuildStep("version-json", "version.json рядом с билдом", BuildStage.Post, Order = BuildStepAttribute.OrderFiles,
         Description = "Пишет version.json (версия, хэш, профиль, платформа, время) в корень папки сборки. Ставьте перед Zip.")]
     internal sealed class VersionJsonStep : BuildStep<VersionJsonStep.Settings>
     {

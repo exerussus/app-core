@@ -107,18 +107,31 @@ namespace Exerussus.AppCore.Audio.Editor
             bool renamed = draft.OriginalKey != null && draft.OriginalKey != key;
             string folder = SoundKeys.FolderOf(key);
 
+            // Новые файлы — сперва в сторону: битый или пропавший должен остановить правку, пока прежние клипы на месте.
+            string stageError = Stage(draft, out List<string> staged);
+            if (stageError != null) return stageError;
+            bool filesTouched = renamed || staged.Count > 0;
+
             // ---- перенос папки
             if (renamed)
             {
                 // И у ключа без своей папки: чужие файлы новой ушли бы в корзину.
                 if (AssetDatabase.IsValidFolder(folder) && HasOwnFiles(folder))
+                {
+                    Unstage(staged);
                     return $"в {folder} уже лежат файлы — выберите другой ключ";
+                }
 
                 string oldFolder = SoundKeys.FolderOf(draft.OriginalKey);
                 if (AssetDatabase.IsValidFolder(oldFolder))
                 {
                     string moveError = MoveOwnFiles(oldFolder, folder);
-                    if (moveError != null) return moveError;
+                    if (moveError != null)
+                    {
+                        Unstage(staged);
+                        return moveError;
+                    }
+
                     DeleteEmptyUp(oldFolder);
                 }
                 report?.Add($"{draft.OriginalKey} → {key}");
@@ -129,16 +142,17 @@ namespace Exerussus.AppCore.Audio.Editor
             if (draft.Clips.Count > 0) EnsureFolder(folder);
 
             int temp = 0;
+            int nextStaged = 0;
             var keepPaths = new HashSet<string>(StringComparer.Ordinal);
             foreach (DraftClip d in draft.Clips)
             {
                 string path;
                 if (!string.IsNullOrEmpty(d.ExternalPath))
                 {
-                    if (!File.Exists(d.ExternalPath)) { report?.Add($"файл пропал: {d.ExternalPath}"); continue; }
-                    path = $"{folder}/__new_{temp++}{Path.GetExtension(d.ExternalPath).ToLowerInvariant()}";
-                    File.Copy(d.ExternalPath, path, true);
-                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    string from = staged[nextStaged++];
+                    path = $"{folder}/__new_{temp++}{Path.GetExtension(from)}";
+                    string stagedError = AssetDatabase.MoveAsset(from, path);
+                    if (!string.IsNullOrEmpty(stagedError)) { report?.Add($"не перенёсся {from}: {stagedError}"); continue; }
                 }
                 else
                 {
@@ -149,6 +163,7 @@ namespace Exerussus.AppCore.Audio.Editor
                         string copy = $"{folder}/__new_{temp++}{Path.GetExtension(path).ToLowerInvariant()}";
                         if (!AssetDatabase.CopyAsset(path, copy)) { report?.Add($"не скопировался {path}"); continue; }
                         path = copy;
+                        filesTouched = true;
                     }
                 }
 
@@ -170,6 +185,7 @@ namespace Exerussus.AppCore.Audio.Editor
                     if (!keepPaths.Contains(path))
                     {
                         AssetDatabase.MoveAssetToTrash(path);
+                        filesTouched = true;
                         report?.Add($"в корзину: {Path.GetFileName(path)}");
                     }
 
@@ -193,7 +209,8 @@ namespace Exerussus.AppCore.Audio.Editor
                         list[i] = e;
                     }
 
-            SoundCatalog.Commit(settings, list.ToArray(), renamed ? $"Звук {draft.OriginalKey} → {key}" : $"Звук {key}");
+            SoundCatalog.Commit(settings, list.ToArray(), filesTouched ? null : $"Звук {key}");
+            DropStaging();
             if (!AssetDatabase.IsValidFolder(folder) || finalClips.Count == 0) DeleteEmptyUp(folder);
 
             if (renamed)
@@ -207,6 +224,46 @@ namespace Exerussus.AppCore.Audio.Editor
             return null;
         }
 
+        private const string StagingFolder = SoundSettings.ClipsRoot + "/__import";
+
+        /// <summary>Скопировать и импортировать новые файлы черновика во временную папку. Ошибка — если хоть один не звук; тогда ничего не остаётся.</summary>
+        private static string Stage(SoundDraft draft, out List<string> staged)
+        {
+            staged = new List<string>();
+            foreach (DraftClip d in draft.Clips)
+            {
+                if (string.IsNullOrEmpty(d.ExternalPath)) continue;
+                string error = null;
+                if (!File.Exists(d.ExternalPath)) error = $"файл пропал: {d.ExternalPath}";
+                else
+                {
+                    EnsureFolder(StagingFolder);
+                    string path = $"{StagingFolder}/{staged.Count}{Path.GetExtension(d.ExternalPath).ToLowerInvariant()}";
+                    File.Copy(d.ExternalPath, path, true);
+                    staged.Add(path);
+                    AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+                    if (AssetDatabase.LoadAssetAtPath<AudioClip>(path) == null) error = $"не аудио: {d.ExternalPath}";
+                }
+
+                if (error == null) continue;
+                Unstage(staged);
+                return error;
+            }
+
+            return null;
+        }
+
+        private static void Unstage(List<string> staged)
+        {
+            foreach (string path in staged) AssetDatabase.DeleteAsset(path);
+            DropStaging();
+        }
+
+        private static void DropStaging()
+        {
+            if (AssetDatabase.IsValidFolder(StagingFolder)) AssetDatabase.DeleteAsset(StagingFolder);
+        }
+
         /// <summary>Удалить ключ: запись из каталога, свои клипы — в корзину, пустые папки — прочь.</summary>
         public static void Delete(SoundSettings settings, string key, List<string> report)
         {
@@ -215,15 +272,21 @@ namespace Exerussus.AppCore.Audio.Editor
             if (index < 0) return;
 
             string folder = SoundKeys.FolderOf(key);
+            bool filesTouched = false;
             if (AssetDatabase.IsValidFolder(folder))
             {
-                foreach (string path in OwnAudioFiles(folder)) AssetDatabase.MoveAssetToTrash(path);
+                foreach (string path in OwnAudioFiles(folder))
+                {
+                    AssetDatabase.MoveAssetToTrash(path);
+                    filesTouched = true;
+                }
+
                 DeleteEmptyUp(folder);
             }
 
             var list = new List<SoundEntry>(entries);
             list.RemoveAt(index);
-            SoundCatalog.Commit(settings, list.ToArray(), $"Удалён звук {key}");
+            SoundCatalog.Commit(settings, list.ToArray(), filesTouched ? null : $"Удалён звук {key}");
 
             report?.Add($"удалён {key}");
             foreach (string usage in FindUsages(key)) report?.Add($"ключ остался в коде: {usage}");

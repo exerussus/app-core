@@ -59,7 +59,9 @@ namespace Exerussus.AppCore.Editor.Build
             }
 
             var settings = BuildStampSettings.Load();
-            var git = GitInfo.Read(settings.hashLength, settings.markDirty);
+            var git = GitInfo.BuildSnapshot ?? GitInfo.ReadForBuild(settings.hashLength, settings.markDirty);
+            if (settings.markDirty && git.Hash.Length > 0 && !git.DirtyKnown)
+                Debug.LogWarning("[AppCore] Чистота рабочего дерева не проверена (нет git в PATH или он не ответил) — пометки «-dirty» у сборки не будет, даже если правки есть.");
             var profile = BuildProfile.GetActiveBuildProfile();
 
             info.EditorStamp(
@@ -76,6 +78,9 @@ namespace Exerussus.AppCore.Editor.Build
             // Упавший билд не вызывает postprocess — откатим на первом тике после билда.
             EditorApplication.update -= WaitBuildEnd;
             EditorApplication.update += WaitBuildEnd;
+            // Пакетный режим выходит сразу после упавшей сборки, без тиков.
+            EditorApplication.quitting -= RevertOnQuit;
+            EditorApplication.quitting += RevertOnQuit;
 
             Debug.Log($"[AppCore] Штамп билда: {info.FullVersion}");
         }
@@ -98,7 +103,14 @@ namespace Exerussus.AppCore.Editor.Build
         {
             if (BuildPipeline.isBuildingPlayer) return;
             EditorApplication.update -= WaitBuildEnd;
+            EditorApplication.quitting -= RevertOnQuit;
             Revert();
+        }
+
+        private static void RevertOnQuit()
+        {
+            try { Revert(); }
+            catch (Exception ex) { Debug.LogWarning("[AppCore] BuildInfo остался проштампованным, вернётся при следующем запуске: " + ex.Message); }
         }
     }
 
@@ -179,7 +191,15 @@ namespace Exerussus.AppCore.Editor.Build
             BuildInfo.EditorProvider = BuildInfoPlayMode.Provide;
             EditorApplication.playModeStateChanged -= BuildInfoPlayMode.OnPlayModeChanged;
             EditorApplication.playModeStateChanged += BuildInfoPlayMode.OnPlayModeChanged;
-            EditorApplication.delayCall += EnsureEditorState;
+            // Воркер импорта вернул бы штамп посреди сборки основного редактора.
+            if (!AssetDatabase.IsAssetImportWorkerProcess()) EditorApplication.delayCall += EnsureEditorState;
+        }
+
+        // В пакетном режиме метод запуска выполняется раньше отложенных вызовов и увидел бы ассет от упавшей сборки.
+        [InitializeOnLoadMethod]
+        private static void RestoreInBatch()
+        {
+            if (Application.isBatchMode && !AssetDatabase.IsAssetImportWorkerProcess()) EnsureEditorState();
         }
 
         // Ассет не проштампован вне билда (восстановление после сбоя билда/редактора).

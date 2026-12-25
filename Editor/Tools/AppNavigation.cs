@@ -67,22 +67,38 @@ namespace Exerussus.AppCore.Editor
 
         // ============================================================ реестр
 
+        /// <summary>Контроллер с таким id назывался бы как базовый класс пакета (<c>app</c> → <c>AppPageController</c>) и сломал бы все остальные.</summary>
+        public static bool IsReservedId(ViewKind kind, string id) =>
+            string.Equals(AppNaming.ControllerName((id ?? string.Empty).Trim(), kind), ViewCodeGenerator.BaseTypeName(kind), StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Зарегистрированный id с тем же именем типа (<c>null</c> — нет). Папка вью, контроллер и <c>.Elements.cs</c> называются
+        /// по типу, а на Windows и macOS регистр в путях не различается: <c>gameover</c> затёр бы файлы <c>game_over</c>.
+        /// </summary>
+        public static string TypeTwin(NavigationSettings s, ViewKind kind, string id)
+        {
+            var type = AppNaming.TypeName(id, kind);
+            foreach (var existing in s.GetIds(kind))
+                if (existing != id && string.Equals(AppNaming.TypeName(existing, kind), type, StringComparison.OrdinalIgnoreCase))
+                    return existing;
+            return null;
+        }
+
         /// <summary>Проблема id для вида (null — id годится): формат, повтор, совпадение класса.</summary>
         public static string CheckNewId(ViewKind kind, string id)
         {
             id = (id ?? string.Empty).Trim();
             if (id.Length == 0) return "пустой id";
             if (!ValidIdRx.IsMatch(id)) return $"id «{id}»: только латиница, цифры, «_» и «-»";
+            if (IsReservedId(kind, id)) return $"id «{id}» занят самим AppCore: контроллер назывался бы как его базовый класс {ViewCodeGenerator.BaseTypeName(kind)}";
 
             var s = AppCoreAssets.FindNavigationSettings();
             if (s == null) return null;
             if (s.GetIds(kind).Contains(id)) return $"id «{id}» уже зарегистрирован ({kind})";
 
-            // Папка вью, контроллер и .Elements.cs называются по типу: main_menu и main-menu делили бы их.
-            var type = AppNaming.TypeName(id, kind);
-            foreach (var existing in s.GetIds(kind))
-                if (string.Equals(AppNaming.TypeName(existing, kind), type, StringComparison.Ordinal))
-                    return $"id «{id}» даёт то же имя типа «{type}», что и «{existing}» ({kind}): у них были бы общие папка и контроллер";
+            var twin = TypeTwin(s, kind, id);
+            if (twin != null)
+                return $"id «{id}» даёт то же имя типа «{AppNaming.TypeName(id, kind)}», что и «{twin}» ({kind}): у них были бы общие папка и контроллер";
 
             var cls = ClassOf(s, kind, id);
             if (cls == null) return null;
@@ -388,7 +404,9 @@ namespace Exerussus.AppCore.Editor
         /// </summary>
         public static bool IsGeneratedUpToDate(NavigationSettings s, out string stale)
         {
-            stale = null;
+            stale = EntriesUpToDate(s) ? null : AppCorePaths.NavigationSettingsPath + " (классы навигации)";
+            if (stale != null) return false;
+
             var targets = BuildTargetFiles(s);
             foreach (var (path, text) in targets)
                 if (!SameText(path, text)) { stale = path; break; }
@@ -412,6 +430,22 @@ namespace Exerussus.AppCore.Editor
                 }
             }
             return stale == null;
+        }
+
+        /// <summary>Записи «класс → цель» в ассете — те, что следуют из его же id. Слияние веток легко теряет часть.</summary>
+        public static bool EntriesUpToDate(NavigationSettings s)
+        {
+            if (s == null) return true;
+            var expected = new HashSet<(string, NavigationSettings.EntryKind, string)>();
+            foreach (var e in BuildEntries(s)) expected.Add((e.ClassName, e.Kind, e.Page));
+            var count = 0;
+            foreach (var e in s.Entries)
+            {
+                if (!e.Bound || !expected.Contains((e.ClassName, e.Kind, e.Page))) return false;
+                count++;
+            }
+
+            return count == expected.Count;
         }
 
         private static bool SameText(string path, string expected)

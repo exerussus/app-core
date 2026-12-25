@@ -50,7 +50,8 @@ namespace Exerussus.AppCore.Editor
             AppPlatforms.PlaceAll(s, report);
             if (report.Lines.Count > 0) UnityEngine.Debug.Log("[AppCore] Undo: " + string.Join("; ", report.Lines));
             foreach (var warning in report.Warnings) UnityEngine.Debug.LogWarning("[AppCore] " + warning);
-            AppNavigation.WriteNavTargets(s, out _);
+            if (!AppNavigation.EntriesUpToDate(s)) AppNavigation.Regenerate(s);
+            else AppNavigation.WriteNavTargets(s, out _);
         }
     }
 }

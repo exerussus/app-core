@@ -160,6 +160,7 @@ namespace Exerussus.AppCore.Analytics.Reports
                     while (_i < _s.Length && (char.IsLetterOrDigit(_s[_i]) || _s[_i] == '_' || _s[_i] == '.')) _i++;
                     _text = _s.Substring(start, _i - start);
                     _tok = Tok.Name;
+                    if (_text == "@prop" && _i < _s.Length && _s[_i] == '[') BracketName();
                     return;
                 }
 
@@ -194,6 +195,16 @@ namespace Exerussus.AppCore.Analytics.Reports
                 }
 
                 throw Error("непонятный символ «" + c + "»");
+            }
+
+            /// <summary><c>@prop['ab-test']</c>: в <c>@prop.ab-test</c> дефис — вычитание.</summary>
+            private void BracketName()
+            {
+                var quote = _i + 1 < _s.Length ? _s[_i + 1] : ' ';
+                var end = quote == '\'' || quote == '"' ? _s.IndexOf(quote, _i + 2) : -1;
+                if (end <= _i + 2 || end + 1 >= _s.Length || _s[end + 1] != ']') throw Error("ожидалось @prop['имя']");
+                _text = "@prop." + _s.Substring(_i + 2, end - _i - 2);
+                _i = end + 2;
             }
 
             private bool IsOp(string op) => _tok == Tok.Op && _text == op;
@@ -466,6 +477,13 @@ namespace Exerussus.AppCore.Analytics.Reports
                             var v = args[0](r);
                             return v.IsNull ? v : JsonValue.Of(v.AsText().ToLowerInvariant());
                         };
+                    case "ver":
+                        Arity(1, 1);
+                        return r =>
+                        {
+                            var v = args[0](r);
+                            return v.IsNull ? v : JsonValue.Of(VersionKey(v.AsText()));
+                        };
                     case "has":
                         Arity(1, 1);
                         return r => JsonValue.Of(!args[0](r).IsNull);
@@ -473,12 +491,32 @@ namespace Exerussus.AppCore.Analytics.Reports
                         Arity(3, 3);
                         return r => Truthy(args[0](r)) ? args[1](r) : args[2](r);
                     default:
-                        throw Error("нет функции «" + name + "» (есть: abs round min max len lower has if)");
+                        throw Error("нет функции «" + name + "» (есть: abs round min max len lower ver has if)");
                 }
             }
         }
 
         // ============================================================ значения
+
+        /// <summary>
+        /// Версия строкой, которая сравнивается по порядку выпусков: как текст или дробь 1.10 меньше 1.9. Хвост сборки
+        /// («+abc») не учитывается, предрелиз («-rc1») — раньше выпуска.
+        /// </summary>
+        internal static string VersionKey(string version)
+        {
+            var text = version.Trim();
+            var plus = text.IndexOf('+');
+            if (plus >= 0) text = text.Substring(0, plus);
+            var dash = text.IndexOf('-');
+            var tail = dash >= 0 ? text.Substring(dash) : "~";
+            if (dash >= 0) text = text.Substring(0, dash);
+
+            var parts = text.TrimStart('v', 'V').Split('.');
+            var sb = new System.Text.StringBuilder("v");
+            for (var i = 0; i < Math.Max(4, parts.Length); i++)
+                sb.Append(i < parts.Length ? parts[i].PadLeft(8, '0') : "00000000").Append('.');
+            return sb.Append(tail).ToString();
+        }
 
         private static double Num(JsonValue v)
         {

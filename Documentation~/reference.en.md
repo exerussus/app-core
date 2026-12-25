@@ -113,7 +113,7 @@ When desktop and phone have different screens, split them into platforms. A plat
 - **Code.** Ids of platform views are in the assembly's `NavTargets<Platform>` class, common ones in `NavTargets`. The controller lives in the platform assembly or in one that references it. Commands add and remove the asmref in the view folder; `app.platform.define` with another assembly moves the code of all views of the platform there.
 - **Play.** A runner with a platform does not create foreign controllers and finds foreign views neither by name nor by id. It starts with the first page it can see, its own or a common one. A runner without a platform sees everything, which is for the editor only: `app.validate` reports it and a build with such a runner is refused. When a platform is required, it does not start in the editor either.
 - **Builds.** A platform is in the build if its assembly is (by the active profile; `extraScriptingDefines` are not considered). The layouts of the others are removed from the registry for the duration of the build; view numbers do not shift. A copy of the registry stays in `Library/AppCore` and is restored after the build, after a failed build, on editor exit, or on the next editor start. A registry that differs from the files is not built; run `app.generate`.
-- **Checks** run in `app.validate` and before every build. A file belongs to a platform if it is in the folder of its view or in a folder compiled into its assembly or into one on top of it; everything else is common. Layouts are checked together with nested templates: files, element types, and navigation classes. Files loaded by address or from Resources are not checked. Addressables bundles are built apart from the player and the registry is not stripped for them, so keep the runner scene and `NavigationSettings` out of bundles.
+- **Checks** run in `app.validate` and before every build. A file belongs to a platform if it is in the folder of its view or in a folder compiled into its assembly or into one on top of it; everything else is common. Layouts are checked together with nested templates: files, element types, and navigation classes. Files loaded by address, from Resources, or through Preloaded Assets (clips of `SoundSettings`) are not checked; for a `.loc` package of another platform the build prints a warning, because the package list is common. Addressables bundles are built apart from the player and the registry is not stripped for them, so keep the runner scene and `NavigationSettings` out of bundles.
 
 ## UXML layers and fragments
 
@@ -183,7 +183,7 @@ The "development builds" modes (AppDeck, the version overlay, localization traci
 
 The `Exerussus.AppCore.UI` assembly compiles when LitMotion is present: toasts, a confirm dialog, tooltips, floating text, holds, drag, tabs, an input gate, and `UiFx` on LitMotion. Add `new AppUiService()` to the service registry and `UiSettings` to the runner's Shared Objects; scaffold templates with `nexus ui.scaffold`. After warm-up, toasts, the confirm dialog, and animations do not allocate.
 
-The confirm dialog is modal for the keyboard and gamepad as well: input does not pass below it, the cursor is free while it is open, and Back answers "no". A press within 0.25 s of opening is not an answer, because it is the second click of whatever opened the dialog. `Cancel(handle)` withdraws a request. A throwing answer or subscriber does not stop the queue. A hold also works on a button: a short press is a normal click, and a completed hold gives no click.
+The confirm dialog is modal for the keyboard and gamepad as well: input does not pass below it, the cursor is free while it is open, and Back answers "no". A press within 0.25 s of opening is not an answer, because it is the second click of whatever opened the dialog. `Cancel(handle)` withdraws a request. A throwing answer or subscriber does not stop the queue. Texts are ready strings or keys: `new ConfirmRequest(L.ASK, L.ASK_BODY, L.YES, L.NO)`, `toasts.Show(L.SAVED)`, `floating.Spawn(pos, L.BONUS)`; the question can be a ready string too: `new ConfirmRequest(L.ASK, Loc.Format(L.ASK_BODY, …), L.YES)`. A string like `"^KEY"` passed as plain text is not translated. A hold also works on a button: a short press is a normal click, and a completed hold gives no click. A drag (`DragManipulator`) starts past its threshold even when one fast move leaves the element, and a second finger does not take over a press that has begun.
 
 ## Navigation and the safe area
 
@@ -205,15 +205,17 @@ Use the generated `NavTargets` IDs when calling the runner in code. An open fiel
 
 `BuildInfo` records the version, Git hash, build profile, platform, and timestamp before a build. The editor restores the asset after the build. Configure the version overlay under **Nexus → App → Build → BuildInfo**.
 
-Pre- and post-build extensions use `Exerussus.AppCore.Editor.Build`. A step derives from `BuildStep<TSettings>` and declares `[BuildStep(id, name, stage)]`. `BuildStepContext`, `BuildTokens`, and `IBuildStepHost` provide the build metadata, token expansion, and settings host. The pipeline discovers steps from project assemblies that reference `Exerussus.AppCore.Editor`. See [the build step contract](../Editor/Build/Pipeline/BuildSteps.cs) for the registration rules.
+Pre- and post-build extensions use `Exerussus.AppCore.Editor.Build`. A step derives from `BuildStep<TSettings>` and declares `[BuildStep(id, name, stage)]`. `BuildStepContext`, `BuildTokens`, and `IBuildStepHost` provide the build metadata, token expansion, and settings host. The pipeline discovers steps from project assemblies that reference `Exerussus.AppCore.Editor`. See [the build step contract](../Editor/Build/Pipeline/BuildSteps.cs) for the registration rules. `Order` on the attribute (`OrderFiles`, `OrderArchive`, `OrderPublish`) is the step's place among its neighbours: an archive placed before the files it should contain, or an upload before the archive, gives a warning.
+
+A build with uncommitted changes is marked dirty, and files git does not know yet count as changes. The git state is read before the pre-steps, so their own edits do not make a build dirty. An S3 upload in sync mode stops with an error when another profile uploads a folder to the same path or inside it, because one would delete the files of the other. Where the neighbour's path is not known for certain (the current platform pipeline, `{date}`), it is a warning.
 
 The Nexus App page ships inside this package (`Editor/NexusPlugins/app`, root marker `Editor/NexusPlugins/nexus-plugins.json`). Nexus 2.0.0-pre.19 and later finds it when packages change; older versions need Manage → «Найти корни плагинов». The page and the runtime always share one version.
 
-`VersionBumper` (`Exerussus.AppCore.Editor.Build`) writes the X.Y.Z version, Android versionCode, and iOS buildNumber to every carrier at once: Project Settings, build profiles that override Player Settings, and the active settings. It re-reads them afterwards, retries once, and reports the carriers that still differ. The Build tab, `nexus app.version`, and the Android step all use it.
+`VersionBumper` (`Exerussus.AppCore.Editor.Build`) writes the X.Y.Z version, Android versionCode, and iOS buildNumber to every carrier at once: Project Settings, build profiles that override Player Settings, and the active settings. It re-reads them afterwards, retries once, and reports the carriers that still differ. The Build tab, `nexus app.version`, and the Android step all use it. The version must be exactly X.Y.Z. An iOS build number may be dotted (`1.2.17`): it is compared by parts and its last part grows; the Android step leaves it alone.
 
-The built-in pre-step **Android: build number and signing** (`android-signing`) goes first in an Android profile's pipeline. It raises versionCode by 1 in every carrier and applies the keystore, alias, and both passwords from the personal `UserSettings/…/android-signing.json`, which stays out of git. Its settings can pick a keystore, create one in a popup (PKCS12, RSA 2048, through the `keytool` of Unity's JDK), and check it (`keytool -list` and `-certreq`). Other platforms skip the step.
+The built-in pre-step **Android: build number and signing** (`android-signing`) goes first in an Android profile's pipeline. It raises versionCode by 1 in every carrier and applies the keystore, alias, and both passwords from the personal `UserSettings/…/android-signing.json`, which stays out of git. Its settings can pick a keystore, create one in a popup (PKCS12, RSA 2048, through the `keytool` of Unity's JDK), and check it (`keytool -list` and `-certreq`). Other platforms skip the step. After the build, even a failed one, the previous signing values return to Project Settings, so a personal keystore path does not reach the shared file.
 
-The built-in post-step **Publish to proto-host** (`proto-host-site`) goes after `version.json` and runs `ph -s <server> site publish <site> <folder>` for a WebGL build. It needs `ph` on PATH and proto-host 1.0.0-alpha.6 or later, which serves Unity's compressed files with the right headers. Turn Decompression Fallback off; with Name Files As Hashes the browser keeps build files for a year. Assign a domain once with `ph site domain <site> <domain>`; the step warns when there is none. `ph site rollback <site>` brings the previous release back.
+The built-in post-step **Publish to proto-host** (`proto-host-site`) goes after `version.json` and runs `ph -s <server> site publish <site> <folder>` for a WebGL build. It needs `ph` (on PATH, in a usual install folder, or at the path in the step's personal settings) and proto-host 1.0.0-alpha.6 or later, which serves Unity's compressed files with the right headers. Turn Decompression Fallback off; with Name Files As Hashes the browser keeps build files for a year. Assign a domain once with `ph site domain <site> <domain>`; the step warns when there is none. `ph site rollback <site>` brings the previous release back.
 
 `TextSettings` defines character sets, source scanning, and font fallbacks. Apply the settings on the Nexus **Text** tab to update panel text settings and bake atlases. The build check also bakes fonts and stops if no configured font contains a required character.
 
@@ -240,7 +242,7 @@ Text.Set(label, "^HERO_POINTS_LEFT", ("count", left));
 Loc.Plural("^SCENARIO_COUNT", scenarioCount);
 ~~~
 
-Named and positional arguments share the same template. Numeric formats include `N2`, `P0`, and `0.0`. Unrecognized formats and missing arguments leave their tokens in the text. Enable `WarnUnknownTokens` for diagnostics. Use `{{` and `}}` for literal braces. The language header can specify `plural=`, and projects can register custom rules through `PluralRules.Register`.
+Named and positional arguments share the same template. Numeric formats include `N2`, `P0`, and `0.0`. Unrecognized formats and missing arguments leave their tokens in the text. Enable `WarnUnknownTokens` for diagnostics. Use `{{` and `}}` for literal braces; they show as single braces even in a string without arguments. For your own substitution take the pattern, `string.Format(Loc.Pattern("^KEY"), …)`; the decoration in `Text.Set(label, "^KEY", decorate)` receives the pattern too. The language header can specify `plural=`, and projects can register custom rules through `PluralRules.Register`. For an untranslated string the plural form follows the rule of the language whose text is shown. The base value (without a form suffix) is required, and `loc.check` warns when it is missing.
 
 Views translate their trees when they mount and rebuild the localized text when the language changes; hidden views rebuild once when shown. Controllers expose `Text` (a repeated `Set` with the same template and values costs nothing) and `OnLanguageChanged()`. Outside an AppCore view, own and dispose a `LocBinder`.
 
@@ -252,7 +254,7 @@ An `ILocTextProcessor` prepares a translation once (parsing, subscriptions throu
 
 - **Passes.** Add an `ILocPass` with `Loc.AddPass(id, pass, stage, owner, source)`. `Pattern` runs before argument substitution and caches its result. `Text` runs on the rendered value. `Wants` declares the dependencies of a template. Use `Loc.RefreshPass(id, dependency)` to update affected strings and `Loc.Escape` for project or mod data inserted at the pattern stage.
 - **Resolvers.** `Loc.AddResolver` supplies values for keys still missing after language fallbacks. Misses are cached. Use `Loc.RefreshResolvers()` when the source catalog changes.
-- **Layers.** `Loc.AddLayer`, `AddLayerFromText`, and `AddLayerFromFile` apply patches in insertion order. Later layers take precedence. Use unique IDs, with `appcore` and `base` reserved. Mod sources are subject to key and markup restrictions. Group changes inside `Loc.Batch()` to rebuild once.
+- **Layers.** `Loc.AddLayer`, `AddLayerFromText`, and `AddLayerFromFile` apply patches in insertion order. Later layers take precedence. Use unique IDs, with `appcore` and `base` reserved. `source` defaults to `Mod`, so a project's own patch should pass `LocSource.Project`. Mod sources are subject to key and markup restrictions, and rejected edits give one warning per layer. Group changes inside `Loc.Batch()` to rebuild once.
 - **Diagnostics.** `Loc.History(key, lang)` records overwrites, rejections, and fallbacks when tracing is enabled. AppDeck exposes `loc.lang`, `loc.where`, `loc.history`, `loc.missing`, `loc.layers`, `loc.passes`, and `loc.reload`. Build checks compare code and UXML keys with the base catalog and installed packages.
 - **Startup.** Call `Loc.OverrideEnabled(false)` before first use to disable localization for a run. The settings offer `DisableInBatchMode`. The localization cache is main-thread only.
 
@@ -278,7 +280,7 @@ Loc.SetPackages(this, packages);
 
 ## Editor tools and Nexus CLI
 
-`AppViewTools`, `AppRegistry`, `AppScreens`, and `AppNavigation` in `Exerussus.AppCore.Editor` do what the Nexus App page does, without dialogs, for automation. Nexus CLI commands are idempotent:
+`AppViewTools`, `AppRegistry`, `AppScreens`, and `AppNavigation` in `Exerussus.AppCore.Editor` do what the Nexus App page does, without dialogs, for automation. Repeating `create`, `set`, `define`, `scaffold`, or `generate` in the Nexus CLI breaks and resets nothing; a repeated `app.runner.create` or `app.delete` reports that the runner already exists or the view is gone and exits with code 1:
 
 ~~~text
 nexus app.views [page|popup|fragment|screen]          registry with all columns, controllers, screens
@@ -305,6 +307,8 @@ nexus app.deck "analytics.status" | app.deck --list
 
 A command that changes code (`NavTargets`, the factory, a controller) waits for compilation and prints the result. `app.screen.scaffold`, `ui.scaffold`, and `app.validate --fix` refuse to run in Play Mode.
 
+In action class names (`.to-<id>__navigation`) the id is lower case even if the registry has capitals.
+
 ## Sound
 
 `Exerussus.AppCore.Audio` provides the sound catalog at `Assets/App/Settings/SoundSettings.asset`. The Nexus App sound tab manages keys such as `UI.Effects.Click`, defaults, variants, volume, pitch, cooldowns, and mixer groups. Generated sound IDs live in `Assets/App/Generated/AppSounds.cs`. Use `AppSound.Play(id)` for an ID or `AppSound.Get(key)` for a reusable handle. Volume and mute controls apply to active voices. `Reload()` preserves the master volume.
@@ -317,6 +321,7 @@ A command that changes code (`NavTargets`, the factory, a controller) waits for 
 - `AppDeck.BlocksInput`, `IsTyping`, and `OpenChanged` help coordinate game input. Projects provide their own target selection with `SetTarget` and `RegisterTargetResolver`.
 - The console's copy action exports entries matching filters and search, including timestamps and available stacks. Use `log.copy [all|errors]`, `AppDeck.CopyLog()`, or `AppDeck.ExportLog()`. WebGL copies to the browser clipboard.
 - Named arguments follow positional ones, Python-style: `give sword count=3`, `say text="a b; c"`. A positional argument after a named one, or the same argument twice, is an error; a word with `=` whose name matches no argument stays a plain value.
+- An integer outside `int` read with `GetInt`, `1,000`, `NaN`, and infinity are command errors rather than some other number. Inside quotes only `\"` and `\\` are escapes, so `"C:\My Games"` stays a path. `$` is the selected target; `$word` is an ordinary token for resolvers.
 - Register at `BeforeSceneLoad` or later. `Execute` and `ExecuteCaptured` run on the main thread. A trailing argument entirely in quotes is unwrapped.
 
 ~~~csharp
@@ -338,9 +343,9 @@ AppDeck.UnregisterAll(owner);
 A probe is a switchable debug mode: verbose logs, drawing, a mock behind an interface, a bot driving the local hero, world metrics. Probes are toggled only with the `probe` console command. A disabled probe costs nothing: no tick, subscriptions, swaps, or buffers.
 
 - **Contract.** `IProbe`: `Id` (`combat.hits`), `Purpose` (one line), `Signature` (command syntax), `Enable(CommandContext args)` and `Disable()`. Per-frame work goes through `IProbeTick.Tick()` (LateUpdate) only while enabled. `ProbeBase` covers probes without arguments.
-- **Assembly.** Keep probes in `<Game>.Probes` with `defineConstraints: UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`. Types marked `[Probe]` or `[Probe("battle")]` are discovered once at startup and created with a parameterless constructor.
+- **Assembly.** Keep probes in `<Game>.Probes` with `defineConstraints: UNITY_EDITOR || APPCORE_DEV || APPCORE_PROBES`. Types marked `[Probe]` or `[Probe("battle")]` are discovered once at startup by reflection and created with a parameterless constructor. If a build with probes uses a Managed Stripping Level above Minimal, mark the class `[UnityEngine.Scripting.Preserve]`.
 - **Scopes.** The game marks where it is with `Probes.Enter("battle", owner)` and `Probes.Exit(owner)`. A scoped probe exists only while its scope is open; closing the scope disables it. `Probes.Register(probe, owner, scope)` and `Probes.Unregister(owner)` handle one-off probes. These calls and `ProbePoint<T>.Emit` are `[Conditional]` on the same symbols, so release builds drop them.
-- **Memory.** Enabled probes and their arguments are remembered and re-enabled when the scope opens again, within a run and, in the editor and development builds, across runs.
+- **Memory.** Enabled probes and their arguments are remembered and re-enabled when the scope opens again, within a run and, in the editor and development builds, across runs. A refusal (`args.Error`: no hero or target) does not clear the memory: the probe tries again on the next scope entry, target selection, or resolver registration. A probe that throws in `Enable` or `Tick` is forgotten. A typo in arguments does not stop a running probe.
 - **Probe points.** `ProbePoint<T>.Emit(in value)` publishes data the game does not otherwise expose. Without listeners it is a null check. Probes call `Listen` in `Enable` and `Unlisten` in `Disable`.
 - **Network tick.** Set `Probes.TickSource` to add the tick to PRB frame lines.
 
@@ -359,10 +364,10 @@ probe dump | probe copy    file path (or records into the console) | records to 
 Probes write only through `ProbeLog`: a record schema once, then values.
 
 - **Location.** Editor: `Probes/` at the project root next to `Assets`; AppCore creates it with a `*` `.gitignore` once the project has probes. Builds: `Probes/` next to the executable (next to the `.app` on macOS) when writable, otherwise `persistentDataPath/Probes`. WebGL keeps records in memory (`ProbeLog.MemoryLimit`) and prints them to the console on `probe dump` and when the last probe turns off.
-- **File.** One per run, `<yyyyMMdd-HHmmss>.prb`, opened on the first row and written in chunks by a background thread.
+- **File.** One per run, `<yyyyMMdd-HHmmss>.prb`, opened on the first row and written in chunks by a background thread. Rows written while the application quits (from a service's `Destroy`) go to the same file. If the disk fails, recording continues in memory.
 - **Format.** `#prb 1 …` header; `@<tag> <probe>:<record> <col> <col.2>` schema (`.n` is decimal places); `>Δframes Δms [Δtick]` frame line only when a new frame writes, `>=` for an absolute frame; `$n=text` dictionary; rows `<tag> v v v` with `1`/`0`, `-` for missing, `\s` for a space; `! text` for free lines.
 - **Writing.** `ProbeLog.Define(probe, "hit", "src dst dmg.2 crit")` returns a `ProbeRecord`; `record.Row().Int(..).Float(..).Bool(..).Text(..).Sym(..).Missing().End()` writes without allocations (except the first `Sym` of a string).
-- **Reading.** `PrbFile.Load(path)` or `Parse(text)` restores absolute frame, ms, and tick; `ResolveTags`, `Select(tags, where, tail)`, `ToPrb`, `ToJson`, `ToCsv`, and `Stats` filter and convert. Agents use `nexus probe.read [last|<file>] [--tag hit] [--where dst=12] [--tail 200] [--stats] [--json|--csv]`.
+- **Reading.** `PrbFile.Load(path)` or `Parse(text)` restores absolute frame, ms, and tick; `ResolveTags`, `Select(tags, where, tail)`, `Dropped` (rows pushed out of memory), `Truncated` (the file ends in the middle of its last row), `ToPrb`, `ToJson`, `ToCsv`, and `Stats` filter and convert. Agents use `nexus probe.read [last|<file>] [--tag hit] [--where dst=12] [--tail 200] [--stats] [--json|--csv]`.
 
 ## Analytics
 
@@ -386,7 +391,7 @@ AppAnalytics.EndRun("Win");
 
 Properties appear under `p.*` in packet headers. The module accepts up to 16 properties, names up to 32 characters, values up to 128 characters, and 1,024 characters in total. Assign `null` to remove one.
 
-By default the player profile ID is a generated `player_<guid>` in PlayerPrefs. Use `NewProfile()` to replace it or `SetProfileId(id)` to supply an application ID. IDs must be 1–64 printable characters without quotes or backslashes. A profile change closes the current packet and records `app.profile.new` under the old ID.
+By default the player profile ID is a generated `player_<guid>` in PlayerPrefs. Use `NewProfile()` to replace it or `SetProfileId(id)` to supply an application ID. IDs must be 1–64 printable characters without quotes or backslashes. A profile change closes the current packet and records `app.profile.new` under the new ID, with the old one in its `previous` field.
 
 ### Packets and adapters
 
@@ -402,15 +407,15 @@ public interface IAnalyticsAdapter
 AppAnalytics.SetAdapter(new MyAdapter());
 ~~~
 
-Respond once to each delivery through `AppAnalytics.Complete(id)` or `Fail(id, retryAfterSeconds)`, on the main thread. Use the attempt-aware failure overload with `packet.Attempt` to discard failures from an earlier delivery. On lease expiry the module queues the packet again. `maxInFlight` limits normal concurrent delivery. `RetryNow()` bypasses the retry delay for waiting packets when connectivity returns.
+Respond once to each delivery through `AppAnalytics.Complete(id)` or `Fail(id, retryAfterSeconds)`, on the main thread. The retry delay grows (`retryBase…retryMax`), and the parameter can only extend it: a retry comes no earlier than the larger of the two. Use the attempt-aware failure overload with `packet.Attempt` to discard failures from an earlier delivery. On lease expiry the module queues the packet again. `maxInFlight` limits normal concurrent delivery. `RetryNow()` bypasses the retry delay for waiting packets when connectivity returns.
 
 On pause and quit, the module delivers all new closed packets before `OnFlush`; packets already waiting for a retry are limited to `maxInFlight` per flush while the store works. `SetStore` may be called after start: packets of earlier runs go to the front of the queue, and a store that rejects a packet is refused while the previous one stays intact. Refusing collection with `discardQueueOnDisable` clears the queue even when the refusal came before start. On WebGL, hiding the page triggers pause via `visibilitychange`. With **Explicitly Thrown Exceptions Only**, guard input and array accesses in adapters, game clocks, and custom stores. Implicit exceptions can terminate the page.
 
 ### Queue, memory, and reports
 
-The packet buffer is allocated on the first event and stays within `maxPacketKilobytes` (4–512 KB). Lean mode uses memory only and is always enabled on WebGL. On other platforms, the full mode can persist the queue with `maxQueuedPackets` and `maxQueuedKilobytes`. Persistent limits use UTF-8 bytes. Excess packets are dropped from the oldest end, and storage errors fall back to memory. The built-in file store writes in order in the background, and shutdown can wait up to three seconds for pending writes.
+The packet buffer is allocated on the first event and stays within `maxPacketKilobytes` (4–512 KB). Lean mode uses memory only and is always enabled on WebGL. On other platforms, the full mode can persist the queue with `maxQueuedPackets` and `maxQueuedKilobytes`. Persistent limits use UTF-8 bytes. The whole queue is also kept in memory (in UTF-16, up to twice its size) and is read before the first scene, so a large `maxQueuedKilobytes` costs that on every launch. An application restart closes an unfinished run with the result `restart` as soon as a service removes the adapter, or after teardown; set your own result earlier with `EndRun` in `Destroy`. Excess packets are dropped from the oldest end, and storage errors fall back to memory. The built-in file store writes in order in the background, and shutdown can wait up to three seconds for pending writes.
 
-In the editor or a development build, an unconfigured adapter can export to `persistentDataPath/AppAnalytics/Export`. Report views are configured in `Assets/App/Settings/Editor/AnalyticsReport.json` and available through **Nexus → App → Analytics** or `nexus analytics.*`. The App page ships inside the AppCore package and always matches its version, so the update order of the two packages does not matter. Nexus 2.0.0-pre.19 and later finds the plugin root when packages change; on older versions use Manage → «Найти корни плагинов». After an update, restore and apply the App page.
+In the editor or a development build, an unconfigured adapter can export to `persistentDataPath/AppAnalytics/Export`. Report views are configured in `Assets/App/Settings/Editor/AnalyticsReport.json` and available through **Nexus → App → Analytics** or `nexus analytics.*`. Reports join players by `previous` only for generated IDs (`player_…`). Sessions with an impossible device date (in the future or before 2015) stay in the report without a date. A handful of sessions more than a year before the rest does not stretch the time axis: daily views start with the main data, and the early ones show when you set a period. Warnings mention both. Use `@prop['ab-test']` for a property whose name is not letters and digits, and `ver(@build) >= ver('1.10')` to compare builds as versions. The App page ships inside the AppCore package and always matches its version, so the update order of the two packages does not matter. Nexus 2.0.0-pre.19 and later finds the plugin root when packages change; on older versions use Manage → «Найти корни плагинов». After an update, restore and apply the App page.
 
 ## Editor tests
 

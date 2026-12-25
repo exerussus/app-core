@@ -119,7 +119,7 @@ namespace Exerussus.AppCore.Analytics.Reports
                 if (unit == null) continue;
 
                 var keys = new string[dims.Count];
-                for (var i = 0; i < dims.Count; i++) keys[i] = Text(Resolve(ctx, h, dims[i]));
+                for (var i = 0; i < dims.Count; i++) keys[i] = HitDim(ctx, h, unit, dims[i]);
                 var id = string.Join("\u0001", keys);
                 if (!groups.TryGetValue(id, out var g))
                 {
@@ -313,18 +313,85 @@ namespace Exerussus.AppCore.Analytics.Reports
         internal static List<string> Buckets(Ctx ctx, string bucket, IEnumerable<string> seen)
         {
             var keys = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (var k in seen)
-                if (k != null) keys.Add(k);
-            if (keys.Count == 0) return new List<string>();
-            if (bucket == "hour") return new List<string>(keys);
+            if (bucket == "hour")
+            {
+                foreach (var k in seen)
+                    if (k != null) keys.Add(k);
+                return new List<string>(keys);
+            }
 
-            var first = keys.Min;
-            var last = keys.Max;
-            if (!ReportTime.TryDay(first, out var from) || !ReportTime.TryDay(last, out var to)) return new List<string>(keys);
+            var first = ctx.Data.AxisCut ? BucketOf(ctx, ctx.Data.PeriodFrom, bucket) : null;
+            foreach (var k in seen)
+                if (k != null && ReportTime.TryDay(k, out _) && (first == null || string.CompareOrdinal(k, first) >= 0)) keys.Add(k); // «—» — единица без даты
+            if (keys.Count == 0) return new List<string>();
+
+            ReportTime.TryDay(keys.Min, out var from);
+            ReportTime.TryDay(keys.Max, out var to);
             var step = bucket == "week" ? 7 : 1;
+            if (Bounds(ctx, out var start, out var end))
+            {
+                var a = ctx.Time.LocalDate(start);
+                var b = ctx.Time.LocalDate(end);
+                if (step == 7)
+                {
+                    a = ReportTime.WeekStart(a);
+                    b = ReportTime.WeekStart(b);
+                }
+
+                if (a < from) from = a;
+                if (b > to) to = b;
+            }
+
+            // предел на случай испорченной даты: важнее последние корзины
+            if ((to - from).TotalDays / step >= MaxBuckets) from = to.AddDays(-(MaxBuckets - 1) * step);
             var list = new List<string>();
-            for (var d = from; d <= to && list.Count < 3660; d = d.AddDays(step)) list.Add(ReportTime.DayKey(d));
+            for (var d = from; d <= to; d = d.AddDays(step)) list.Add(ReportTime.DayKey(d));
             return list;
+        }
+
+        private const int MaxBuckets = 3660;
+
+        /// <summary>Период отчёта: заданный (до времени сборки — будущих дней ещё не было), иначе — от первой до последней сессии.</summary>
+        private static bool Bounds(Ctx ctx, out DateTime from, out DateTime to)
+        {
+            var data = ctx.Data;
+            var a = data.Options.Filter.From ?? data.PeriodFrom;
+            // Заданный конец — не дальше последних данных: «последние 14 дней» по вчерашней выгрузке не кончаются пустым сегодня.
+            // Данные — всей выгрузки, а не того, что прошло фильтр: тихий конец периода в средних участвует.
+            var b = data.PeriodTo;
+            if (data.Options.Filter.To != null) b = data.LastData != null && data.LastData < data.Options.Filter.To ? data.LastData : data.Options.Filter.To;
+            from = a ?? default;
+            to = b ?? default;
+            if (a == null || b == null) return false;
+            if (to > data.Generated) to = data.Generated;
+            return to >= from;
+        }
+
+        /// <summary>Часов в периоде: пустые часы на графике не строятся, но в среднем участвуют.</summary>
+        private static int HoursOf(Ctx ctx, int seen) =>
+            Bounds(ctx, out var from, out var to) ? Math.Max(seen, (int)Math.Min(1e8, Math.Floor((to - from).TotalHours) + 1)) : seen;
+
+        /// <summary>Доля по корзинам: единицы, начавшиеся в корзине, и сколько из них с событием.</summary>
+        internal static Dictionary<string, int[]> ShareByBucket(Ctx ctx, Scope scope, List<Hit> hits, string bucket)
+        {
+            var with = new HashSet<object>();
+            foreach (var h in hits)
+            {
+                var u = UnitOf(ctx, h.E, ctx.Unit);
+                if (u != null) with.Add(u);
+            }
+
+            var map = new Dictionary<string, int[]>(StringComparer.Ordinal);
+            foreach (var u in Population(scope, ctx.Unit))
+            {
+                var key = BucketOf(ctx, u is string p ? FirstSessionOf(ctx, p)?.StartTime : UnitTime(u), bucket);
+                if (key == null) continue;
+                if (!map.TryGetValue(key, out var c)) map[key] = c = new int[2];
+                c[1]++;
+                if (with.Contains(u)) c[0]++;
+            }
+
+            return map;
         }
     }
 }

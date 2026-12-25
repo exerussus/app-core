@@ -38,6 +38,12 @@ namespace Exerussus.AppCore.Editor
             /// <summary>Символы, которых нет ни в одном шрифте цепочки.</summary>
             public readonly List<uint> Uncovered = new();
 
+            /// <summary>
+            /// Символы наборов настроек (Latin-1, пунктуация, кириллица), которых нет ни в одном шрифте, но и в исходниках они не
+            /// встречаются. Целиком эти наборы не покрывает почти ни один шрифт, поэтому сборку они не останавливают.
+            /// </summary>
+            public readonly List<uint> MissingFromSets = new();
+
             /// <summary>Символы, которых нет в основном шрифте, но они закрыты запасным.</summary>
             public readonly List<uint> CoveredByFallback = new();
 
@@ -103,7 +109,7 @@ namespace Exerussus.AppCore.Editor
                         if (file.Path.IndexOf(':') >= 0 || file.Path.StartsWith("/", StringComparison.Ordinal)) continue;
 
                         var dir = Path.GetDirectoryName(file.Path)?.Replace('\\', '/');
-                        if (!string.IsNullOrEmpty(dir) && !folders.Exists(f => !string.IsNullOrEmpty(f) && dir.StartsWith(f.TrimEnd('/'), StringComparison.Ordinal)))
+                        if (!string.IsNullOrEmpty(dir) && !folders.Exists(f => !string.IsNullOrEmpty(f) && (dir + "/").StartsWith(f.Replace('\\', '/').TrimEnd('/') + "/", StringComparison.Ordinal)))
                             folders.Add(dir);
                     }
                 }
@@ -205,7 +211,7 @@ namespace Exerussus.AppCore.Editor
             foreach (var (font, set) in chain)
                 report.Fonts.Add(Bake(font, set ?? required));
 
-            FillCoverage(report, chain, required);
+            FillCoverage(report, chain, required, Needed(s, report));
 
             AssetDatabase.SaveAssets();
             return report;
@@ -221,7 +227,7 @@ namespace Exerussus.AppCore.Editor
             var required = BuildRequiredSet(s, out report.FilesScanned, out report.OutsideSets, report.Locations);
             report.Required = required.Count;
 
-            FillCoverage(report, BuildChain(s), required);
+            FillCoverage(report, BuildChain(s), required, Needed(s, report));
             return report;
         }
 
@@ -248,11 +254,30 @@ namespace Exerussus.AppCore.Editor
             return chain;
         }
 
-        private static void FillCoverage(Report report, List<(FontAsset font, HashSet<uint> set)> chain, HashSet<uint> required)
+        /// <summary>Символы, без которых в игре будет «?»: ASCII, найденное в исходниках и названное в настройках поимённо.</summary>
+        private static HashSet<uint> Needed(AppTextSettings s, Report report)
+        {
+            var needed = new HashSet<uint>(report.Locations.Keys);
+            if (s.basicLatin) AddRange(needed, 0x0020, 0x007E);
+            if (!string.IsNullOrEmpty(s.extraCharacters)) AddText(needed, s.extraCharacters);
+            foreach (var range in s.customRanges)
+                if (range != null && TryParseHex(range.from, out var from) && TryParseHex(range.to, out var to)) AddRange(needed, Math.Min(from, to), Math.Max(from, to));
+
+            // Исходники не читались — чем пользуется игра, неизвестно: наборы настроек остаются обязательными.
+            // Основные буквы включённых наборов — тоже: ими говорят сервер и игроки, а в исходниках их может не быть.
+            foreach (var code in BuildDeclaredSet(s))
+                if (!s.scanSources || IsCoreLetter(code)) needed.Add(code);
+            return needed;
+        }
+
+        /// <summary>ASCII и русский алфавит: их в шрифте ждут от включённого набора целиком, редкие знаки Latin-1 — нет.</summary>
+        private static bool IsCoreLetter(uint code) => (code > 0x20 && code < 0x7F) || (code >= 0x0410 && code <= 0x044F) || code == 0x0401 || code == 0x0451;
+
+        private static void FillCoverage(Report report, List<(FontAsset font, HashSet<uint> set)> chain, HashSet<uint> required, HashSet<uint> needed)
         {
             foreach (var code in required.OrderBy(c => c))
             {
-                if (code == ' ' || code == 0xA0) continue;   // пробелы рисуются без глифа
+                if (code == ' ' || code is 0xA0 or 0x2028 or 0x2029 || IsInvisible(code)) continue;   // рисуются без глифа
 
                 var inPrimary = Has(chain[0].font, code);
                 if (inPrimary) continue;
@@ -262,7 +287,8 @@ namespace Exerussus.AppCore.Editor
                     inFallback = (chain[i].set == null || chain[i].set.Contains(code)) && Has(chain[i].font, code);
 
                 if (inFallback) report.CoveredByFallback.Add(code);
-                else report.Uncovered.Add(code);
+                else if (needed.Contains(code)) report.Uncovered.Add(code);
+                else report.MissingFromSets.Add(code);
             }
         }
 
@@ -387,6 +413,9 @@ namespace Exerussus.AppCore.Editor
                 foreach (var code in report.Uncovered)
                     sb.AppendLine($"  U+{code:X4} {Printable(code)}" + (report.Locations.TryGetValue(code, out var at) ? $" · {at}" : ""));
             }
+
+            if (report.MissingFromSets.Count > 0)
+                sb.AppendLine($"Из наборов настроек нет в шрифтах, но в исходниках и не встречается: {report.MissingFromSets.Count} (сборку не останавливает; ввод игрока такие символы покажет как «?»)");
 
             return sb.ToString().TrimEnd();
         }

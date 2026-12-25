@@ -45,6 +45,7 @@ namespace Exerussus.AppCore.Localization
             public LocTable Table;
             public string Path;
             public int Rejected;
+            public string FirstReject;
 
             /// <summary>Пакет, из которого слой (<see cref="SetPackages"/>). <c>null</c> — обычный слой.</summary>
             public LocPackage Package;
@@ -108,6 +109,8 @@ namespace Exerussus.AppCore.Localization
             Trace.Clear();
             LanguageList.Clear();
             ReportedMissing.Clear();
+            ReportedRejects.Clear();
+            ReportedRules.Clear();
             RequestedMissing.Clear();
             RuntimeProtected.Clear();
             _initialized = false;
@@ -227,8 +230,8 @@ namespace Exerussus.AppCore.Localization
                 // Внутри Batch таблица ещё не пересобрана: язык мог принести слой той же пачки. Выберется при её закрытии.
                 if (_batchDepth > 0 && _batchDirty && DeclaredLanguage(code) is { } declared)
                 {
-                    if (settings != null && settings.RememberChoice) PlayerPrefs.SetString(settings.PrefsKey, declared);
                     _wantedLanguage = declared;
+                    RememberLanguage(settings, declared);
                     return true;
                 }
 
@@ -236,9 +239,8 @@ namespace Exerussus.AppCore.Localization
                 return false;
             }
 
-            if (settings != null && settings.RememberChoice) PlayerPrefs.SetString(settings.PrefsKey, language.Code);
-
             _wantedLanguage = language.Code;
+            RememberLanguage(settings, language.Code);
             if (language.Code == _language) return true;
 
             _language = language.Code;
@@ -246,6 +248,23 @@ namespace Exerussus.AppCore.Localization
             ExpireResolved();
             RaiseChanged();
             return true;
+        }
+
+        // Сразу на диск: сами настройки пишутся только при выходе, а мобильную сборку и вкладку браузера чаще просто убивают.
+        // Отказ записи (квота хранилища в браузере) смене языка не мешает.
+        private static void RememberLanguage(LocSettings settings, string code)
+        {
+            if (settings == null || !settings.RememberChoice) return;
+            try
+            {
+                if (PlayerPrefs.GetString(settings.PrefsKey, string.Empty) == code) return;
+                PlayerPrefs.SetString(settings.PrefsKey, code);
+                PlayerPrefs.Save();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[Loc] Выбор языка не записался (действует до конца запуска): {e.Message}");
+            }
         }
 
         private static string DeclaredLanguage(string code)
@@ -275,7 +294,7 @@ namespace Exerussus.AppCore.Localization
             {
                 if (_culture != null) return _culture;
                 var code = EnsureInitialized() ? _language : null;
-                try { _culture = string.IsNullOrEmpty(code) ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(code); }
+                try { _culture = string.IsNullOrEmpty(code) ? CultureInfo.InvariantCulture : CultureInfo.GetCultureInfo(code.Replace('_', '-')); }
                 catch (CultureNotFoundException) { _culture = CultureInfo.InvariantCulture; }
                 return _culture;
             }
@@ -743,6 +762,7 @@ namespace Exerussus.AppCore.Localization
             foreach (var layer in AllLayers())
             {
                 layer.Rejected = 0;
+                layer.FirstReject = null;
 
                 // Сбойный слой не уносит с собой таблицу: остальные применяются, виновник назван в логе.
                 try
@@ -755,6 +775,11 @@ namespace Exerussus.AppCore.Localization
                     Debug.LogError($"[Loc] Слой «{layer.Id}» применён не целиком. Причина ниже.");
                     Debug.LogException(e);
                 }
+
+                // Метод добавления слоя возвращает true, хотя часть правок не действует: без записи в логе причину не найти.
+                if (layer.Rejected > 0 && ReportedRejects.Add(layer.Id))
+                    Debug.LogWarning($"[Loc] Слой «{layer.Id}» (источник {layer.Source}): отклонено правок — {layer.Rejected}. Первая: {layer.FirstReject}. " +
+                                     "Свой патч добавляйте с source: LocSource.Project — по умолчанию слой считается модом.");
             }
 
             // Основной язык: из настроек, иначе первый объявленный.
@@ -767,14 +792,34 @@ namespace Exerussus.AppCore.Localization
             _language = (FindLanguage(_wantedLanguage) ?? FindLanguage(PickStartLanguage(settings)))?.Code;
         }
 
+        // Слои, об отклонённых правках которых уже сказано: пересборка повторяется при каждом новом слое.
+        private static readonly HashSet<string> ReportedRejects = new(StringComparer.Ordinal);
+        private static readonly HashSet<string> ReportedRules = new(StringComparer.Ordinal);
+
         private static void ApplyLanguages(Layer layer)
         {
+            var isMod = layer.Source == LocSource.Mod;
             foreach (var header in layer.Table.Languages)
             {
+                if (!string.IsNullOrEmpty(header.Plural) && !PluralRules.Has(header.Plural) && ReportedRules.Add(header.Plural))
+                    Debug.LogWarning($"[Loc] Слой «{layer.Id}», @language {header.Code}: правила окончаний «{header.Plural}» нет — берётся правило по коду языка. " +
+                                     "Своё регистрируют до первого обращения к Loc: PluralRules.Register.");
+
                 var existing = FindLanguage(header.Code);
                 if (existing == null)
                 {
                     LanguageList.Add(header.Clone());
+                    continue;
+                }
+
+                // Мод добавляет языки, но не меняет правила игры: чужое plural= сломало бы окончания всех ключей. Пустой plural= в
+                // заголовке игры — тоже правило: по коду языка.
+                if (isMod)
+                {
+                    if (Conflicts(existing.Name, header.Name) || Conflicts(PluralRules.RuleFor(existing), header.Plural) ||
+                        Conflicts(existing.Fallback ?? string.Empty, header.Fallback, true))
+                        Reject(layer, null, null, null, $"@language {header.Code}: моду нельзя менять заголовок языка");
+                    if (string.IsNullOrEmpty(existing.Name)) existing.Name = header.Name;
                     continue;
                 }
 
@@ -784,6 +829,9 @@ namespace Exerussus.AppCore.Localization
                 if (!string.IsNullOrEmpty(header.Fallback)) existing.Fallback = header.Fallback;
             }
         }
+
+        private static bool Conflicts(string current, string incoming, bool emptyToo = false) =>
+            (emptyToo || !string.IsNullOrEmpty(current)) && !string.IsNullOrEmpty(incoming) && !string.Equals(current, incoming, StringComparison.Ordinal);
 
         private static void ApplyEntries(Layer layer, LocSettings settings)
         {
@@ -913,7 +961,8 @@ namespace Exerussus.AppCore.Localization
         private static void Reject(Layer layer, string key, string language, string form, string reason)
         {
             layer.Rejected++;
-            if (!_traceActive) return;
+            layer.FirstReject ??= (key ?? "@language") + (language != null ? " / " + LocSlots.Make(language, form) : string.Empty) + " — " + reason;
+            if (!_traceActive || key == null) return;
 
             AddStep(key, new LocStep { LayerId = layer.Id, Source = layer.Source, Kind = LocStepKind.Rejected, Language = language, Form = form, Reason = reason });
         }
@@ -955,8 +1004,8 @@ namespace Exerussus.AppCore.Localization
             return string.Equals(key, pattern, StringComparison.Ordinal);
         }
 
-        // Теги rich text. Токены вида <x:id> — не разметка (их разбирает процессор проекта), пропускаются.
-        private static readonly Regex TagPattern = new(@"<(/?)([A-Za-z][A-Za-z0-9\-]*)([^<>]*)>", RegexOptions.Compiled);
+        // Теги rich text, включая краткий цвет <#RRGGBB>. Токены вида <x:id> — не разметка (их разбирает процессор проекта), пропускаются.
+        private static readonly Regex TagPattern = new(@"<(/?)([A-Za-z][A-Za-z0-9\-]*)([^<>]*)>|<#[0-9A-Fa-f]{3,8}>", RegexOptions.Compiled);
 
         private static readonly HashSet<string> SafeTags = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -988,7 +1037,7 @@ namespace Exerussus.AppCore.Localization
 
             foreach (Match match in TagPattern.Matches(text))
             {
-                if (IsToken(match) || SafeTags.Contains(match.Groups[2].Value)) continue;
+                if (IsToken(match) || !match.Groups[2].Success || SafeTags.Contains(match.Groups[2].Value)) continue;
 
                 reason = $"тег <{match.Groups[2].Value}> не разрешён модам (LocSettings → Моды → Mod Rich Text)";
                 return false;
@@ -1058,9 +1107,11 @@ namespace Exerussus.AppCore.Localization
             return RareSystemLanguage(code) ? FindLanguage("en") : null;
         }
 
+        private static readonly char[] RegionMarks = { '-', '_' };
+
         private static string BaseOf(string code)
         {
-            var dash = code != null ? code.IndexOf('-') : -1;
+            var dash = code != null ? code.IndexOfAny(RegionMarks) : -1;
             return dash > 0 ? code.Substring(0, dash) : code;
         }
 
@@ -1140,10 +1191,10 @@ namespace Exerussus.AppCore.Localization
         private static string Missing(string key)
         {
             var settings = Settings;
-            RequestedMissing.Add(key);
+            if (RequestedMissing.Count < MaxMisses) RequestedMissing.Add(key);
 
             if (settings == null || settings.WarnMissing)
-                if (ReportedMissing.Add(key))
+                if (ReportedMissing.Count < MaxMisses && ReportedMissing.Add(key))
                     Debug.LogWarning(string.IsNullOrEmpty(key) ? "[Loc] Пустой ключ: один знак '^' без имени." : $"[Loc] Нет ключа «{key}».");
 
             return MissingText();

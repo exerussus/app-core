@@ -109,15 +109,20 @@ namespace Exerussus.Nexus.Pages.App
 
             var choice = EditorUtility.DisplayDialogComplex("Аналитика", "В каталоге есть несохранённые правки.", "Сохранить", "Отмена", "Не сохранять");
             if (choice == 1) return false;
+            if (choice == 2) _discarded = true;
 
             // Не сохранилось (Play Mode, битый файл, отмена) — страница остаётся открытой: правки есть только здесь.
             return choice != 0 || Save();
         }
 
-        // Перекомпиляция (Apply соседней вкладки, правка кода) стирает черновик без вопроса.
+        private bool _backedUp;
+        private bool _discarded;   // «Не сохранять» — копия не нужна
+
+        // Закрытие окна и перекомпиляция (Apply соседней вкладки, правка кода) стирают черновик без вопроса.
         private void BackupDraft()
         {
-            if (!_dirty || _disposed) return;
+            if (!_dirty || _disposed || _backedUp || _discarded) return;
+            _backedUp = true;
             try
             {
                 DraftBackup.Save("analytics-views.json", ComposeConfig().ToJson());
@@ -134,6 +139,7 @@ namespace Exerussus.Nexus.Pages.App
 
         public void Dispose()
         {
+            BackupDraft();
             _disposed = true;
             Hide();
             AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
@@ -281,6 +287,7 @@ namespace Exerussus.Nexus.Pages.App
         private void MarkDirty()
         {
             _dirty = true;
+            _discarded = false;
             UpdateSummary();
         }
 

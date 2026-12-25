@@ -45,7 +45,7 @@ using Unity.Scripting.LifecycleManagement;
 
 namespace Exerussus.Nexus.Pages.App
 {
-    [BuildStep(StepId, "Заливка в Unity Play", BuildStage.Post,
+    [BuildStep(StepId, "Заливка в Unity Play", BuildStage.Post, Order = BuildStepAttribute.OrderPublish,
         Description = "Заливает WebGL-сборку в Unity Play: новой игрой или обновлением выбранной. У каждого профиля своя игра. Вход — Unity-аккаунт редактора, ключей нет.")]
     [NoAutoStaticsCleanup]
     internal sealed class UnityPlayUploadStep : BuildStep<UnityPlayUploadStep.Settings>
@@ -119,7 +119,16 @@ namespace Exerussus.Nexus.Pages.App
                 var job = new UnityPlayJob(token);
                 var task = Task.Run(() => job.RunAsync(zip, title, projectId, !s.updateExisting,
                                                        TimeSpan.FromMinutes(Math.Max(1, s.timeoutMinutes))));
-                Pump(task, job, ctx, Math.Max(1, s.timeoutMinutes));
+                try
+                {
+                    Pump(task, job, ctx, Math.Max(1, s.timeoutMinutes));
+                }
+                catch (Exception) when (!s.updateExisting && job.Accepted)
+                {
+                    // Архив сервер уже принял, и игра создана: не запомнить её — следующая сборка создаст вторую.
+                    if (s.rememberNewGame) RememberNewGame(ctx, s, job.CreatedGame);
+                    throw;
+                }
 
                 if (!string.IsNullOrEmpty(job.Url)) ctx.Log("Unity Play: страница игры — " + job.Url);
                 else ctx.Log("Unity Play: готово (ссылку сервер не вернул — игра в списке на play.unity.com).");
@@ -219,6 +228,9 @@ namespace Exerussus.Nexus.Pages.App
             return (count, total);
         }
 
+        // после отмены задание ещё ищет созданную игру (UnityPlayJob.FindSeconds)
+        private const int StopWait = (UnityPlayJob.FindSeconds + 2) * 1000;
+
         /// <summary>Ждём задачу на главном потоке: лог и прогресс-бар — только отсюда. Отмена в баре — честная.</summary>
         private static void Pump(Task task, UnityPlayJob job, BuildStepContext ctx, int timeoutMinutes)
         {
@@ -229,10 +241,10 @@ namespace Exerussus.Nexus.Pages.App
                 while (!Finished(task))
                 {
                     while (job.Lines.TryDequeue(out var line)) ctx.Log("Unity Play: " + line);
-                    if (DateTime.UtcNow > deadline) { job.Cancel(); throw new TimeoutException("Unity Play: шаг не уложился во время и остановлен."); }
+                    if (DateTime.UtcNow > deadline) { Uploads.Stop(task, job.Cancel, StopWait); throw new TimeoutException("Unity Play: шаг не уложился во время и остановлен."); }
                     if (!batch && EditorUtility.DisplayCancelableProgressBar("Unity Play", job.Phase, job.Progress))
                     {
-                        job.Cancel();
+                        Uploads.Stop(task, job.Cancel, StopWait);
                         throw new OperationCanceledException("Unity Play: заливка прервана вручную.");
                     }
                 }
@@ -497,6 +509,14 @@ namespace Exerussus.Nexus.Pages.App
         /// <summary>Новая игра, найденная в списке после заливки (null — не найдена или не новая).</summary>
         public UnityPlayGame CreatedGame { get; private set; }
 
+        private volatile bool _accepted;
+
+        /// <summary>Архив принят сервером: что бы ни случилось дальше, сборка там уже есть.</summary>
+        public bool Accepted => _accepted;
+
+        /// <summary>Сколько искать созданную игру, если ожидание прервано.</summary>
+        internal const int FindSeconds = 8;
+
         private readonly UnityPlayApi _api;
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
 
@@ -524,14 +544,34 @@ namespace Exerussus.Nexus.Pages.App
             {
                 key = await _api.UploadAsync(title, projectId, counting, Path.GetFileName(zipPath), ct).ConfigureAwait(false);
             }
+            _accepted = true;
             Log($"залито {ZipStep.FormatSize(size)}, сборка {key}");
 
+            try
+            {
+                await WaitProcessedAsync(key, timeout, ct).ConfigureAwait(false);
+            }
+            catch (Exception) when (isNew)
+            {
+                // Только по точному имени и свежей дате: «единственная свежая» могла бы оказаться чужой игрой.
+                Phase = "Поиск созданной игры…";
+                using (var find = new CancellationTokenSource(TimeSpan.FromSeconds(FindSeconds)))
+                    await FindCreatedAsync(title, startedAt, true, find.Token).ConfigureAwait(false);
+                throw;
+            }
+
+            // 3. новая игра — найти её в списке (ответ сервера id не содержит)
+            if (isNew) await FindCreatedAsync(title, startedAt, false, ct).ConfigureAwait(false);
+        }
+
+        private async Task WaitProcessedAsync(string key, TimeSpan timeout, CancellationToken ct)
+        {
             // 2. обработка на сервере
             Volatile.Write(ref _progress, 0f);
             var deadline = DateTime.UtcNow + timeout;
             while (true)
             {
-                var (progress, url) = await _api.ProgressAsync(key, ct).ConfigureAwait(false);
+                var (progress, url) = await Uploads.PollAsync(() => _api.ProgressAsync(key, ct), deadline, Log, ct).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(url)) Url = url;
                 Volatile.Write(ref _progress, Mathf.Clamp01(progress / 100f));
                 Phase = $"Обработка в Unity Play: {progress}%";
@@ -540,18 +580,19 @@ namespace Exerussus.Nexus.Pages.App
                 await Task.Delay(1500, ct).ConfigureAwait(false);
             }
             Log("обработка завершена");
+        }
 
-            // 3. новая игра — найти её в списке (ответ сервера id не содержит)
-            if (!isNew) return;
+        private async Task FindCreatedAsync(string title, DateTime startedAt, bool exact, CancellationToken ct)
+        {
             try
             {
                 var games = await _api.ListGamesAsync(ct).ConfigureAwait(false);
-                var fresh = games.Where(g => g.UpdatedAt == null || g.UpdatedAt.Value.ToUniversalTime() >= startedAt.AddMinutes(-2)).ToList();
+                var fresh = games.Where(g => g.UpdatedAt == null ? !exact : g.UpdatedAt.Value.ToUniversalTime() >= startedAt.AddMinutes(-2)).ToList();
                 CreatedGame = fresh.FirstOrDefault(g => g.Name == title)
-                              ?? (fresh.Count == 1 ? fresh[0] : null);
+                              ?? (!exact && fresh.Count == 1 ? fresh[0] : null);
                 if (CreatedGame != null) Log($"новая игра: «{CreatedGame.Name}» ({CreatedGame.Id})");
             }
-            catch (Exception ex) when (!(ex is OperationCanceledException))
+            catch (Exception ex) when (exact || !(ex is OperationCanceledException))
             {
                 Log("список игр после заливки не получен: " + ex.Message);
             }
@@ -655,7 +696,11 @@ namespace Exerussus.Nexus.Pages.App
                     if (code == 401 || code == 403)
                         throw new InvalidOperationException($"Unity Play: вход не принят ({code}) — перезайдите в Unity-аккаунт в редакторе (Account → Sign out → Sign in).");
                     if (!r.IsSuccessStatusCode)
-                        throw new InvalidOperationException($"Unity Play: {method} {path.Split('?')[0]} — {code} {ErrorText(text)}".TrimEnd());
+                    {
+                        var error = $"Unity Play: {method} {path.Split('?')[0]} — {code} {ErrorText(text)}".TrimEnd();
+                        throw Uploads.IsTransient(code) ? new TransientHttpException(error) : new InvalidOperationException(error);
+                    }
+
                     try { return string.IsNullOrWhiteSpace(text) ? new JObject() : JObject.Parse(text); }
                     catch (Exception) { throw new InvalidOperationException($"Unity Play: {method} {path.Split('?')[0]} — ответ не JSON: {Short(text)}"); }
                 }

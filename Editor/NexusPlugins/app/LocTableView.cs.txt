@@ -494,7 +494,7 @@ namespace Exerussus.Nexus.Pages.App
 
         // ============================================================ модель ключа
 
-        private static readonly Regex ArgComment = new(@"^#\s*\{(\d+)\}:\s*(.*?)(?:\s*=\s*(.*))?$", RegexOptions.Compiled);
+        private static readonly Regex ArgComment = new(@"^#\s*\{(\d+)\}:\s*(.*)$", RegexOptions.Compiled);
         private static readonly Regex ArgUse = new(@"\{(\d+)(?:[:,][^}]*)?\}", RegexOptions.Compiled);
         private static readonly Regex LiveToken = new(@"<!?[a-z]:[^<>]+>", RegexOptions.Compiled);
         private static readonly Regex Tags = new(@"<[^<>]+>", RegexOptions.Compiled);
@@ -517,8 +517,21 @@ namespace Exerussus.Nexus.Pages.App
 
                 var index = int.Parse(m.Groups[1].Value);
                 while (args.Count <= index) args.Add(new ArgInfo());
-                args[index].Description = m.Groups[2].Value.Trim();
-                args[index].Sample = m.Groups[3].Success ? m.Groups[3].Value.Trim() : string.Empty;
+                // Пример — после последнего « = »: в самом описании знак тоже бывает («урон (=сила)»).
+                var text = m.Groups[2].Value.Trim();
+                var split = text.EndsWith(" =", StringComparison.Ordinal) ? text.Length - 1 : text.LastIndexOf(" = ", StringComparison.Ordinal);
+                if (split >= 0 && split < text.Length - 1) split++;   // сам знак
+
+                // Описания нет («= 5») или комментарий писали руками без пробелов («урон=5»).
+                if (split < 0 && text.StartsWith("=", StringComparison.Ordinal)) split = 0;
+                if (split < 0 && text.IndexOf('=') == text.LastIndexOf('='))
+                {
+                    var sign = text.IndexOf('=');
+                    if (sign > 0 && text.LastIndexOf('(', sign) <= text.LastIndexOf(')', sign)) split = sign;   // не внутри скобок: «урон (=сила)»
+                }
+
+                args[index].Description = split >= 0 ? text.Substring(0, split).Trim() : text;
+                args[index].Sample = split >= 0 ? text.Substring(split + 1).Trim() : string.Empty;
             }
 
             return args;
@@ -531,7 +544,8 @@ namespace Exerussus.Nexus.Pages.App
             {
                 var a = args[i];
                 var line = $"# {{{i}}}: {a.Description}";
-                if (!string.IsNullOrEmpty(a.Sample)) line += " = " + a.Sample;
+                if (!string.IsNullOrEmpty(a.Sample)) line += " = " + a.Sample.Replace(" = ", "=");
+                else if (a.Description != null && a.Description.IndexOf('=') >= 0) line += " =";   // примера нет, а знак — из описания
                 entry.Comments.Add(line);
             }
         }
@@ -818,23 +832,7 @@ namespace Exerussus.Nexus.Pages.App
         {
             _modeOverride[entry.Key] = mode;
 
-            if (mode == Mode.Plural)
-            {
-                var args = ArgsOf(entry);
-                if (args.Count == 0)
-                {
-                    args.Add(new ArgInfo { Description = "число", Sample = "5" });
-                    WriteArgs(entry, args);
-                }
-
-                foreach (var language in Languages)
-                {
-                    var main = entry.Find(language.Code);
-                    if (main?.Text != null && !main.Text.Contains("{0")) main.Text = "{0} " + main.Text;
-                }
-            }
-
-            _owner.MarkDirty();
+            // Режим — как показывать ключ: тексты не меняются. Нет числа в «остальные» — об этом скажет проверка с кнопкой.
             RenderPanel();
             _list.RefreshItems();
         }
@@ -853,6 +851,15 @@ namespace Exerussus.Nexus.Pages.App
             title.style.marginBottom = 6f;
             root.Add(title);
 
+            // Поля правят один список, а не перечитывают комментарий на каждую букву. Хвост без описаний (аргумент виден
+            // только в тексте) в файл не пишется.
+            List<ArgInfo> Described()
+            {
+                var count = args.Count;
+                while (count > 0 && string.IsNullOrEmpty(args[count - 1].Description) && string.IsNullOrEmpty(args[count - 1].Sample)) count--;
+                return args.GetRange(0, count);
+            }
+
             for (var i = 0; i < args.Count; i++)
             {
                 var index = i;
@@ -867,10 +874,8 @@ namespace Exerussus.Nexus.Pages.App
 
                 var desc = _kit.Input(args[i].Description, v =>
                 {
-                    var current = ArgsOf(entry);
-                    while (current.Count <= index) current.Add(new ArgInfo());
-                    current[index].Description = v ?? string.Empty;
-                    WriteArgs(entry, current);
+                    args[index].Description = v ?? string.Empty;
+                    WriteArgs(entry, Described());
                     _owner.MarkDirty();
                     UpdateLive();
                 });
@@ -881,10 +886,8 @@ namespace Exerussus.Nexus.Pages.App
 
                 var sample = _kit.Input(args[i].Sample, v =>
                 {
-                    var current = ArgsOf(entry);
-                    while (current.Count <= index) current.Add(new ArgInfo());
-                    current[index].Sample = v ?? string.Empty;
-                    WriteArgs(entry, current);
+                    args[index].Sample = v ?? string.Empty;
+                    WriteArgs(entry, Described());
                     _owner.MarkDirty();
                     UpdateLive();
                 });
@@ -1631,6 +1634,14 @@ namespace Exerussus.Nexus.Pages.App
                     field.SetValueWithoutNotify(old);
                     return;
                 }
+            }
+
+            var locked = Workspace.ReadOnlyFilesOf(old);
+            if (locked.Count > 0)
+            {
+                field.SetValueWithoutNotify(old);
+                Context.SetStatus($"{old} лежит в файлах только для чтения ({string.Join(", ", locked.Select(f => f.Info.Path))}) — там он не переименуется.", StatusKind.Error);
+                return;
             }
 
             // Употребления: план замены — заменить сразу вместе с сохранением таблиц.

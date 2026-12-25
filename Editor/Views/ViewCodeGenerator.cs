@@ -227,7 +227,15 @@ namespace Exerussus.AppCore.Editor
                 return false;
             }
 
-            var ns = ReadNamespace(File.ReadAllText(controllerPath)) ?? AppCorePaths.ControllersNamespace(kind);
+            var controller = File.ReadAllText(controllerPath);
+            if (!IsPartial(controller, className))
+            {
+                // Вторая половина не собралась бы (CS0260), а менять чужой код при импорте вёрстки нельзя.
+                message = $"{className} не partial — поля элементов не записаны: добавьте partial (app.controller сделает это сам)";
+                return false;
+            }
+
+            var ns = ReadNamespace(controller) ?? AppCorePaths.ControllersNamespace(kind);
             var code = BuildElementsFile(ns, className, Path.GetFileName(uxmlPath), elements);
             var path = AppCorePaths.ControllerElementsPath(kind, id);
 
@@ -282,7 +290,8 @@ namespace Exerussus.AppCore.Editor
                 indent = "";
             }
 
-            sb.AppendLine($"{indent}public partial class {className}");
+            // Без модификатора доступа: его задаёт основная половина, у проекта она может быть internal.
+            sb.AppendLine($"{indent}partial class {className}");
             sb.AppendLine($"{indent}{{");
 
             foreach (var el in elements)
@@ -443,7 +452,7 @@ namespace Exerussus.AppCore.Editor
 
             foreach (var type in screenTypes)
             {
-                LocateScreen(type, out var path, out var assembly);
+                LocateScreen(type, map, out var path, out var assembly);
                 screens.Add(new ScreenEntry { Type = type, Path = path, Assembly = assembly });
             }
 
@@ -554,7 +563,7 @@ namespace Exerussus.AppCore.Editor
                 sb.AppendLine("            switch (controllerType)");
                 sb.AppendLine("            {");
                 foreach (var type in screens)
-                    sb.AppendLine($"                case \"{Escape(type)}\": return new global::{type}();");
+                    sb.AppendLine($"                case \"{Escape(type)}\": return new global::{type.Replace('+', '.')}();");   // вложенный тип: имя рантайма — через «+»
                 sb.AppendLine("            }");
                 sb.AppendLine();
             }
@@ -638,10 +647,20 @@ namespace Exerussus.AppCore.Editor
         /// Файл и сборка контроллера скрина по полному имени типа. Тип ещё не скомпилирован или файл не найден —
         /// путь <c>null</c> (контроллер уйдёт в главную фабрику, как в 7.0).
         /// </summary>
-        private static void LocateScreen(string typeName, out string path, out string assembly)
+        private static void LocateScreen(string typeName, AsmdefMap map, out string path, out string assembly)
         {
             path = null;
             assembly = null;
+
+            // По канону — по файлу: тип новой сборки ещё не собран, и new в главной фабрике не дал бы ему собраться никогда.
+            foreach (global::Exerussus.AppCore.Screens.ScreenKind kind in Enum.GetValues(typeof(global::Exerussus.AppCore.Screens.ScreenKind)))
+            {
+                var canonical = AppCorePaths.ScreenControllerPath(kind);
+                if (typeName != AppCorePaths.ScreenControllerFullName(kind) || !File.Exists(canonical)) continue;
+                path = canonical;
+                assembly = AssemblyOfPath(canonical, map);
+                return;
+            }
 
             Type type = null;
             foreach (var t in TypeCache.GetTypesDerivedFrom<global::Exerussus.AppCore.Screens.AppScreenController>())
@@ -655,7 +674,7 @@ namespace Exerussus.AppCore.Editor
                 var script = AssetDatabase.LoadAssetAtPath<MonoScript>(candidate);
                 if (script == null || script.GetClass() != type) continue;
                 path = candidate;
-                assembly = AssemblyOfPath(candidate);
+                assembly = AssemblyOfPath(candidate, map);
                 return;
             }
         }
@@ -702,6 +721,14 @@ namespace Exerussus.AppCore.Editor
             var updated = code.Substring(0, m.Index) + "partial " + code.Substring(m.Index);
             File.WriteAllText(path, updated, new UTF8Encoding(HasBom(path)));
             return true;
+        }
+
+        /// <summary>Класс объявлен <c>partial</c>. Объявления нет — тоже да: судить не о чем.</summary>
+        private static bool IsPartial(string code, string className)
+        {
+            var masked = MaskComments(code);
+            var m = Regex.Match(masked, @"\bclass\s+" + Regex.Escape(className) + @"\b");
+            return !m.Success || DeclarationHasModifier(masked, m.Index, "partial");
         }
 
         private static readonly char[] DeclarationBreaks = { ';', '{', '}', ']' };
@@ -875,6 +902,7 @@ namespace Exerussus.AppCore.Editor
     /// Перегенерация полей элементов при импорте uxml вью. Трогает только вью, у которых уже
     /// есть контроллер, и пишет файл только при реальном изменении — лишней компиляции нет.
     /// </summary>
+    [NoAutoStaticsCleanup]
     internal sealed class ViewUxmlPostprocessor : AssetPostprocessor
     {
         private static void OnPostprocessAllAssets(string[] imported, string[] deleted, string[] moved, string[] movedFrom)
@@ -882,6 +910,50 @@ namespace Exerussus.AppCore.Editor
             Process(imported);
             // Перенос и переименование uxml (вслед за id) — тоже повод сверить реестр с файлом.
             Process(moved);
+            if (TouchesControllers(deleted) || TouchesControllers(movedFrom)) SyncFactory();
+        }
+
+        private static bool _afterPlay;
+
+        /// <summary>
+        /// Контроллер удалили или перенесли мимо инструментов — фабрика должна перестать ссылаться на класс до компиляции,
+        /// иначе проект не соберётся. Один раз на пачку файлов.
+        /// </summary>
+        private static void SyncFactory()
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                if (_afterPlay) return;
+                _afterPlay = true;
+                EditorApplication.playModeStateChanged += OnPlayModeChanged;
+                return;
+            }
+
+            var s = AppCoreAssets.FindNavigationSettings();
+            if (s == null) return;
+            try { ViewCodeGenerator.WriteControllerFactory(s, out _); }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+
+        private static void OnPlayModeChanged(PlayModeStateChange state)
+        {
+            if (state != PlayModeStateChange.EnteredEditMode) return;
+            EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+            _afterPlay = false;
+            SyncFactory();
+        }
+
+        private static bool TouchesControllers(string[] paths)
+        {
+            foreach (var raw in paths)
+            {
+                var path = raw.Replace('\\', '/');
+                if (!path.EndsWith("Controller.cs", StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (ViewKind kind in Enum.GetValues(typeof(ViewKind)))
+                    if (path.StartsWith(AppCorePaths.KindDir(kind) + "/", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+
+            return false;
         }
 
         private static void Process(string[] paths)
@@ -893,7 +965,7 @@ namespace Exerussus.AppCore.Editor
 
                 try
                 {
-                    ViewCodeGenerator.RegenerateElements(kind, id, out _);
+                    if (!ViewCodeGenerator.RegenerateElements(kind, id, out var message) && message != null) Debug.LogWarning($"[AppCore] {path}: {message}");
                     AppRegistry.SyncOne(kind, id);
                 }
                 catch (Exception e) { Debug.LogException(e); }

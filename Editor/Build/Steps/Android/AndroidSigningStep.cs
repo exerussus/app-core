@@ -11,7 +11,7 @@ namespace Exerussus.AppCore.Editor.Build
     /// профили с переопределением Player Settings) — его коммитят вместе со сборкой. На других платформах ничего не делает.
     /// </summary>
     [BuildStep("android-signing", "Android: номер сборки и подпись", BuildStage.Pre,
-        Description = "Поднимает versionCode на 1 во всех носителях и подставляет keystore и пароли из UserSettings (пароли в git не попадают). Ставьте первым в пайплайне Android-профиля.")]
+        Description = "Поднимает versionCode на 1 во всех носителях и подставляет keystore и пароли из UserSettings (путь к ключу и пароли в git не попадают: после сборки настройки подписи возвращаются). Ставьте первым в пайплайне Android-профиля.")]
     internal sealed class AndroidSigningStep : BuildStep<AndroidSigningStep.Settings>
     {
         [Serializable]
@@ -29,14 +29,9 @@ namespace Exerussus.AppCore.Editor.Build
             }
 
             var signing = AndroidSigning.Load(ctx.UserConfigPath(AndroidSigning.FileName));
+            if (signing.Broken) throw new InvalidOperationException("Файл ключа подписи не читается: " + ctx.UserConfigPath(AndroidSigning.FileName));
             if (!signing.Complete) throw new InvalidOperationException("Нет ключа подписи: заполните шаг «Android: номер сборки и подпись» (keystore, алиас, пароли)");
             if (!File.Exists(signing.keystore)) throw new FileNotFoundException("Нет keystore: " + signing.keystore);
-
-            PlayerSettings.Android.useCustomKeystore = true;
-            PlayerSettings.Android.keystoreName = signing.keystore;
-            PlayerSettings.Android.keyaliasName = signing.alias;
-            PlayerSettings.Android.keystorePass = signing.keystorePass;
-            PlayerSettings.Android.keyaliasPass = signing.aliasPass;
 
             if (s.bumpVersionCode)
             {
@@ -44,6 +39,29 @@ namespace Exerussus.AppCore.Editor.Build
                 var result = VersionBumper.IncrementAndroidCode();
                 foreach (var w in result.Warnings) ctx.Log("Android: " + w);
             }
+
+            // Подпись — после номера, чтобы не уйти на диск вместе с ним, и только на эту сборку: ProjectSettings
+            // коммитят ради versionCode, а путь к keystore — этой машины.
+            var useCustom = PlayerSettings.Android.useCustomKeystore;
+            var keystore = PlayerSettings.Android.keystoreName;
+            var alias = PlayerSettings.Android.keyaliasName;
+            var keystorePass = PlayerSettings.Android.keystorePass;
+            var aliasPass = PlayerSettings.Android.keyaliasPass;
+            ctx.OnFinished(() =>
+            {
+                PlayerSettings.Android.keystoreName = keystore;
+                PlayerSettings.Android.keyaliasName = alias;
+                PlayerSettings.Android.keystorePass = keystorePass;
+                PlayerSettings.Android.keyaliasPass = aliasPass;
+                PlayerSettings.Android.useCustomKeystore = useCustom;
+                VersionBumper.SaveActiveSettings();
+            });
+
+            PlayerSettings.Android.useCustomKeystore = true;
+            PlayerSettings.Android.keystoreName = signing.keystore;
+            PlayerSettings.Android.keyaliasName = signing.alias;
+            PlayerSettings.Android.keystorePass = signing.keystorePass;
+            PlayerSettings.Android.keyaliasPass = signing.aliasPass;
 
             ctx.Log($"Android: versionCode {PlayerSettings.Android.bundleVersionCode}, подпись {Path.GetFileName(signing.keystore)} / {signing.alias}");
         }
@@ -119,7 +137,16 @@ namespace Exerussus.AppCore.Editor.Build
         static void Save(AndroidSigning signing, string path, IBuildStepHost host, Action apply)
         {
             apply();
-            signing.Save(path);
+            try
+            {
+                signing.Save(path);
+            }
+            catch (Exception ex)
+            {
+                host.SetStatus("Подпись не сохранена: " + ex.Message, BuildStepStatus.Error);
+                return;
+            }
+
             host.SetStatus(signing.Complete ? "Подпись сохранена" : "Подпись сохранена, заполнены не все поля", signing.Complete ? BuildStepStatus.Ok : BuildStepStatus.Warning);
         }
     }

@@ -62,6 +62,8 @@ namespace Exerussus.AppCore.Analytics.Reports
             /// <summary>Имя поля-субъекта первой привязки: подпись «субъекта» в таблицах.</summary>
             public string SubjectField;
             public readonly List<string> Warnings = new List<string>();
+            /// <summary>Измерение единицы: у прогона оно ищется по событиям, а спрашивается на каждое попадание.</summary>
+            public readonly Dictionary<(object unit, string dim), string> UnitDims = new Dictionary<(object unit, string dim), string>();
 
             public string DimTitle(string dim) =>
                 dim == "subject" && !string.IsNullOrEmpty(SubjectField) ? SubjectField : ViewTypes.DimensionTitle(dim);
@@ -78,6 +80,8 @@ namespace Exerussus.AppCore.Analytics.Reports
             if (tzWarning != null) data.Warnings.Add(tzWarning);
 
             data.Views.Clear();
+            data.FirstSessions = null;
+            data.ProfilesById = null;
             foreach (var v in config.EffectiveViews())
             {
                 if (data.Options.Views.Count > 0 && !data.Options.Views.Contains(v.Id)) continue;
@@ -151,12 +155,14 @@ namespace Exerussus.AppCore.Analytics.Reports
                 }
             }
 
-            foreach (var p in data.Profiles)
+            var negative = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var run in data.Runs)
             {
-                p.Negative = 0;
-                foreach (var run in data.Runs)
-                    if (run.Profile == p.Id) p.Negative += run.Negative;
+                negative.TryGetValue(run.Profile ?? string.Empty, out var n);
+                negative[run.Profile ?? string.Empty] = n + run.Negative;
             }
+
+            foreach (var p in data.Profiles) p.Negative = negative.TryGetValue(p.Id ?? string.Empty, out var n) ? n : 0;
         }
 
         private static Scope AllScope(ReportData data)
@@ -214,7 +220,7 @@ namespace Exerussus.AppCore.Analytics.Reports
 
                 if (view.ComparePrevious && scope.Tag == null) node.Set("previous", PreviousNode(data, view, node));
 
-                ApplyTarget(view, node);
+                ApplyTarget(ctx, view, node);
                 result.Headline = node.Num("headline");
                 result.Data = Header(ctx, view, scope, node);
             }
@@ -243,13 +249,33 @@ namespace Exerussus.AppCore.Analytics.Reports
             {
                 if (string.IsNullOrWhiteSpace(c.Name) || string.IsNullOrWhiteSpace(c.Expr)) continue;
                 ctx.Computed.Add(new KeyValuePair<string, ReportExpr>(c.Name.Trim(), ReportExpr.Compile(c.Expr)));
+                WarnMisread(ctx, c.Expr);
             }
 
             var where = view.Where;
             if (!string.IsNullOrWhiteSpace(extraWhere))
                 where = string.IsNullOrWhiteSpace(where) ? extraWhere : "(" + where + ") && (" + extraWhere + ")";
-            if (!string.IsNullOrWhiteSpace(where)) ctx.Where = ReportExpr.Compile(where);
+            if (string.IsNullOrWhiteSpace(where)) return;
+            ctx.Where = ReportExpr.Compile(where);
+            WarnMisread(ctx, where);
         }
+
+        private static void WarnMisread(Ctx ctx, string where)
+        {
+            // Записи, которые разбираются, но значат не то, что кажется.
+            foreach (System.Text.RegularExpressions.Match m in DashedProp.Matches(where))
+                foreach (var s in ctx.Data.Sessions)
+                    if (s.Props.ContainsKey(m.Groups[1].Value))
+                    {
+                        ctx.Warnings.Add($"«{m.Value}» читается как вычитание — пишите @prop['{m.Groups[1].Value}']");
+                        break;
+                    }
+
+            if (BuildOrder.IsMatch(where)) ctx.Warnings.Add("@build сравнивается как текст («1.9» больше «1.10») — для версий пишите ver(@build)");
+        }
+
+        private static readonly System.Text.RegularExpressions.Regex DashedProp = new System.Text.RegularExpressions.Regex(@"@prop\.([\w.]+(?:-[\w.]+)+)");
+        private static readonly System.Text.RegularExpressions.Regex BuildOrder = new System.Text.RegularExpressions.Regex(@"@build\s*[<>]|[<>]=?\s*@build");
 
         /// <summary>
         /// Фильтр только по измерениям единицы (@build, @tag, @prop…) сужает и знаменатель: доля «среди прогонов билда»,
@@ -259,8 +285,13 @@ namespace Exerussus.AppCore.Analytics.Reports
         {
             if (ctx.Where == null) return scope;
             var unitLevel = true;
+            var byRun = false; // условие на прогон (@tag, @result, @run): у сессии и игрока такого значения нет
             foreach (var name in ctx.Where.Names)
-                if (!ViewTypes.IsUnitLevel(name, CountUnit.Runs) && !ViewTypes.IsUnitLevel(name, CountUnit.Sessions)) unitLevel = false;
+            {
+                if (ViewTypes.IsUnitLevel(name, CountUnit.Sessions)) continue;
+                if (ViewTypes.IsUnitLevel(name, CountUnit.Runs)) byRun = true;
+                else unitLevel = false;
+            }
 
             var t = ctx.View.Type;
             var usesPopulation = t == ViewType.Share || t == ViewType.Funnel || t == ViewType.Progress || t == ViewType.Conversion ||
@@ -274,8 +305,22 @@ namespace Exerussus.AppCore.Analytics.Reports
             var filtered = new Scope { Tag = scope.Tag, Events = new List<ReportEvent>(), Runs = new List<ReportRun>(), Sessions = new List<ReportSession>(), Profiles = new List<string>() };
             foreach (var r in scope.Runs)
                 if (ctx.Where.Test(n => JsonValue.Of(n.Length > 0 && n[0] == '@' ? DimOfRun(ctx, r, n) : null))) filtered.Runs.Add(r);
-            foreach (var s in scope.Sessions)
-                if (ctx.Where.Test(n => JsonValue.Of(n.Length > 0 && n[0] == '@' ? DimOfSession(ctx, s, n) : null))) filtered.Sessions.Add(s);
+            if (byRun)
+            {
+                // Сессия и игрок подходят, если подошёл хотя бы один их прогон — иначе знаменатель пуст или равен «всем».
+                var withRun = new HashSet<ReportSession>();
+                foreach (var r in filtered.Runs) withRun.Add(r.Session);
+                foreach (var s in scope.Sessions)
+                    if (withRun.Contains(s)) filtered.Sessions.Add(s);
+                if (usesPopulation && (ctx.Unit == CountUnit.Sessions || ctx.Unit == CountUnit.Profiles))
+                    ctx.Warnings.Add("фильтр по прогону: в знаменателе — " + (ctx.Unit == CountUnit.Sessions ? "сессии" : "игроки") + ", у которых подошёл хотя бы один прогон");
+            }
+            else
+            {
+                foreach (var s in scope.Sessions)
+                    if (ctx.Where.Test(n => JsonValue.Of(n.Length > 0 && n[0] == '@' ? DimOfSession(ctx, s, n) : null))) filtered.Sessions.Add(s);
+            }
+
             var keepProfiles = new HashSet<string>(StringComparer.Ordinal);
             foreach (var s in filtered.Sessions) keepProfiles.Add(s.Profile);
             foreach (var p in scope.Profiles)
@@ -283,7 +328,12 @@ namespace Exerussus.AppCore.Analytics.Reports
             var runs = new HashSet<ReportRun>(filtered.Runs);
             var sessions = new HashSet<ReportSession>(filtered.Sessions);
             foreach (var e in scope.Events)
+            {
                 if (e.Run != null ? runs.Contains(e.Run) : sessions.Contains(e.Session)) filtered.Events.Add(e);
+                // событие вне прогона проверит сам фильтр; знаменателя у событий и прогонов из него нет
+                else if (byRun && e.Run == null && (ctx.Unit == CountUnit.Events || ctx.Unit == CountUnit.Runs)) filtered.Events.Add(e);
+            }
+
             return filtered;
         }
 
@@ -394,7 +444,7 @@ namespace Exerussus.AppCore.Analytics.Reports
             var unitLevel = ViewTypes.IsUnitLevel(dim, ctx.Unit) || ctx.View.Type == ViewType.Activity;
             foreach (var h in hits)
             {
-                var key = Text(Resolve(ctx, h, dim));
+                var key = HitDim(ctx, h, UnitOf(ctx, h.E, ctx.Unit), dim);
                 Part(key);
                 partHits[key].Add(h);
             }
@@ -481,15 +531,50 @@ namespace Exerussus.AppCore.Analytics.Reports
             return node;
         }
 
-        private static void ApplyTarget(ReportView view, JsonNode node)
+        private static void ApplyTarget(Ctx ctx, ReportView view, JsonNode node)
         {
             if (view.Target == null || !view.Target.IsSet) return;
             var totals = node["totals"];
             var value = node.Num("headline");
-            if (!string.IsNullOrEmpty(view.Target.Agg) && totals != null && totals[view.Target.Agg] != null) value = totals.Num(view.Target.Agg);
+            if (!string.IsNullOrEmpty(view.Target.Agg))
+            {
+                var id = TargetId(view.Target.Agg.Trim(), totals);
+                if (id == null)
+                {
+                    // молча сравнить с целью другой показатель — хуже, чем не сравнивать
+                    ctx.Warnings.Add($"цель: показателя «{view.Target.Agg}» в представлении нет — цель не проверяется");
+                    return;
+                }
+
+                value = totals.Num(id);
+            }
+
             if (double.IsNaN(value)) return;
             var ok = view.Target.LowerIsBetter ? value <= view.Target.Value : value >= view.Target.Value;
             node.Set("targetOk", ok).Set("targetValue", value);
+        }
+
+        /// <summary>Имя показателя цели: как есть (<c>p90</c>), запись агрегата (<c>median:measure</c>) или его начало, если такой один (<c>median</c>).</summary>
+        private static string TargetId(string agg, JsonNode totals)
+        {
+            if (totals == null) return null;
+            if (totals[agg] != null) return agg;
+            if (agg == "median" && totals["p50"] != null) return "p50";
+            if (agg.IndexOf(':') > 0)
+            {
+                var id = AggSpec.Parse(agg).Id;
+                return totals[id] != null ? id : null;
+            }
+
+            string found = null;
+            foreach (var pair in totals.Props)
+            {
+                if (!pair.Key.StartsWith(agg + "_", StringComparison.Ordinal)) continue;
+                if (found != null) return null;
+                found = pair.Key;
+            }
+
+            return found;
         }
 
         // ============================================================ покрытие данных
@@ -542,6 +627,26 @@ namespace Exerussus.AppCore.Analytics.Reports
 
             if (name[0] == '@') return JsonValue.Of(Dim(ctx, h.E, name));
             return h.E.Field(name);
+        }
+
+        /// <summary>
+        /// Измерение попадания для группировки. Измерение уровня единицы берётся у единицы: население группы считается по
+        /// нему же, а свойство могло смениться посреди прогона — иначе доля выходит больше 100 %.
+        /// </summary>
+        internal static string HitDim(Ctx ctx, Hit h, object unit, string dim)
+        {
+            if (unit == null || ctx.Unit == CountUnit.Events || !ViewTypes.IsUnitLevel(dim, ctx.Unit)) return Text(Resolve(ctx, h, dim));
+            var key = (unit, dim);
+            if (!ctx.UnitDims.TryGetValue(key, out var value)) ctx.UnitDims[key] = value = DimOfUnit(ctx, unit, dim);
+            return value;
+        }
+
+        /// <summary>По времени; внутри сессии при равном времени — по номеру: события одного кадра идут в порядке записи.</summary>
+        internal static int CompareEvents(ReportEvent a, ReportEvent b)
+        {
+            var c = a.Absolute.CompareTo(b.Absolute);
+            if (c == 0) c = string.CompareOrdinal(a.Session.Id, b.Session.Id);
+            return c != 0 ? c : a.Seq.CompareTo(b.Seq);
         }
 
         internal static string Text(JsonValue v) => v.IsNull ? "—" : (v.AsText() ?? "—");
@@ -639,20 +744,36 @@ namespace Exerussus.AppCore.Analytics.Reports
         /// <summary>Измерение не применимо к единице (итог прогона у сессии) — не путать с «без итога» («—»).</summary>
         internal const string NotApplicable = "(неприменимо)";
 
+        private static ReportSession FirstSessionOf(Ctx ctx, string profile)
+        {
+            var data = ctx.Data;
+            if (data.FirstSessions == null)
+            {
+                data.FirstSessions = new Dictionary<string, ReportSession>(StringComparer.Ordinal);
+                foreach (var s in data.Sessions)
+                    if (!data.FirstSessions.TryGetValue(s.Profile, out var known) || Nullable.Compare(s.StartTime, known.StartTime) < 0) data.FirstSessions[s.Profile] = s;
+            }
+
+            return profile != null && data.FirstSessions.TryGetValue(profile, out var first) ? first : null;
+        }
+
         internal static string DimOfProfile(Ctx ctx, string profile, string dim)
         {
             if (dim == "@profile") return profile;
             // остальное — по первой сессии игрока (день прихода, билд и платформа первого запуска)
-            ReportSession first = null;
-            foreach (var s in ctx.Data.Sessions)
-                if (s.Profile == profile && (first == null || Nullable.Compare(s.StartTime, first.StartTime) < 0)) first = s;
+            var data = ctx.Data;
+            var first = FirstSessionOf(ctx, profile);
             if (first == null) return "—";
             if (dim.StartsWith("@prop.", StringComparison.Ordinal))
             {
                 var name = dim.Substring(6);
-                foreach (var p in ctx.Data.Profiles)
-                    if (p.Id == profile && p.Props.TryGetValue(name, out var v)) return v;
-                return "—";
+                if (data.ProfilesById == null)
+                {
+                    data.ProfilesById = new Dictionary<string, ReportProfile>(StringComparer.Ordinal);
+                    foreach (var p in data.Profiles) data.ProfilesById[p.Id] = p;
+                }
+
+                return data.ProfilesById.TryGetValue(profile, out var player) && player.Props.TryGetValue(name, out var v) ? v : "—";
             }
 
             return DimOfSession(ctx, first, dim);

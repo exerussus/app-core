@@ -56,12 +56,15 @@ namespace Exerussus.AppCore.Localization
             return RuleFor(language.Code);
         }
 
+        // «ru-RU» и «ru_RU» — один язык: код с «_» формат тоже принимает
+        private static readonly char[] RegionMarks = { '-', '_' };
+
         public static string RuleFor(string code)
         {
             if (string.IsNullOrEmpty(code)) return "en";
-            if (ByLanguage.TryGetValue(code, out var rule)) return rule;
+            if (ByLanguage.TryGetValue(code, out var rule) || ByLanguage.TryGetValue(code.Replace('_', '-'), out rule)) return rule;
 
-            var dash = code.IndexOf('-');
+            var dash = code.IndexOfAny(RegionMarks);
             if (dash > 0 && ByLanguage.TryGetValue(code.Substring(0, dash), out rule)) return rule;
 
             return "en";

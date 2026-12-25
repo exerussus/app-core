@@ -328,9 +328,9 @@ namespace Exerussus.AppCore.Navigation
 
             int Find(List<string> list, string id)
             {
-                var at = list.IndexOf(id);
-                if (at < 0 && renamedFrom != null && renamedFrom.TryGetValue(id, out var old)) at = list.IndexOf(old);
-                return at;
+                // Сначала переименование: у нового id мог быть удалённый тёзка, и вью получило бы его свойства.
+                var at = renamedFrom != null && renamedFrom.TryGetValue(id, out var old) ? list.IndexOf(old) : -1;
+                return at >= 0 ? at : list.IndexOf(id);
             }
 
             switch (kind)

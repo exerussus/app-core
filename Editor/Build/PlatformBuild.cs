@@ -51,6 +51,9 @@ namespace Exerussus.AppCore.Editor.Build
 
             var issues = AppPlatforms.Collect(s);
             if (s.Platforms.Count > 0) issues.AddRange(AppPlatforms.CheckRegistry(s));
+            // Id — позиции в реестре: разошедшийся NavTargets молча открывал бы в билде чужие вью. Без платформ — тоже.
+            else if (s.Pages.Count + s.Popups.Count + s.Fragments.Count > 0 && !AppNavigation.IsGeneratedUpToDate(s, out var stale))
+                throw new BuildFailedException($"[AppCore] {stale} не совпадает с реестром вью (Undo, слияние веток). Перегенерируйте — app.generate — и соберите снова.");
             if (issues.Count > 0) throw new BuildFailedException("[AppCore] Платформы интерфейса разделены не полностью:\n" + string.Join("\n", issues));
             if (s.Platforms.Count == 0)
             {

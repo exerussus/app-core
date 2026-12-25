@@ -90,16 +90,23 @@ namespace Exerussus.Nexus.Pages.App
             if (JsonStore.IsBroken(AppCorePaths.BuildConfigPath))
                 throw new NexusCommandException($"{AppCorePaths.BuildConfigPath} не читается (конфликт слияния?) — почините файл.", NexusCommandContext.Exit.Failed);
             config.Migrate();
-            var git = GitInfo.Read(config.hashLength, true);
+            var git = GitInfo.ReadForBuild(config.hashLength, true);
             if (git.DirtyKnown && git.IsDirty && !ctx.Flag("allow-dirty"))
                 throw new NexusCommandException("В рабочем дереве незакоммиченные изменения — сборка получит хеш с пометкой dirty. " +
                                                 "Закоммитьте или добавьте --allow-dirty.", NexusCommandContext.Exit.Failed);
+
+            if (git.Hash.Length > 0 && !git.DirtyKnown)
+                ctx.Warn("чистота рабочего дерева не проверена (нет git в PATH или он не ответил) — сборка будет помечена чистой");
 
             var prefs    = JsonStore.Load<BuildPrefs>(UserPath(PrefsFile));
             var profiles = BuildProfiles.List();
             var wanted   = ctx.Get("profile");
             var option   = string.IsNullOrEmpty(wanted) ? BuildProfiles.Find(profiles, prefs.selectedProfileKey) : FindProfile(profiles, wanted);
-            if (option == null && string.IsNullOrEmpty(wanted)) option = BuildProfiles.Find(profiles, ProfileOption.PlatformKey);
+            if (option == null && string.IsNullOrEmpty(wanted))
+            {
+                // Как вкладка.
+                option = BuildProfiles.Find(profiles, BuildProfiles.DefaultKey(profiles, config));
+            }
             if (option == null)
                 throw new NexusCommandException("Нет профиля «" + wanted + "». Есть: " + string.Join(", ", profiles.ConvertAll(p => p.Name)));
 
@@ -200,6 +207,9 @@ namespace Exerussus.Nexus.Pages.App
             return e.success ? NexusCommandContext.Exit.Ok : NexusCommandContext.Exit.Failed;
         }
 
+        // Обычный номер — числом, как раньше; точечный или длинный — строкой.
+        private static object IosNumber(string build) => build.Length == 0 ? 0 : int.TryParse(build, out var n) ? n : (object)build;
+
         // ============================================================ app.version
 
         [NexusCommand("app.version", "Версия игры и номера сборок: показать, поднять (--bump patch|minor|major) или задать (--set X.Y.Z) — во всех носителях сразу (Project Settings + профили)",
@@ -219,7 +229,7 @@ namespace Exerussus.Nexus.Pages.App
 
             if (!string.IsNullOrEmpty(set))
             {
-                if (!VersionBumper.TryParse(set, out _, out _, out _)) throw new NexusCommandException($"«{set}» — не версия X.Y.Z.");
+                if (!VersionBumper.IsStrictSemver(set)) throw new NexusCommandException($"«{set}» — не версия X.Y.Z: только три числа через точку, приписки — в настройках BuildInfo.");
                 result = VersionBumper.Set(set, ctx.Has("build-numbers") ? BuildNumbersMode.Increment : BuildNumbersMode.Align);
             }
             else if (!string.IsNullOrEmpty(bump))
@@ -247,7 +257,7 @@ namespace Exerussus.Nexus.Pages.App
             if (result == null)
             {
                 var inSync = VersionBumper.InSync(carriers);
-                ctx.Print($"Версия {before} · Android versionCode {VersionBumper.MaxAndroidCode(carriers)} · iOS build {VersionBumper.MaxIosBuild(carriers)} · носителей {carriers.Count}");
+                ctx.Print($"Версия {before} · Android versionCode {VersionBumper.MaxAndroidCode(carriers)} · iOS build {VersionBumper.IosBuild(carriers)} · носителей {carriers.Count}");
                 if (!inSync)
                 {
                     ctx.Warn("носители расходятся — app.version --sync:");
@@ -255,7 +265,7 @@ namespace Exerussus.Nexus.Pages.App
                 }
                 ctx.Data = new
                 {
-                    version = before, androidCode = VersionBumper.MaxAndroidCode(carriers), iosBuild = VersionBumper.MaxIosBuild(carriers),
+                    version = before, androidCode = VersionBumper.MaxAndroidCode(carriers), iosBuild = IosNumber(VersionBumper.IosBuild(carriers)),
                     carriers = carriers.Count, inSync, differences = VersionBumper.Differences(carriers),
                 };
                 return NexusCommandContext.Exit.Ok;

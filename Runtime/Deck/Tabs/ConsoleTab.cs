@@ -81,6 +81,12 @@ namespace Exerussus.AppCore.Deck
         {
             root.AddToClassList("appdeck-console");
 
+            // Вёрстку строят и повторно (Live Reload окна Game): список и поля новые — их надо наполнить заново.
+            _bound = null;
+            _query = string.Empty;
+            _selectedSeq = -1;
+            for (var i = 0; i < _shownCounts.Length; i++) _shownCounts[i] = -1;
+
             var toolbar = new VisualElement();
             toolbar.AddToClassList("appdeck-toolbar");
             root.Add(toolbar);
@@ -385,7 +391,7 @@ namespace Exerussus.AppCore.Deck
         private void ToggleFilter(int bit)
         {
             _filterMask ^= 1 << bit;
-            PlayerPrefs.SetInt(PrefsMask, _filterMask);
+            DeckPrefs.SetInt(PrefsMask, _filterMask);
             RefreshFilterButtons();
             Rebuild();
         }

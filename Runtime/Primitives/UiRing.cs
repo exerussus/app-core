@@ -23,9 +23,13 @@ namespace Exerussus.AppCore.UI
         private static readonly CustomStyleProperty<float> RoundProperty = new("--ring-round");
 
         private float _value;
-        private Color _color = Color.white;
-        private Color _track = new(1f, 1f, 1f, 0.15f);
-        private float _thickness = 6f;
+        private static readonly Color DefaultColor = Color.white;
+        private static readonly Color DefaultTrack = new(1f, 1f, 1f, 0.15f);
+        private const float DefaultThickness = 6f;
+
+        private Color _color = DefaultColor;
+        private Color _track = DefaultTrack;
+        private float _thickness = DefaultThickness;
         private bool _round;
 
         public UiRing()
@@ -83,10 +87,11 @@ namespace Exerussus.AppCore.UI
         private void OnStyle(CustomStyleResolvedEvent e)
         {
             var style = e.customStyle;
-            if (style.TryGetValue(ColorProperty, out var color)) _color = color;
-            if (style.TryGetValue(TrackProperty, out var track)) _track = track;
-            if (style.TryGetValue(ThicknessProperty, out var thickness)) _thickness = thickness;
-            if (style.TryGetValue(RoundProperty, out var round)) _round = round > 0.5f;
+            // Переменная перестала действовать (сняли класс) — снова значение по умолчанию.
+            _color = style.TryGetValue(ColorProperty, out var color) ? color : DefaultColor;
+            _track = style.TryGetValue(TrackProperty, out var track) ? track : DefaultTrack;
+            _thickness = style.TryGetValue(ThicknessProperty, out var thickness) ? thickness : DefaultThickness;
+            _round = style.TryGetValue(RoundProperty, out var round) && round > 0.5f;
             MarkDirtyRepaint();
         }
 

@@ -237,6 +237,7 @@ namespace Exerussus.AppCore.Deck
             _sugSelected = -1;
             _sugExplicit = false;
             _sugIsCommand = false;
+            _sugMore = false;
 
             // команда, в которой стоит каретка (строка может содержать несколько через «;»)
             int stmtStart = 0, stmtEnd = text.Length, from = 0;
@@ -293,11 +294,18 @@ namespace Exerussus.AppCore.Deck
                 // имя команды: диапазон отсортированного реестра по префиксу
                 _sugIsCommand = true;
                 registry.PrefixRange(prefix, out int first, out int n);
+                _rangeFirst = first;
+                _rangeCount = n;
 
-                for (var i = 0; i < n && _sugCount < MaxSuggestions; i++)
+                for (var i = 0; i < n; i++)
                 {
                     CommandSpec spec = registry.Spec(registry.SortedSlot(first + i));
                     if (spec.Hidden) continue;
+                    if (_sugCount == MaxSuggestions)
+                    {
+                        _sugMore = true;
+                        break;
+                    }
 
                     // единственный точный вариант, уже введённый целиком, — подсказывать нечего
                     if (n == 1 && prefix.Length == spec.Name.Length) break;
@@ -336,8 +344,7 @@ namespace Exerussus.AppCore.Deck
             switch (arg.Kind)
             {
                 case ArgKind.Choice:
-                    for (var i = 0; i < arg.Choices.Length && _sugCount < MaxSuggestions; i++)
-                        AddIfMatches(arg.Choices[i], prefix);
+                    for (var i = 0; i < arg.Choices.Length; i++) AddIfMatches(arg.Choices[i], prefix);
                     break;
 
                 case ArgKind.Bool:
@@ -350,13 +357,19 @@ namespace Exerussus.AppCore.Deck
                     break;
             }
 
+            // На один больше, чем поместится: видно, что показаны не все.
             if (arg.Source != null && _sugCount < MaxSuggestions &&
-                AppDeck.Suggestions.Collect(arg.Source, prefix, _collect, MaxSuggestions - _sugCount))
+                AppDeck.Suggestions.Collect(arg.Source, prefix, _collect, MaxSuggestions - _sugCount + 1))
             {
-                for (var i = 0; i < _collect.Count && _sugCount < MaxSuggestions; i++)
+                for (var i = 0; i < _collect.Count; i++)
                 {
                     string value = _collect[i];
                     if (value == null || (prefix.Length == value.Length && prefix.Equals(value.AsSpan(), StringComparison.OrdinalIgnoreCase))) continue;
+                    if (_sugCount == MaxSuggestions)
+                    {
+                        _sugMore = true;
+                        break;
+                    }
 
                     _sugText[_sugCount] = value;
                     _sugDetail[_sugCount] = null;
@@ -369,8 +382,13 @@ namespace Exerussus.AppCore.Deck
 
         private void AddIfMatches(string value, ReadOnlySpan<char> prefix)
         {
-            if (_sugCount >= MaxSuggestions || !value.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return;
+            if (!value.AsSpan().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return;
             if (prefix.Length == value.Length) return;
+            if (_sugCount >= MaxSuggestions)
+            {
+                _sugMore = true;
+                return;
+            }
 
             _sugText[_sugCount] = value;
             _sugDetail[_sugCount] = null;
@@ -457,6 +475,8 @@ namespace Exerussus.AppCore.Deck
 
         private void Complete(int dir)
         {
+            Tick();   // символы, набранные после последнего кадра, ещё не разобраны
+
             if (_sugCount == 0)
             {
                 // Tab на пустой строке (или после подавления) — показать варианты и сразу перейти к ним
@@ -485,9 +505,11 @@ namespace Exerussus.AppCore.Deck
                 return;
             }
 
-            // сначала — общая часть всех вариантов; если дописывать нечего — перебор
+            // сначала — общая часть всех вариантов; дописывать нечего или часть не обходится без кавычек — перебор
             int common = CommonPrefixLength();
-            if (common > _prefixLength)
+            string text = _field.value ?? string.Empty;
+            bool quoted = _replStart < text.Length && text[_replStart] == '"';
+            if (common > _prefixLength && !quoted && !CommandLine.NeedsQuotes(_sugText[0].Substring(0, common)))
             {
                 ReplaceToken(_sugText[0].Substring(0, common), false);
                 return;
@@ -501,16 +523,31 @@ namespace Exerussus.AppCore.Deck
         private int CommonPrefixLength()
         {
             int length = _sugText[0].Length;
-            for (var i = 1; i < _sugCount; i++)
+            for (var i = 1; i < _sugCount; i++) length = Common(_sugText[i], length);
+            if (!_sugMore) return length;
+
+            // Показаны не все: у имён команд виден весь диапазон, у прочих источников общую часть не знает никто.
+            if (!_sugIsCommand) return 0;
+            CommandRegistry registry = AppDeck.Commands;
+            for (var i = 0; i < _rangeCount; i++)
             {
-                string s = _sugText[i];
-                int n = Math.Min(length, s.Length);
-                int k = 0;
-                while (k < n && char.ToLowerInvariant(s[k]) == char.ToLowerInvariant(_sugText[0][k])) k++;
-                length = k;
+                CommandSpec spec = registry.Spec(registry.SortedSlot(_rangeFirst + i));
+                if (!spec.Hidden) length = Common(spec.Name, length);
             }
 
             return length;
+        }
+
+        private bool _sugMore;
+        private int _rangeFirst;
+        private int _rangeCount;
+
+        private int Common(string s, int length)
+        {
+            int n = Math.Min(length, s.Length);
+            var k = 0;
+            while (k < n && char.ToLowerInvariant(s[k]) == char.ToLowerInvariant(_sugText[0][k])) k++;
+            return k;
         }
 
         private void Apply(int index, bool finish)
@@ -559,6 +596,7 @@ namespace Exerussus.AppCore.Deck
 
                 case KeyCode.Return:
                 case KeyCode.KeypadEnter:
+                    Tick();
                     if (_sugExplicit && _sugSelected >= 0 && _popup.style.display == DisplayStyle.Flex) Apply(_sugSelected, true);
                     else Submit();
                     Consume(evt);
@@ -676,7 +714,7 @@ namespace Exerussus.AppCore.Deck
                 sb.Append(_history[i].Replace('\n', ' '));
             }
 
-            PlayerPrefs.SetString(PrefsHistory, sb.ToString());
+            DeckPrefs.SetString(PrefsHistory, sb.ToString());
         }
 
         // ---------------------------------------------------------------- строка подсказки

@@ -72,6 +72,36 @@ namespace Exerussus.Nexus.Pages.App
             return list;
         }
 
+        /// <summary>Профиль, когда выбора нет: активный ассет, без него — текущая платформа.</summary>
+        public static string DefaultKey(List<ProfileOption> list)
+        {
+            var guid = ActiveKey();
+            return guid.Length > 0 && Find(list, guid) != null ? guid : ProfileOption.PlatformKey;
+        }
+
+        /// <summary>
+        /// То же с оглядкой на конвейеры: активный профиль, пока у него есть свои шаги; если нет, а у «текущей платформы» они
+        /// настроены, — она. Вкладка и <c>app.build</c> выбирают одинаково.
+        /// </summary>
+        public static string DefaultKey(List<ProfileOption> list, BuildConfig config)
+        {
+            var key = DefaultKey(list);
+            return key != ProfileOption.PlatformKey && !HasSteps(config, key) && HasSteps(config, ProfileOption.PlatformKey) ? ProfileOption.PlatformKey : key;
+        }
+
+        private static bool HasSteps(BuildConfig config, string key)
+        {
+            var pipeline = config.Find(key);
+            return pipeline != null && pipeline.steps.Exists(e => e != null && e.enabled);
+        }
+
+        /// <summary>Ключ активного ассета Build Profile; пусто — активна классическая платформа.</summary>
+        public static string ActiveKey()
+        {
+            var active = BuildProfile.GetActiveBuildProfile();
+            return active != null ? AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(active)) : "";
+        }
+
         public static ProfileOption Find(List<ProfileOption> list, string key)
         {
             foreach (var o in list)
@@ -305,6 +335,7 @@ namespace Exerussus.Nexus.Pages.App
             var config = JsonStore.Load<BuildConfig>(req.configPath);
             config.Migrate();   // в памяти: старый шаблон папки не должен плодить папки по версиям
             var entry  = new BuildHistoryEntry { timeLocal = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") };
+            BuildStepContext ctx = null;
 
             try
             {
@@ -319,17 +350,23 @@ namespace Exerussus.Nexus.Pages.App
 
                 var profile = string.IsNullOrEmpty(req.profilePath) ? null : BuildProfile.GetBuildProfileAtPath(req.profilePath);
                 var target  = EditorUserBuildSettings.activeBuildTarget;
-                var git     = GitInfo.Read(config.hashLength, config.markDirty);
+                // Один снимок на всю сборку: пре-шаги правят настройки проекта, и штамп увидел бы «грязное» дерево.
+                var git     = GitInfo.ReadForBuild(config.hashLength, config.markDirty);
+                GitInfo.BuildSnapshot = git;
 
-                var ctx = new BuildStepContext
+                // Галочка Development самого профиля действует и без галочки вкладки: Unity складывает их.
+                var development = req.development || (profile != null && EditorUserBuildSettings.development);
+
+                ctx = new BuildStepContext
                 {
+                    ProfileKey  = req.profileKey,
                     ProfileName = profile != null ? profile.name : target.ToString(),
                     Target      = target,
                     ProductName = PlayerSettings.productName,
                     Version     = PlayerSettings.bundleVersion,
                     CommitHash  = git.Hash,
                     IsDirty     = git.IsDirty,
-                    Development = req.development,
+                    Development = development,
                     UserConfigDir = req.userConfigDir ?? "",
                 };
                 ctx.OutputDirectory = ResolveOutputDir(config.outputTemplate, ctx);
@@ -348,6 +385,16 @@ namespace Exerussus.Nexus.Pages.App
 
                 var steps    = BuildStepRegistry.All();
                 var pipeline = config.Find(req.profileKey) ?? new ProfilePipeline();
+                foreach (var w in BuildStepRegistry.OrderWarnings(pipeline, steps))
+                {
+                    ctx.Log("Порядок шагов: " + w);
+                    Debug.LogWarning("[Build] Порядок шагов: " + w);
+                }
+
+                if (config.markDirty && git.Hash.Length > 0 && !git.DirtyKnown)
+                    Debug.LogWarning("[Build] Чистота рабочего дерева не проверена (нет git в PATH или он не ответил) — сборка помечена чистой.");
+                if (development && !req.development)
+                    ctx.Log("Development включён в самом Build Profile — сборка пойдёт с ним.");
 
                 // --- pre ---
                 ctx.Stage = BuildStage.Pre;
@@ -357,11 +404,11 @@ namespace Exerussus.Nexus.Pages.App
                 // --- build ---
                 Directory.CreateDirectory(ctx.OutputDirectory);
                 var options = BuildOptions.None;
-                if (req.development) options |= BuildOptions.Development;
+                if (development) options |= BuildOptions.Development;
                 if (req.cleanBuild)  options |= BuildOptions.CleanBuildCache;
 
                 // Инструменты разработчика AppCore — своим символом, только в эту сборку (настройки проекта не меняются).
-                var devTools = pipeline.devTools == DevTools.Always || (pipeline.devTools == DevTools.WithDevelopment && req.development);
+                var devTools = pipeline.devTools == DevTools.Always || (pipeline.devTools == DevTools.WithDevelopment && development);
                 var defines  = devTools ? new[] { DevToolsSymbol } : null;
 
                 ctx.Log($"Сборка «{ctx.ProfileName}» {ctx.Version} → {ctx.OutputPath}");
@@ -390,7 +437,14 @@ namespace Exerussus.Nexus.Pages.App
                     });
                 }
 
-                ctx.Report     = report;
+                if (report == null)
+                {
+                    Fill(entry, false, $"Unity отказалась начинать сборку (причина — в консоли). Путь: {ctx.OutputPath}");
+                    return;
+                }
+
+                ctx.Report      = report;
+                ctx.Development = (report.summary.options & BuildOptions.Development) != 0;   // как собрано на деле
                 entry.errors    = report.summary.totalErrors;
                 entry.warnings  = report.summary.totalWarnings;
 
@@ -426,6 +480,8 @@ namespace Exerussus.Nexus.Pages.App
             {
                 entry.seconds = Math.Round(sw.Elapsed.TotalSeconds, 1);
                 _running = false;
+                GitInfo.BuildSnapshot = null;
+                ctx?.RunCleanup();   // до возврата профиля: шаги меняли настройки активного
                 if (req.restoreProfile) RestoreProfile(req);
                 Report(req, entry);
             }

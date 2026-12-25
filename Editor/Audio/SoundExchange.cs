@@ -17,7 +17,8 @@ namespace Exerussus.AppCore.Audio.Editor
     public static class SoundExchange
     {
         public const string Format = "appcore-sounds";
-        public const int Version = 1;
+        /// <summary>2 — у ключа есть <see cref="PackEntry.clipsKnown"/>.</summary>
+        public const int Version = 2;
         public const string ManifestName = "manifest.json";
         public const string HtmlName = "sound-intake.html";
         private const string CatalogMarker = "/*@CATALOG@*/null";
@@ -50,6 +51,12 @@ namespace Exerussus.AppCore.Audio.Editor
             public float cooldown = SoundEntry.DefaultCooldown;
             public string note;
             public PackClip[] clips = Array.Empty<PackClip>();
+
+            /// <summary>
+            /// Пакет знает прежние клипы ключа: пустой список значит «удалить». Ложно — клипов в пакете не было (экспорт без
+            /// них, страница открыта без доступа к папке), и пустой список не значит ничего.
+            /// </summary>
+            public bool clipsKnown;
         }
 
         [Serializable]
@@ -74,6 +81,9 @@ namespace Exerussus.AppCore.Audio.Editor
             public string Key;
             public bool IsNew;
             public bool ClipsChanged;
+
+            /// <summary>Пакет удаляет все клипы ключа — выбирается только явно.</summary>
+            public bool ClipsRemoved;
             public bool Selected;
             public string Note;
             public PackEntry Entry;
@@ -159,6 +169,7 @@ namespace Exerussus.AppCore.Audio.Editor
                 SoundEntry e = entries[i];
                 PackEntry p = ToPack(e);
                 var clips = new List<PackClip>();
+                p.clipsKnown = withClips;
                 if (withClips && e.clips != null)
                 {
                     int n = 0;
@@ -166,7 +177,12 @@ namespace Exerussus.AppCore.Audio.Editor
                     {
                         if (c.clip == null) continue;
                         string asset = AssetDatabase.GetAssetPath(c.clip);
-                        if (!File.Exists(asset)) continue;
+                        if (!File.Exists(asset))
+                        {
+                            p.clipsKnown = false;
+                            continue;
+                        }
+
                         n++;
                         string file = ClipsDir(e.key) + SoundKeys.ClipFileName(e.key, n, Path.GetExtension(asset));
                         clips.Add(new PackClip { file = file, volume = c.volume, source = Path.GetFileName(asset) });
@@ -302,7 +318,7 @@ namespace Exerussus.AppCore.Audio.Editor
                     CompareClips(diff, e, p, pack.BaseDir);
                 }
 
-                diff.Selected = diff.HasChanges && diff.Errors.Count == 0;
+                diff.Selected = diff.HasChanges && diff.Errors.Count == 0 && !diff.ClipsRemoved;
                 if (diff.HasChanges || diff.Errors.Count > 0 || !string.IsNullOrEmpty(diff.Note)) result.Add(diff);
             }
 
@@ -340,6 +356,7 @@ namespace Exerussus.AppCore.Audio.Editor
                     if (c.clip != null) current.Add(c);
 
             PackClip[] incoming = p.clips ?? Array.Empty<PackClip>();
+            if (incoming.Length == 0 && !p.clipsKnown) return;
             bool changed = current.Count != incoming.Length;
             for (int i = 0; i < incoming.Length && !changed; i++)
             {
@@ -351,7 +368,9 @@ namespace Exerussus.AppCore.Audio.Editor
             if (changed)
             {
                 diff.ClipsChanged = true;
-                diff.Changes.Add($"клипы {current.Count} → {incoming.Length} (новые файлы)");
+                // Пакет прежних клипов не видел, а своих привёз меньше: часть ушла бы в корзину без ведома того, кто его собирал.
+                diff.ClipsRemoved = incoming.Length == 0 || (!p.clipsKnown && incoming.Length < current.Count);
+                diff.Changes.Add(incoming.Length == 0 ? $"удалить все клипы: {current.Count}" : $"клипы {current.Count} → {incoming.Length} (новые файлы)");
                 return;
             }
 
@@ -375,9 +394,10 @@ namespace Exerussus.AppCore.Audio.Editor
             return true;
         }
 
-        /// <summary>Применить выбранные изменения. Каждый ключ — через черновик и <see cref="SoundEdit.Apply"/>.</summary>
-        public static void Apply(SoundSettings settings, Pack pack, List<KeyDiff> diffs, List<string> report)
+        /// <summary>Применить выбранные изменения. Каждый ключ — через черновик и <see cref="SoundEdit.Apply"/>. Возвращает число ключей, которые применить не удалось.</summary>
+        public static int Apply(SoundSettings settings, Pack pack, List<KeyDiff> diffs, List<string> report)
         {
+            int failed = 0;
             foreach (KeyDiff diff in diffs)
             {
                 if (!diff.Selected || diff.Errors.Count > 0) continue;
@@ -428,8 +448,11 @@ namespace Exerussus.AppCore.Audio.Editor
 
                 var local = new List<string>();
                 string error = SoundEdit.Apply(settings, draft, local);
-                report?.Add(error == null ? $"{p.key}" : $"{p.key}: не применён — {error}");
+                if (error != null) failed++;
+                report?.Add(error == null ? local.Count > 0 ? $"{p.key} ({string.Join(", ", local)})" : p.key : $"{p.key}: не применён — {error}");
             }
+
+            return failed;
         }
     }
 }

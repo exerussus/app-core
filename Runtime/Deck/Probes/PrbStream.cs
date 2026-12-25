@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using UnityEngine;
@@ -69,6 +70,7 @@ namespace Exerussus.AppCore.Deck
         private long _lastFrame;
         private long _lastMs;
         private long _lastTick;
+        private bool _hadTick;
         private double _lastFlush;
         private bool _hasRows;
 
@@ -209,7 +211,7 @@ namespace Exerussus.AppCore.Deck
 
             if (!_symbols.TryGetValue(value, out int id))
             {
-                if (_symbols.Count >= MaxSymbols)
+                if (_symbols.Count >= (InMemory ? MaxMemorySymbols : MaxSymbols))
                 {
                     _row.Token(value);
                     return;
@@ -232,6 +234,9 @@ namespace Exerussus.AppCore.Deck
         // Больше разных слов в словарь не берём: строки вида «имя#номер» растили бы его всю сессию.
         private const int MaxSymbols = 65536;
 
+        // В памяти словарь не вытесняется вместе со старыми порциями и в её предел не входит.
+        private const int MaxMemorySymbols = 8192;
+
         // Кадр со временем и тиком — не длиннее этого.
         private const int FrameLineBytes = 96;
 
@@ -241,7 +246,11 @@ namespace Exerussus.AppCore.Deck
         /// </summary>
         private void Reserve(int bytes)
         {
-            if (_used + FrameLineBytes + bytes > _chunk.Length) FlushChunk();
+            if (_used + FrameLineBytes + bytes <= _chunk.Length) return;
+            FlushChunk();
+
+            // Строка больше порции — своя порция вместе с кадром.
+            if (FrameLineBytes + bytes > _chunk.Length) _chunk = new byte[FrameLineBytes + bytes];
         }
 
         public void EndRow(int serial)
@@ -286,7 +295,7 @@ namespace Exerussus.AppCore.Deck
 
             _row.Add((byte)'\n');
             Emit(_row);
-            _hasRows = true;
+            Written();
         }
 
         public void Note(string text)
@@ -299,7 +308,25 @@ namespace Exerussus.AppCore.Deck
             WriteFrame();
             WriteNote(text);   // кадр писал тем же буфером
             Emit(_line);
+            Written();
+        }
+
+        private void Written()
+        {
             _hasRows = true;
+            if (!_quitting) return;
+            FlushChunk();
+            (_sink as PrbFileSink)?.WaitWritten(500);
+        }
+
+        private bool _quitting;
+
+        /// <summary>Процесс уходит: сбросить накопленное, дальше каждая строка — сразу на диск.</summary>
+        public void Quit()
+        {
+            _quitting = true;
+            Flush();
+            (_sink as PrbFileSink)?.WaitWritten(2000);
         }
 
         private void WriteNote(string text)
@@ -349,6 +376,10 @@ namespace Exerussus.AppCore.Deck
             long ms = (long)Math.Round(Time.realtimeSinceStartupAsDouble * 1000.0);
             bool hasTick = ReadTick(out long tick);
 
+            // Источник тика появился или пропал — кадр абсолютный: дельте не от чего считаться, а прежний тик строкам не принадлежит.
+            if (_anyFrame && hasTick != _hadTick) _forceAbsolute = true;
+            _hadTick = hasTick;
+
             _line.Clear();
             _line.Add((byte)'>');
 
@@ -391,29 +422,36 @@ namespace Exerussus.AppCore.Deck
 
         private bool EnsureOpen()
         {
-            if (_opened) return _sink != null;
-            _opened = true;
-
-            string runId = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            string dir = ProbePaths.ResolveDirectory();
-
-            if (dir != null)
+            if (_opened)
             {
-                try
-                {
-                    _sink = PrbFileSink.Open(dir, runId);
-                }
-                catch (Exception e)
-                {
-                    Debug.LogWarning($"[Probes] Файл записей не открылся ({e.Message}) — пишу в память.");
-                }
+                if (_sink is PrbFileSink file && file.Failed) MoveToMemory(file);
+                return _sink != null;
+            }
+
+            _opened = true;
+            _runId = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            try
+            {
+                string dir = ProbePaths.ResolveDirectory();
+                if (dir != null) _sink = PrbFileSink.Open(dir, _runId);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"[Probes] Файл записей не открылся ({e.Message}) — пишу в память.");
             }
 
             _sink ??= new PrbMemorySink(ProbeLog.MemoryLimit);
             _chunk = _sink.Rent(ChunkSize);
             _used = 0;
             _lastFlush = Time.realtimeSinceStartupAsDouble;
+            WriteHeader();
+            return true;
+        }
 
+        private string _runId;
+
+        private void WriteHeader()
+        {
             _line.Clear();
             _line.Ascii("#prb 1 app=");
             _line.Token(Application.productName);
@@ -422,10 +460,36 @@ namespace Exerussus.AppCore.Deck
             _line.Ascii(" plat=");
             _line.Ascii(Application.platform.ToString());
             _line.Ascii(" run=");
-            _line.Ascii(runId);
+            _line.Ascii(_runId);
             _line.Add((byte)'\n');
             EmitMeta(_line);
-            return true;
+        }
+
+        /// <summary>
+        /// Файл перестал писаться (кончился диск): дальше — память. Она читается сама по себе, поэтому шапка, схемы и словарь
+        /// начинаются заново.
+        /// </summary>
+        private void MoveToMemory(PrbFileSink file)
+        {
+            file.Close();
+            _sink = new PrbMemorySink(ProbeLog.MemoryLimit);
+            _chunk = _sink.Rent(ChunkSize);
+            _used = 0;
+            _forceAbsolute = true;
+
+            _preamble.Clear();
+            WriteHeader();
+            foreach (KeyValuePair<string, int> pair in _symbols)
+            {
+                _preamble.Add((byte)'$');
+                _preamble.Long(pair.Value);
+                _preamble.Add((byte)'=');
+                _preamble.Token(pair.Key);
+                _preamble.Add((byte)'\n');
+            }
+
+            _prelude.Clear();   // слова этой строки уже в словаре
+            for (var i = 1; i < _records.Count; i++) _records[i].SchemaWritten = false;
         }
 
         /// <summary>
@@ -545,8 +609,8 @@ namespace Exerussus.AppCore.Deck
 
             if (Math.Abs(scaled) >= 9e17)
             {
-                // за пределами long — целой частью
-                bytes.Long((long)Math.Round(value));
+                // за пределами long — целой частью цифрами: степени (1E+30) выводы PRB числом не считают
+                bytes.Ascii(Math.Round(value).ToString("F0", CultureInfo.InvariantCulture));
                 return;
             }
 

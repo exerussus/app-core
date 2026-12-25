@@ -21,6 +21,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using Exerussus.AppCore;
+using Exerussus.AppCore.Editor;
 using Exerussus.AppCore.Editor.Build;
 using Exerussus.Nexus.Abstractions;
 using Newtonsoft.Json.Linq;
@@ -31,7 +33,7 @@ using Debug = UnityEngine.Debug;
 
 namespace Exerussus.Nexus.Pages.App
 {
-    [BuildStep("s3-upload", "Заливка в S3 (rclone)", BuildStage.Post,
+    [BuildStep("s3-upload", "Заливка в S3 (rclone)", BuildStage.Post, Order = BuildStepAttribute.OrderPublish,
         Description = "Заливает папку сборки и/или zip в S3-бакет через rclone. Ключи — личные (UserSettings или переменные окружения). Ставьте после Zip.")]
     internal sealed class S3UploadStep : BuildStep<S3UploadStep.Settings>
     {
@@ -65,6 +67,7 @@ namespace Exerussus.Nexus.Pages.App
             // --- дополнительно ---
             public bool   removeDirectoryMarkers = true;
             public string extraArgs      = "";
+            public string connectionArgs = "";     // флаги подключения — для всех вызовов rclone, а не только заливки
 
             /// <summary>Итоговый шаблон пути в бакете: [главная папка/]папка версии.</summary>
             public string PrefixTemplate
@@ -105,7 +108,9 @@ namespace Exerussus.Nexus.Pages.App
             var template = s.PrefixTemplate;
             var prefix = ResolvePrefix(template, BuildTokens.Expand(template, ctx, DateTime.Now));
 
-            var creds = S3Credentials.Load(ctx.UserConfigPath(CredentialsFile));
+            var credsPath = ctx.UserConfigPath(CredentialsFile);
+            var creds = S3Credentials.Load(credsPath);
+            if (JsonStore.IsBroken(credsPath)) throw new InvalidOperationException("файл ключей не читается: " + credsPath);
             var keys  = S3Credentials.Resolve(creds, s);
             if (keys.Source == KeySource.None)
             {
@@ -126,13 +131,15 @@ namespace Exerussus.Nexus.Pages.App
                     throw new InvalidOperationException($"папка версии «{s.versionFolder}»: у {empty} нет значения — в режиме sync заливка стёрла бы другие версии.");
             }
 
+            CheckNeighbours(ctx, s, prefix);
+
             var rclone = Rclone.Executable(creds);
             var env    = Rclone.Environment(s, keys);
             var bucket = s.bucket.Trim().Trim('/');
             var remote = $":s3:{bucket}/{prefix}";
             ctx.Log($"S3: {bucket}/{prefix}/ (ключи: {keys.Describe()}, режим: {(s.mirror ? "sync" : "copy")})");
 
-            if (s.removeDirectoryMarkers) RemoveDirectoryMarkers(rclone, env, bucket, prefix, ctx);
+            if (s.removeDirectoryMarkers) RemoveDirectoryMarkers(rclone, env, s, bucket, prefix, ctx);
 
             string zipPath = null;
             if (s.uploadZip)
@@ -187,8 +194,142 @@ namespace Exerussus.Nexus.Pages.App
                 "--stats-one-line",
                 "--stats-log-level", "NOTICE",
             };
+            args.AddRange(Rclone.SplitArgs(s.connectionArgs));
             args.AddRange(Rclone.SplitArgs(s.extraArgs));
             return args;
+        }
+
+        /// <summary>Аргументы служебного вызова: флаги подключения нужны и ему.</summary>
+        private static List<string> With(Settings s, params string[] args)
+        {
+            var list = new List<string>(args);
+            list.AddRange(Rclone.SplitArgs(s.connectionArgs));
+            return list;
+        }
+
+        /// <summary>
+        /// Другой профиль льёт в ту же папку бакета. sync делает её точной копией своей сборки и удалил бы чужую, copy
+        /// перезаписывает одноимённые файлы.
+        /// </summary>
+        private static void CheckNeighbours(BuildStepContext ctx, Settings s, string prefix)
+        {
+            var single = ctx.OutputIsSingleFile && File.Exists(ctx.OutputPath);
+            if (ctx.ProfileKey == ProfileOption.PlatformKey && Erases(s, single) && !s.PrefixTemplate.Contains("{platform}"))
+                ctx.Log("S3: «Текущая платформа» — один конвейер на все платформы: сборка другой платформы той же версии сотрёт эту. Собираете несколько — добавьте {platform} в папку версии.");
+
+            foreach (var (name, other, otherSingle, certain) in Neighbours(ctx.ProfileKey, s, prefix, (template, product, profile, platform) => BuildTokens.Expand(template,
+                         product ?? ctx.ProductName, ctx.Version, ctx.CommitHash, profile, platform, DateTime.Now)))
+            {
+                var text = $"профиль «{name}» льёт в ту же папку {s.bucket}/{prefix}";
+                var erases = Erases(s, single) || Erases(other, otherSingle);
+                if (erases && !certain)
+                {
+                    var maybe = $"профиль «{name}» может лить в ту же папку {s.bucket}/{prefix} — в режиме sync одна сборка удалит другую. Разведите пути: {{profile}} или {{platform}} в папке версии.";
+                    ctx.Log("S3: " + maybe);
+                    Debug.LogWarning("[Build] S3: " + maybe);
+                    continue;
+                }
+
+                if (erases)
+                    throw new InvalidOperationException(text + " — в режиме sync одна сборка удалит другую. Разведите пути: добавьте {profile} или {platform} в папку версии.");
+                ctx.Log("S3: " + text + " — одноимённые файлы перезапишутся.");
+                Debug.LogWarning("[Build] S3: " + text + " — одноимённые файлы перезапишутся.");
+            }
+        }
+
+        // Один файл (apk, aab) заливается копией: папку он не чистит.
+        private static bool Erases(Settings s, bool single) => s.mirror && s.uploadFolder && !single;
+
+        /// <summary>
+        /// Включённые шаги S3 других профилей с тем же хранилищем и той же папкой. <c>certain</c> — путь соседа известен точно, а
+        /// не предположен (дата в пути, «текущая платформа», чья цель меняется).
+        /// </summary>
+        private static List<(string name, Settings settings, bool single, bool certain)> Neighbours(string profileKey, Settings s, string prefix,
+                                                                                                    Func<string, string, string, string, string> expand)
+        {
+            var result = new List<(string, Settings, bool, bool)>();
+            var config = JsonStore.Load<BuildConfig>(AppCorePaths.BuildConfigPath);
+            var profiles = BuildProfiles.List();
+            var active = BuildProfiles.ActiveKey();
+            // «Текущая платформа» при активном ассете — его же сборка под вторым ключом; собранная раньше — чужая.
+            string Same(string key) => key == ProfileOption.PlatformKey && active.Length > 0 ? active : key;
+
+            foreach (var p in config.pipelines)
+            {
+                if (p == null || p.profileKey == profileKey) continue;
+                var current = p.profileKey == ProfileOption.PlatformKey;
+                if (!current && Same(p.profileKey) == Same(profileKey)) continue;
+                var profile = BuildProfiles.Find(profiles, p.profileKey);
+                if (profile == null || (profile.Profile == null && !current)) continue;   // профиль удалён
+                foreach (var e in p.steps)
+                {
+                    if (e == null || !e.enabled || e.id != "s3-upload") continue;
+                    var other = new Settings();
+                    try { JsonUtility.FromJsonOverwrite(e.settingsJson ?? "", other); }
+                    catch (ArgumentException) { continue; }
+                    other.MigrateLegacyPrefix();
+                    if (Clean(other.bucket) != Clean(s.bucket) || Clean(other.endpoint) != Clean(s.endpoint)) continue;
+
+                    var template = other.PrefixTemplate;
+                    var asset = current ? null : profile.Profile;
+                    var platform = asset != null ? PlatformOf(asset) : null;
+                    if (platform == null && template.Contains("{platform}")) continue;   // сравнить не с чем
+                    if (template.Contains("{date}") && s.PrefixTemplate.Contains("{date}")) continue;   // сборки идут в разные минуты
+                    var certain = !current && !template.Contains("{date}");
+                    string path;
+                    try { path = ResolvePrefix(template, expand(template, asset != null ? ProductOf(asset) : null, profile.Name, platform ?? "")); }
+                    catch (InvalidOperationException) { continue; }
+
+                    // Дата неизвестна, но сама папка с датой лежит внутри нашей — sync сотрёт её при любой дате.
+                    var dated = template.IndexOf("{date}", StringComparison.Ordinal);
+                    if (!current && dated >= 0)
+                    {
+                        var head = template.Substring(0, dated);
+                        head = head.Substring(0, head.LastIndexOf('/') + 1).Trim('/');
+                        if (head.Length > 0)
+                        {
+                            try { head = ResolvePrefix(head, expand(head, ProductOf(asset), profile.Name, platform ?? "")); }
+                            catch (InvalidOperationException) { head = ""; }
+                        }
+
+                        if (head.Length > 0 && (head == prefix || head.StartsWith(prefix + "/", StringComparison.Ordinal)) && Erases(s, false))
+                        {
+                            certain = true;
+                            path = head;
+                        }
+                    }
+
+                    if (Overlaps(path, prefix)) result.Add((profile.Name, other, platform == nameof(BuildTarget.Android), certain));
+                }
+            }
+
+            return result;
+
+            static string Clean(string v) => (v ?? "").Trim().Trim('/').ToLowerInvariant();
+        }
+
+        /// <summary>Та же папка или вложенная: sync чистит папку вместе с вложенными.</summary>
+        internal static bool Overlaps(string a, string b)
+            => a == b || a.StartsWith(b + "/", StringComparison.Ordinal) || b.StartsWith(a + "/", StringComparison.Ordinal);
+
+        /// <summary>Имя продукта профиля: своё или общее, если Player Settings он не переопределяет. <c>null</c> — не прочиталось.</summary>
+        private static string ProductOf(UnityEditor.Build.Profile.BuildProfile profile)
+        {
+            try
+            {
+                var settings = profile.GetComponent<PlayerSettings>();
+                if (settings == null) return null;
+                using var so = new SerializedObject(settings);
+                return so.FindProperty("productName")?.stringValue;
+            }
+            catch (Exception) { return null; }
+        }
+
+        private static string PlatformOf(UnityEditor.Build.Profile.BuildProfile profile)
+        {
+            using var so = new SerializedObject(profile);
+            var target = so.FindProperty("m_BuildTarget");
+            return target != null ? ((BuildTarget)target.intValue).ToString() : null;
         }
 
         /// <summary>Папка в бакете. Пустая, «/», с «..» — отказ: sync туда снёс бы чужие файлы.</summary>
@@ -221,14 +362,12 @@ namespace Exerussus.Nexus.Pages.App
         /// «is a file not a directory». Снимаем строго по подписи: не папка, 0 байт,
         /// mime «…directory», внутри своего префикса.
         /// </summary>
-        private static void RemoveDirectoryMarkers(string rclone, Dictionary<string, string> env, string bucket, string prefix, BuildStepContext ctx)
+        private static void RemoveDirectoryMarkers(string rclone, Dictionary<string, string> env, Settings s, string bucket, string prefix, BuildStepContext ctx)
         {
-            var list = Rclone.Run(rclone, new List<string>
-            {
+            var list = Rclone.Run(rclone, With(s,
                 "lsjson", $":s3:{bucket}", "--recursive", "--s3-no-check-bucket",
                 // ведущий «/» якорит шаблон к корню бакета
-                "--include", $"/{prefix}", "--include", $"/{prefix}/**",
-            }, env, "S3: поиск маркеров папок", ctx, logOutput: false);
+                "--include", $"/{prefix}", "--include", $"/{prefix}/**"), env, "S3: поиск маркеров папок", ctx, logOutput: false);
 
             JArray items;
             try { items = string.IsNullOrWhiteSpace(list) ? new JArray() : JArray.Parse(list); }
@@ -244,7 +383,7 @@ namespace Exerussus.Nexus.Pages.App
                 if (string.IsNullOrEmpty(path)) continue;
                 if (path != prefix && !path.StartsWith(prefix + "/", StringComparison.Ordinal)) continue;
 
-                Rclone.Run(rclone, new List<string> { "deletefile", $":s3:{bucket}/{path}", "--s3-no-check-bucket" },
+                Rclone.Run(rclone, With(s, "deletefile", $":s3:{bucket}/{path}", "--s3-no-check-bucket"),
                     env, "S3: снятие маркера папки", ctx, logOutput: false);
                 ctx.Log($"S3: снят маркер папки {path}");
             }
@@ -360,10 +499,11 @@ namespace Exerussus.Nexus.Pages.App
                 c.rclonePath = v.Trim();
                 c.Save(credsPath);
             }));
+            root.Add(Field(kit, "Флаги подключения", s.connectionArgs, v => { s.connectionArgs = v; changed(); }));
             root.Add(Field(kit, "Доп. аргументы", s.extraArgs, v => { s.extraArgs = v; changed(); }));
             root.Add(kit.Check("Снимать маркеры папок Selectel перед заливкой", s.removeDirectoryMarkers,
                 v => { s.removeDirectoryMarkers = v; changed(); }));
-            var personal = kit.Faint("Путь к rclone — личный (пусто — искать в PATH). Скачать: rclone.org/downloads.");
+            var personal = kit.Faint("Путь к rclone — личный (пусто — искать в PATH). Скачать: rclone.org/downloads. Флаги подключения (--ca-cert, --s3-force-path-style=false) идут во все вызовы, доп. аргументы — только в заливку.");
             personal.style.marginLeft = 130f;
             root.Add(personal);
 
@@ -388,7 +528,7 @@ namespace Exerussus.Nexus.Pages.App
                 var firstLine = (version ?? "").Split('\n')[0].Trim();
 
                 var bucket = s.bucket.Trim().Trim('/');
-                var list = Rclone.Run(rclone, new List<string> { "lsjson", $":s3:{bucket}", "--max-depth", "1", "--s3-no-check-bucket" },
+                var list = Rclone.Run(rclone, With(s, "lsjson", $":s3:{bucket}", "--max-depth", "1", "--s3-no-check-bucket"),
                     Rclone.Environment(s, keys), "Проверка подключения к S3", null, logOutput: false);
                 var count = string.IsNullOrWhiteSpace(list) ? 0 : JArray.Parse(list).Count;
 
@@ -456,7 +596,7 @@ namespace Exerussus.Nexus.Pages.App
 
         public static S3Credentials Load(string path) => JsonStore.Load<S3Credentials>(path);
 
-        public void Save(string path) => JsonStore.Save(path, this);
+        public void Save(string path) => JsonStore.SaveSecrets(path, this);
 
         public S3KeySet Get(string name)
         {
@@ -537,7 +677,7 @@ namespace Exerussus.Nexus.Pages.App
             var psi = new ProcessStartInfo
             {
                 FileName = exe,
-                Arguments = JoinArgs(args),
+                Arguments = CommandLine.Join(args),
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 RedirectStandardOutput = true,
@@ -641,31 +781,6 @@ namespace Exerussus.Nexus.Pages.App
             }
             if (sb.Length > 0) list.Add(sb.ToString());
             return list;
-        }
-
-        /// <summary>Склейка аргументов по правилам Windows (CommandLineToArgvW): кавычки и обратные слеши перед ними.</summary>
-        private static string JoinArgs(List<string> args)
-        {
-            var sb = new StringBuilder();
-            foreach (var a in args)
-            {
-                if (sb.Length > 0) sb.Append(' ');
-                if (a.Length > 0 && a.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) { sb.Append(a); continue; }
-
-                sb.Append('"');
-                var slashes = 0;
-                foreach (var c in a)
-                {
-                    if (c == '\\') { slashes++; continue; }
-                    if (c == '"') { sb.Append('\\', slashes * 2 + 1); sb.Append('"'); slashes = 0; continue; }
-                    sb.Append('\\', slashes);
-                    slashes = 0;
-                    sb.Append(c);
-                }
-                sb.Append('\\', slashes * 2);
-                sb.Append('"');
-            }
-            return sb.ToString();
         }
     }
 }

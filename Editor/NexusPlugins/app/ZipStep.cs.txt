@@ -28,7 +28,7 @@ using UnityEngine.UIElements;
 
 namespace Exerussus.Nexus.Pages.App
 {
-    [BuildStep("zip", "Zip-архив сборки", BuildStage.Post,
+    [BuildStep("zip", "Zip-архив сборки", BuildStage.Post, Order = BuildStepAttribute.OrderArchive,
         Description = "Упаковывает билд в zip (имя — по шаблону), исключая служебные папки.")]
     internal sealed class ZipStep : BuildStep<ZipStep.Settings>
     {

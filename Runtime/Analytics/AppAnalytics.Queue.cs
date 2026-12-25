@@ -33,6 +33,8 @@ namespace Exerussus.AppCore.Analytics
         /// </summary>
         public static void SetAdapter(IAnalyticsAdapter adapter)
         {
+            if (!ReferenceEquals(adapter, _adapter)) EndRunOnRestart();
+
             var wasSilent = _booted && _lean && _adapter == null;
 
             // Пакеты в полёте выданы прежнему адаптеру (сервис разобранной игры): ответа не будет, а места новому они не

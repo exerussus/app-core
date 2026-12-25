@@ -374,16 +374,26 @@ namespace Exerussus.AppCore.Deck
         /// <summary>Строка в консоль AppDeck (в консоль Unity не дублируется). Можно с любого потока.</summary>
         public static void Print(string message, DeckLogType type = DeckLogType.Output, string stack = null)
         {
+            if (Muted && IsMainThread) return;
+
             // перехват вывода для инструментов (ExecuteCaptured): только поток, в котором идёт команда
             if (_capture != null && Thread.CurrentThread.ManagedThreadId == _captureThread) _capture.Add((type, message));
             _intake?.Push(type, message, stack);
         }
 
+        /// <summary>Вывод главного потока не нужен: повторная попытка, о неудаче которой уже сказано.</summary>
+        internal static bool Muted;
+
         private static List<(DeckLogType type, string message)> _capture;
         private static int _captureThread;
 
         /// <summary>Очистить консоль.</summary>
-        public static void ClearLog() => _log?.Clear();
+        public static void ClearLog()
+        {
+            // Уже принятое, но ещё не перелитое — тоже «до очистки».
+            if (IsMainThread) PumpLogs();
+            _log?.Clear();
+        }
 
         /// <summary>
         /// Текст лога консоли для баг-репорта: шапка (приложение, версия, платформа), строки
@@ -391,7 +401,12 @@ namespace Exerussus.AppCore.Deck
         /// Пусто, если панель не поднята. Только главный поток.
         /// </summary>
         /// <param name="problemsOnly">Только предупреждения и ошибки.</param>
-        public static string ExportLog(bool problemsOnly = false) => LogExport.All(_log, problemsOnly, out _);
+        public static string ExportLog(bool problemsOnly = false)
+        {
+            // Лог зовут прямо из места ошибки: сама она ещё в приёмнике.
+            if (IsMainThread) PumpLogs();
+            return LogExport.All(_log, problemsOnly, out _);
+        }
 
         /// <summary>
         /// Скопировать лог (<see cref="ExportLog"/>) в буфер обмена; на WebGL — в буфер браузера.
@@ -399,6 +414,7 @@ namespace Exerussus.AppCore.Deck
         /// </summary>
         public static int CopyLog(bool problemsOnly = false)
         {
+            if (IsMainThread) PumpLogs();
             string text = LogExport.All(_log, problemsOnly, out int count);
             return DeckClipboard.Copy(text) ? count : -1;
         }
@@ -418,8 +434,11 @@ namespace Exerussus.AppCore.Deck
 
         public static void SetTarget(DeckTarget target)
         {
+            bool appeared = target.IsValid && !ReferenceEquals(target.Value, _target.Value);
             _target = target;
             _targetChanged.Invoke(target);
+
+            if (appeared) ProbeRegistry.RetryWaiting();
         }
 
         public static void ClearTarget() => SetTarget(default);
@@ -435,6 +454,7 @@ namespace Exerussus.AppCore.Deck
 
             _resolvers.Add(resolver);
             _resolverOwners.Add(owner);
+            ProbeRegistry.RetryWaiting();
         }
 
         public static bool UnregisterTargetResolver(TargetResolver resolver)

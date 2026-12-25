@@ -538,7 +538,9 @@ namespace Exerussus.AppCore.Localization
         {
             if (index == 0)
             {
-                LocWrite<double>.Write(sb, _count, format, culture);
+                // Целое — целым: у дробного форматы D2 и X молча не действуют.
+                if (Math.Abs(_count) < 9e15 && _count == Math.Floor(_count)) LocWrite<long>.Write(sb, (long)_count, format, culture);
+                else LocWrite<double>.Write(sb, _count, format, culture);
                 return true;
             }
 

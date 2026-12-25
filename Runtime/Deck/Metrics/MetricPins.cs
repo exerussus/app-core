@@ -32,7 +32,7 @@ namespace Exerussus.AppCore.Deck
             if (!changed) return;
 
             Version++;
-            PlayerPrefs.SetString(PrefsKey, string.Join("\n", _names));
+            DeckPrefs.SetString(PrefsKey, string.Join("\n", _names));
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]

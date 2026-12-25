@@ -553,6 +553,7 @@ function applyManifest(m, quiet) {
     c.pitchMin = Math.min(a, b); c.pitchMax = Math.max(a, b);
     c.cooldown = clamp(e.cooldown, 0, 5, c.cooldown);
     if (typeof e.note === "string") { if (e.note) notes[e.key] = e.note; else if (!quiet) delete notes[e.key]; }
+    if (quiet && store.mode === "folder" && (typeof e.clipsKnown === "boolean" ? e.clipsKnown : (e.clips || []).length > 0)) knownClips.add(e.key);
     for (const f of e.clips || []) if (f && f.file) fileMeta[f.file] = {volume: f.volume, source: f.source};
     n++;
   }
@@ -562,9 +563,12 @@ function applyManifest(m, quiet) {
   return n;
 }
 
+// Ключи, чьи прежние клипы страница видела: пустой список у них — удаление, у остальных — «неизвестно».
+const knownClips = new Set();
+
 /** manifest.json — общий формат с Unity (SoundExchange). zipNames — перенумерованные имена файлов архива. */
 function buildManifest(zipNames) {
-  const m = {format: "appcore-sounds", version: 1, project: PROJECT, created: new Date().toISOString(), masterVolume: r3(master), entries: []};
+  const m = {format: "appcore-sounds", version: 2, project: PROJECT, created: new Date().toISOString(), masterVolume: r3(master), entries: []};
   for (const s of SLOTS.values()) {
     const c = cfg(s.key), dir = dirParts(s.key).join("/") + "/";
     const clips = slotFiles(s.key).map((f, i) => ({
@@ -574,7 +578,7 @@ function buildManifest(zipNames) {
     m.entries.push({
       key: s.key, isDefault: s.isDefault, mode: c.mode, defaultKey: s.isDefault ? "" : c.def,
       volume: r3(c.volume), pitchMin: r3(c.pitchMin), pitchMax: r3(c.pitchMax), cooldown: r3(c.cooldown),
-      note: notes[s.key] || "", clips,
+      note: notes[s.key] || "", clips, clipsKnown: store.mode === "folder" && knownClips.has(s.key),
     });
   }
   return m;

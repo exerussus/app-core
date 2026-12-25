@@ -149,7 +149,7 @@ namespace Exerussus.Nexus.Pages.App
                 Controller = ctx.Flag("controller"),
                 Owner = ctx.Get("in"),
                 HostId = ctx.Get("host"),
-                UnmountOnHide = ctx.Flag("unmount-on-hide"),
+                UnmountOnHide = ctx.Has("unmount-on-hide") ? ctx.Flag("unmount-on-hide") : (bool?)null,
                 MakeDefault = ctx.Flag("default"),
                 Back = ctx.Get("back"),
                 Cursor = ctx.Get("cursor"),
@@ -445,11 +445,7 @@ namespace Exerussus.Nexus.Pages.App
             if (EditorApplication.isPlaying) throw new NexusCommandException("Идёт Play — остановите: play.stop", NexusCommandContext.Exit.Failed);
 
             var report = Run(() => Exerussus.AppCore.UI.Editor.UiScaffold.Run(component.ToLowerInvariant(), ctx.Flag("force")));
-            if (ctx.Flag("save") && report.SceneDirty)
-            {
-                SaveScenes(ctx);
-                report.SceneDirty = false;
-            }
+            if (ctx.Flag("save") && report.SceneDirty && SaveScenes(ctx)) report.SceneDirty = false;
 
             return Finish(ctx, report, null);
         }
@@ -677,7 +673,8 @@ namespace Exerussus.Nexus.Pages.App
 
             ctx.Print(Path.GetFileName(path));
             ctx.Print(text.TrimEnd('\n'));
-            ctx.Data = new { file = path, rows = rows.Count, dropped = prb.Dropped };
+            if (prb.Truncated) ctx.Print("! файл оборван посреди последней строки — её последние значения неполны или пропущены");
+            ctx.Data = new { file = path, rows = rows.Count, dropped = prb.Dropped, truncated = prb.Truncated };
             return NexusCommandContext.Exit.Ok;
         }
 
@@ -758,7 +755,8 @@ namespace Exerussus.Nexus.Pages.App
             }
 
             ctx.Data = new { result = data, needsCompile = report.NeedsCompile, sceneDirty = report.SceneDirty, warnings = report.Warnings, lines = report.Lines };
-            return NexusCommandContext.Exit.Ok;
+            // просили сохранить, а сцена так и не сохранена — это не успех
+            return report.SceneDirty && ctx.Flag("save") ? NexusCommandContext.Exit.Failed : NexusCommandContext.Exit.Ok;
         }
     }
 }

@@ -291,6 +291,49 @@ namespace Exerussus.AppCore.Editor.Localization
             return full.StartsWith(root, StringComparison.OrdinalIgnoreCase) ? full.Substring(root.Length) : null;
         }
 
+        [Serializable]
+        private sealed class PackageJson
+        {
+            public string name;
+        }
+
+        /// <summary>
+        /// Путь в AssetDatabase: Assets — как есть; встроенный пакет лежит в <c>Packages/&lt;папка&gt;</c>, а виден как
+        /// <c>Packages/&lt;имя из package.json&gt;</c>. <c>null</c> — не ассет проекта.
+        /// </summary>
+        internal static string AssetPathOf(string relative, Dictionary<string, string> names = null)
+        {
+            names ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (relative == null) return null;
+            if (relative.StartsWith("Assets/", StringComparison.Ordinal)) return relative;
+
+            const string packages = "Packages/";
+            if (!relative.StartsWith(packages, StringComparison.Ordinal)) return null;
+
+            var slash = relative.IndexOf('/', packages.Length);
+            if (slash < 0) return null;
+
+            var folder = relative.Substring(packages.Length, slash - packages.Length);
+            if (!names.TryGetValue(folder, out var name))
+            {
+                name = null;
+                var manifest = ProjectRoot + "/" + packages + folder + "/package.json";
+                try
+                {
+                    if (System.IO.File.Exists(manifest)) name = JsonUtility.FromJson<PackageJson>(System.IO.File.ReadAllText(manifest))?.name;
+                }
+                catch (Exception e)
+                {
+                    // без имени пакета файл подхватит общий Refresh
+                    Debug.LogWarning($"[Loc] {manifest}: {e.Message}");
+                }
+
+                names[folder] = string.IsNullOrEmpty(name) ? null : name;
+            }
+
+            return names[folder] == null ? null : packages + names[folder] + relative.Substring(slash);
+        }
+
         /// <summary>Группа по пути: имя папки над файлом, а для папок phrases/Localization — ещё выше.</summary>
         private static string GroupOf(string path)
         {
@@ -320,6 +363,23 @@ namespace Exerussus.AppCore.Editor.Localization
 
         // ---------------------------------------------------------------- рантайм-список (Auto)
 
+        /// <summary>Пакеты чужих платформ в общем списке: сборку не останавливает — раньше они ехали молча.</summary>
+        internal static void WarnForeign(LocSettings settings)
+        {
+            var s = AppCoreAssets.FindNavigationSettings();
+            if (s == null || s.Platforms.Count == 0 || settings.Packages == null) return;
+
+            var active = AppPlatforms.ActiveInBuild(s);
+            var paths = new List<string>();
+            foreach (var package in settings.Packages)
+                if (package.asset != null) paths.Add(AssetDatabase.GetAssetPath(package.asset));
+                else if (!string.IsNullOrEmpty(package.streamingPath)) paths.Add("Assets/StreamingAssets/" + package.streamingPath);
+            foreach (var (path, owner) in AppPlatforms.ForeignFiles(s, AsmdefMap.Read(), paths, string.Empty))
+                if (!active.Contains(owner))
+                    Debug.LogWarning($"[Loc] Пакет {path} принадлежит платформе «{owner}», а едет и в этот билд: список пакетов общий. " +
+                                     "Чтобы не ехал — грузите его кодом платформы (Package Loading → Project) или держите вне маски пакетов.");
+        }
+
         /// <summary>
         /// Запекает пакеты каталога в настройки для <see cref="LocPackageLoading.Auto"/>: ассет .loc вне
         /// StreamingAssets — ссылкой, файл в StreamingAssets — путём. В режиме Project список очищается.
@@ -334,17 +394,20 @@ namespace Exerussus.AppCore.Editor.Localization
             if (settings.Enabled && settings.PackageLoading == LocPackageLoading.Auto)
             {
                 const string streaming = "Assets/StreamingAssets/";
+                var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var file in Collect(settings))
                 {
                     if (file.IsBase) continue;
 
                     if (file.Path.StartsWith(streaming, StringComparison.OrdinalIgnoreCase))
                     {
-                        refs.Add(new LocPackageRef { id = file.Id, streamingPath = file.Path.Substring(streaming.Length) });
+                        refs.Add(new LocPackageRef { id = file.Id, streamingPath = file.Path.Substring(streaming.Length), isMod = file.Source == LocSource.Mod });
                         continue;
                     }
 
-                    var asset = AssetDatabase.LoadAssetAtPath<TextAsset>(file.Path);
+                    // Провайдер мог отдать и готовый путь AssetDatabase: пакета из кэша в папке Packages нет.
+                    var assetPath = AssetPathOf(file.Path, names) ?? (file.Path.StartsWith("Packages/", StringComparison.Ordinal) ? file.Path : null);
+                    var asset = assetPath != null ? AssetDatabase.LoadAssetAtPath<TextAsset>(assetPath) : null;
                     if (asset == null)
                     {
                         Debug.LogWarning($"[Loc] Пакет {file.Path} не попадёт в сборку: он не ассет проекта и не в StreamingAssets. " +
@@ -352,7 +415,7 @@ namespace Exerussus.AppCore.Editor.Localization
                         continue;
                     }
 
-                    refs.Add(new LocPackageRef { id = file.Id, asset = asset });
+                    refs.Add(new LocPackageRef { id = file.Id, asset = asset, isMod = file.Source == LocSource.Mod });
                 }
             }
 
@@ -367,6 +430,7 @@ namespace Exerussus.AppCore.Editor.Localization
                 item.FindPropertyRelative("id").stringValue = refs[i].id;
                 item.FindPropertyRelative("asset").objectReferenceValue = refs[i].asset;
                 item.FindPropertyRelative("streamingPath").stringValue = refs[i].streamingPath ?? string.Empty;
+                item.FindPropertyRelative("isMod").boolValue = refs[i].isMod;
             }
 
             so.ApplyModifiedPropertiesWithoutUndo();
@@ -380,7 +444,7 @@ namespace Exerussus.AppCore.Editor.Localization
             for (var i = 0; i < a.Count; i++)
             {
                 if (a[i] == null) return false;
-                if (a[i].id != b[i].id || a[i].asset != b[i].asset || (a[i].streamingPath ?? string.Empty) != (b[i].streamingPath ?? string.Empty)) return false;
+                if (a[i].isMod != b[i].isMod || a[i].id != b[i].id || a[i].asset != b[i].asset || (a[i].streamingPath ?? string.Empty) != (b[i].streamingPath ?? string.Empty)) return false;
             }
 
             return true;

@@ -59,6 +59,17 @@ namespace Exerussus.AppCore.Analytics.Editor
             return true;
         }
 
+        /// <summary>
+        /// Файл констант построен по этому каталогу. Номер константы — место записи в каталоге: после Undo или слияния веток
+        /// (git легко сливает оба файла без конфликта) старый файл молча указывал бы на соседние записи.
+        /// </summary>
+        public static bool IsGeneratedUpToDate(AnalyticsSettings settings)
+        {
+            if (!System.IO.File.Exists(AnalyticsSettings.KeysPath)) return true;   // констант нет — путать нечего
+            var text = System.IO.File.ReadAllText(AnalyticsSettings.KeysPath);
+            return string.Equals(text.Replace("\r\n", "\n"), AnalyticsKeys.Generate(Sorted(settings.Entries)).Replace("\r\n", "\n"), StringComparison.Ordinal);
+        }
+
         /// <summary>Перегенерировать <c>AppEvents.cs</c>. true — файл изменился (будет перекомпиляция).</summary>
         public static bool Generate(AnalyticsEventEntry[] sortedEntries)
         {

@@ -109,7 +109,7 @@ namespace Exerussus.Nexus.Pages.App
 
             var choice = EditorUtility.DisplayDialogComplex("Локализация", "В таблице есть несохранённые правки.", "Сохранить", "Отмена", "Не сохранять");
             if (choice == 1) return false;
-
+            if (choice == 2) _discarded = true;
 
             // Не сохранилось (конфликт, отмена) — страница остаётся открытой: правки есть только здесь.
             return choice != 0 || Save();
@@ -117,14 +117,19 @@ namespace Exerussus.Nexus.Pages.App
 
         public void Dispose()
         {
+            BackupDraft();
             Hide();
             AssemblyReloadEvents.beforeAssemblyReload -= BackupDraft;
         }
 
-        // Перекомпиляция (Apply соседней вкладки, правка кода) стирает рабочую копию без вопроса.
+        private bool _backedUp;
+        private bool _discarded;   // «Не сохранять» — копия не нужна
+
+        // Закрытие окна и перекомпиляция (Apply соседней вкладки, правка кода) стирают рабочую копию без вопроса.
         private void BackupDraft()
         {
-            if (!Dirty || Workspace == null) return;
+            if (!Dirty || Workspace == null || _backedUp || _discarded) return;
+            _backedUp = true;
             try
             {
                 // Правки живут в сведённой таблице, по файлам их раскладывает только сохранение.
@@ -209,6 +214,7 @@ namespace Exerussus.Nexus.Pages.App
         internal void MarkDirty()
         {
             Dirty = true;
+            _discarded = false;   // закрытие отменили на другой вкладке, правки продолжаются
             _tableView.UpdateSummary();
         }
 

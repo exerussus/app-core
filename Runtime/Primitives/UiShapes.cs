@@ -90,11 +90,17 @@ namespace Exerussus.AppCore.UI
             }
         }
 
+        private const int MaxDashes = 4096;
+
         /// <summary>Пунктир от <paramref name="a"/> до <paramref name="b"/>.</summary>
         public static void Dashed(Painter2D painter, Vector2 a, Vector2 b, float dash, float gap, Color color, float width)
         {
             var length = Vector2.Distance(a, b);
             if (length <= 0f || dash <= 0f || color.a <= 0f) return;
+
+            // Неверный зазор не должен зациклить отрисовку: шаг не короче штриха, штрихов — не больше предела.
+            gap = Mathf.Max(0f, gap);
+            var count = Mathf.Min(Mathf.CeilToInt(length / (dash + gap)), MaxDashes);
 
             var dir = (b - a) / length;
             painter.strokeColor = color;
@@ -102,8 +108,9 @@ namespace Exerussus.AppCore.UI
             painter.lineCap = LineCap.Butt;
             painter.BeginPath();
 
-            for (var d = 0f; d < length; d += dash + gap)
+            for (var i = 0; i < count; i++)
             {
+                var d = i * (dash + gap);
                 painter.MoveTo(a + dir * d);
                 painter.LineTo(a + dir * Mathf.Min(d + dash, length));
             }

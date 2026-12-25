@@ -39,11 +39,22 @@ namespace Exerussus.AppCore.Editor.Build
 
         public static bool IsSite(string id) => id != null && Regex.IsMatch(id, "^[a-z0-9][a-z0-9-]{0,31}$");
 
-        /// <summary>Путь к ph: PATH, на Windows ещё %LOCALAPPDATA%\Microsoft\WindowsApps (редактор мог стартовать со старым PATH); нет — null.</summary>
-        public static string Find()
+        /// <summary>
+        /// Путь к ph: личный (<paramref name="personal"/> — файл или папка), PATH, затем обычные места — PATH редактора короче,
+        /// чем у терминала: на Windows он мог остаться старым, на macOS из Hub и Finder в нём нет ни Homebrew, ни ~/.local/bin.
+        /// Нет — null.
+        /// </summary>
+        public static string Find(string personal = null)
         {
             var windows = Path.DirectorySeparatorChar == '\\';
             var exe = windows ? "ph.exe" : "ph";
+            personal = personal?.Trim().Trim('"');
+            if (!string.IsNullOrEmpty(personal))
+            {
+                if (Directory.Exists(personal)) personal = Path.Combine(personal, exe);
+                return File.Exists(personal) ? personal : null;
+            }
+
             foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
             {
                 try
@@ -57,16 +68,25 @@ namespace Exerussus.AppCore.Editor.Build
                 }
             }
 
-            if (!windows) return null;
+            if (!windows)
+            {
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                foreach (var dir in new[] { "/usr/local/bin", "/opt/homebrew/bin", Path.Combine(home, ".local", "bin"), Path.Combine(home, ".cargo", "bin"), Path.Combine(home, "bin") })
+                {
+                    var path = Path.Combine(dir, exe);
+                    if (File.Exists(path)) return path;
+                }
+
+                return null;
+            }
+
             var apps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "WindowsApps", exe);
             return File.Exists(apps) ? apps : null;
         }
 
         public static Call Start(string ph, params string[] args)
         {
-            var line = new StringBuilder();
-            foreach (var arg in args) line.Append(line.Length == 0 ? "" : " ").Append(Quote(arg));
-            return new Call(new ProcessStartInfo(ph, line.ToString())
+            return new Call(new ProcessStartInfo(ph, CommandLine.Join(args))
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -81,14 +101,14 @@ namespace Exerussus.AppCore.Editor.Build
         internal sealed class Call : IDisposable
         {
             readonly Process _process;
-            readonly Task<string> _output;
-            readonly Task<string> _errors;
+            readonly Drain _output;
+            readonly Drain _errors;
 
             public Call(ProcessStartInfo info)
             {
                 _process = Process.Start(info) ?? throw new InvalidOperationException("ph не запустился");
-                _output = _process.StandardOutput.ReadToEndAsync();
-                _errors = _process.StandardError.ReadToEndAsync();
+                _output = new Drain(_process.StandardOutput);
+                _errors = new Drain(_process.StandardError);
             }
 
             public bool WaitForExit(int milliseconds) => _process.WaitForExit(milliseconds);
@@ -103,12 +123,43 @@ namespace Exerussus.AppCore.Editor.Build
             public string Finish(out int code)
             {
                 code = _process.ExitCode;
-                // вывод может держать дочерний ssh: без срока его не ждём
-                if (!Task.WaitAll(new Task[] { _output, _errors }, 5000)) return "";
-                return _output.Result.Trim().Length > 0 ? _output.Result : _errors.Result;
+                // Вывод может держать дочерний ssh: ждём недолго, каждый поток отдельно, и отдаём прочитанное — ответ
+                // самого ph к этому времени уже в нём.
+                var output = _output.Text(3000);
+                return output.Trim().Length > 0 ? output : _errors.Text(2000);
             }
 
             public void Dispose() => _process.Dispose();
+        }
+
+        /// <summary>Читает поток по мере поступления: прочитанное доступно и тогда, когда конец потока так и не пришёл.</summary>
+        sealed class Drain
+        {
+            readonly StringBuilder _text = new StringBuilder();
+            readonly Task _task;
+
+            public Drain(StreamReader reader) => _task = Task.Run(() => Read(reader));
+
+            void Read(StreamReader reader)
+            {
+                var buffer = new char[4096];
+                try
+                {
+                    int n;
+                    while ((n = reader.Read(buffer, 0, buffer.Length)) > 0)
+                        lock (_text) _text.Append(buffer, 0, n);
+                }
+                catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
+                {
+                    // процесс освобождён раньше, чем поток закрыл его потомок
+                }
+            }
+
+            public string Text(int milliseconds)
+            {
+                _task.Wait(milliseconds);
+                lock (_text) return _text.ToString();
+            }
         }
 
         public static PublishAnswer ParsePublish(string json)
@@ -135,25 +186,6 @@ namespace Exerussus.AppCore.Editor.Build
             catch (ArgumentException) { return null; }
         }
 
-        /// <summary>Аргумент командной строки по правилам Windows: обратные косые перед кавычкой удваиваются.</summary>
-        public static string Quote(string arg)
-        {
-            if (arg.Length > 0 && arg.IndexOfAny(new[] { ' ', '\t', '"' }) < 0) return arg;
-            var sb = new StringBuilder("\"");
-            var slashes = 0;
-            foreach (var ch in arg)
-            {
-                if (ch == '\\')
-                {
-                    slashes++;
-                    continue;
-                }
-
-                sb.Append('\\', ch == '"' ? slashes * 2 + 1 : slashes).Append(ch);
-                slashes = 0;
-            }
-
-            return sb.Append('\\', slashes * 2).Append('"').ToString();
-        }
+        public static string Quote(string arg) => CommandLine.Quote(arg);
     }
 }

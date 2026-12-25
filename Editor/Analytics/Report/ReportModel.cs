@@ -72,14 +72,27 @@ namespace Exerussus.AppCore.Analytics.Reports
         public readonly HashSet<string> Schemas = new HashSet<string>(StringComparer.Ordinal);
         public readonly List<ReportRun> Runs = new List<ReportRun>();
         public readonly List<ReportEvent> Events = new List<ReportEvent>();
-        public readonly HashSet<long> Seqs = new HashSet<long>();
+        /// <summary>Прочитанные номера событий; общий у частей сессии, разделённой сменой игрока.</summary>
+        public HashSet<long> Seqs = new HashSet<long>();
         public double Duration;
+        /// <summary>Время последнего события от начала сессии (у части сессии больше <see cref="Duration"/>).</summary>
+        public double LastTime;
         public bool Ended;
         public long Dropped;
         /// <summary>Пропуски в номерах событий (потерянные пакеты).</summary>
         public long Missing;
         /// <summary>Свойства сессии: последнее значение каждого <c>p.*</c> из заголовков.</summary>
         public readonly Dictionary<string, string> Props = new Dictionary<string, string>(StringComparer.Ordinal);
+    }
+
+    /// <summary>Заголовок пакета: то, что меняется от пакета к пакету.</summary>
+    internal sealed class ReportPacket
+    {
+        public double Order;
+        public string Profile;
+        public string Build;
+        public Dictionary<string, string> Props;
+        public ReportSession Session;
     }
 
     public sealed class ReportRun
@@ -170,6 +183,7 @@ namespace Exerussus.AppCore.Analytics.Reports
         public string Name;
         /// <summary>Событие начала (для измерений и фильтра).</summary>
         public ReportEvent BeginEvent;
+        internal ReportViews.Hit Begin;
         /// <summary>Событие конца или null (закрыт концом прогона/сессии, повторным началом).</summary>
         public ReportEvent EndEvent;
         public string Subject;
@@ -253,10 +267,18 @@ namespace Exerussus.AppCore.Analytics.Reports
         {
             if (From != null && (s.StartTime == null || s.StartTime < From)) return false;
             if (To != null && (s.StartTime == null || s.StartTime > To)) return false;
-            if (Builds.Count > 0 && !Builds.Contains(s.Build ?? string.Empty)) return false;
+            if (Builds.Count > 0 && !AcceptsBuild(s.Build ?? string.Empty)) return false;
             if (Platforms.Count > 0 && !Platforms.Contains(s.Platform ?? string.Empty)) return false;
             if (Profiles.Count > 0 && !Profiles.Contains(s.Profile ?? string.Empty)) return false;
             return true;
+        }
+
+        /// <summary>Полная версия или версия без хвоста: «1.2.0» находит и «1.2.0+abc1234».</summary>
+        private bool AcceptsBuild(string build)
+        {
+            if (Builds.Contains(build)) return true;
+            var plus = build.IndexOf('+');
+            return plus > 0 && Builds.Contains(build.Substring(0, plus));
         }
 
         public bool Accepts(ReportRun r) => Tags.Count == 0 || Tags.Contains(r.TagOrDash);
@@ -290,7 +312,17 @@ namespace Exerussus.AppCore.Analytics.Reports
         /// <summary>Данные прошлого периода той же длины (для «сравнить с прошлым периодом»); null — нет.</summary>
         public ReportData Previous;
         /// <summary>Период отчёта (UTC): начало первой и конец последней сессии.</summary>
+        /// <summary>Последние данные выгрузки — до фильтра: начало последней сессии и её конец.</summary>
+        public DateTime? LastStart;
+        public DateTime? LastData;
+
+        /// <summary>Все игроки выгрузки, до фильтра.</summary>
+        internal readonly HashSet<string> KnownProfiles = new HashSet<string>(StringComparer.Ordinal);
+
         public DateTime? PeriodFrom;
+
+        /// <summary>Начало периода сдвинуто вперёд: редкие сессии раньше него на ось времени не попадают.</summary>
+        public bool AxisCut;
         public DateTime? PeriodTo;
         public ReportOptions Options;
         public DateTime Generated;
@@ -312,6 +344,15 @@ namespace Exerussus.AppCore.Analytics.Reports
         /// <summary>Все имена полей событий по порядку: сначала из каталога, потом встреченные в данных.</summary>
         public readonly List<string> FieldNames = new List<string>();
         public readonly List<string> Warnings = new List<string>();
+
+        /// <summary>Выданный id → id, которым игрок назвался в той же сессии.</summary>
+        internal readonly Dictionary<string, string> Aliases = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        /// <summary>Первая сессия игрока; считается один раз по требованию.</summary>
+        internal Dictionary<string, ReportSession> FirstSessions;
+        internal Dictionary<string, ReportProfile> ProfilesById;
+
+        internal string PlayerOf(string profile) => profile != null && Aliases.TryGetValue(profile, out var player) ? player : profile;
 
         public IEnumerable<ReportEvent> AllEvents()
         {

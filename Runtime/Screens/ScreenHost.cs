@@ -681,6 +681,7 @@ namespace Exerussus.AppCore.Screens
             catch (Exception e)
             {
                 Debug.LogException(e);
+                await UniTask.SwitchToMainThread();   // упасть мог на чужом потоке
                 if (_released || !IsVisible || number != _showNumber) return;
                 _view.Root.style.opacity = 1f;
                 EnsureExit(message);
@@ -712,6 +713,7 @@ namespace Exerussus.AppCore.Screens
         {
             try { await task; }
             catch (Exception e) { Debug.LogException(e); }
+            await UniTask.SwitchToMainThread();
             if (!_released && IsVisible && number != _showNumber) _view.Root.style.opacity = 1f;
         }
 

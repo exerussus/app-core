@@ -49,7 +49,9 @@ namespace Exerussus.AppCore.Editor
             public string Owner;
 
             public string HostId;
-            public bool UnmountOnHide;
+
+            /// <summary>Размонтировать при скрытии. <c>null</c> — не менять (у нового фрагмента — нет).</summary>
+            public bool? UnmountOnHide;
             public bool MakeDefault;
 
             /// <summary>«Назад» страницы: <c>none</c>, <c>previous</c>, <c>page:id</c>. Пусто — не менять.</summary>
@@ -266,6 +268,9 @@ namespace Exerussus.AppCore.Editor
                 owner = ResolveOwner(options.Owner);
             }
 
+            if (options.Controller) CheckController(kind, id);
+            if (kind == ViewKind.Page) ParsePageOptions(AppCoreAssets.RequireNavigationSettings(), id, options.Back, options.Cursor, out _, out _, out _);
+
             // Платформа. У уже зарегистрированного вью без явной — остаётся прежней.
             var settings = AppCoreAssets.RequireNavigationSettings();
             var platform = options.Platform;
@@ -321,7 +326,7 @@ namespace Exerussus.AppCore.Editor
                     row.OwnerKind = owner.kind;
                     row.Owner = owner.id;
                     if (!string.IsNullOrWhiteSpace(options.HostId)) row.Host = options.HostId.Trim();
-                    row.UnmountOnHide = options.UnmountOnHide;
+                    if (options.UnmountOnHide.HasValue) row.UnmountOnHide = options.UnmountOnHide.Value;
                     return row;
                 });
                 report.Add($"✓ владелец: {KindName(owner.kind)} «{owner.id}»" + (string.IsNullOrWhiteSpace(options.HostId) ? string.Empty : $", хост «{options.HostId.Trim()}»"));
@@ -339,9 +344,17 @@ namespace Exerussus.AppCore.Editor
             return report;
         }
 
+        private static void CheckController(ViewKind kind, string id)
+        {
+            if (AppNavigation.IsReservedId(kind, id))
+                throw new AppToolException($"У вью «{id}» контроллера быть не может: он назывался бы как базовый класс {ViewCodeGenerator.BaseTypeName(kind)}. Переименуйте id.");
+        }
+
         /// <summary>Создаёт контроллер вью (если его нет), его <c>.Elements.cs</c> и обновляет фабрику.</summary>
         public static void AddController(ViewKind kind, string id, Report report)
         {
+            CheckController(kind, id);
+
             var path = AppCorePaths.ControllerPath(kind, id);
             var existed = File.Exists(path);
 
@@ -363,6 +376,14 @@ namespace Exerussus.AppCore.Editor
 
             var dir = AppCorePaths.ViewDir(kind, id);
             var registered = AppCoreAssets.GetIds(kind).Contains(id);
+            if (!registered)
+            {
+                // Папку называет имя типа, и регистр в нём ничего не значит: «Login» указал бы на файлы живого «login».
+                var settings = AppCoreAssets.FindNavigationSettings();
+                var owner = settings != null ? AppNavigation.TypeTwin(settings, kind, id) : null;
+                if (owner != null) throw new AppToolException($"Вью {kind} «{id}» нет, а папка {dir} — у «{owner}». Нужно удалить его — укажите id точно: {owner}.");
+            }
+
             if (!registered && !AssetDatabase.IsValidFolder(dir))
                 throw new AppToolException($"Вью {kind} «{id}» нет: ни в реестре, ни на диске ({dir}).");
 
@@ -467,22 +488,19 @@ namespace Exerussus.AppCore.Editor
 
         // ============================================================ свойства в реестре
 
-        /// <summary>«Назад», курсор, стартовая страница.</summary>
-        public static Report SetPageOptions(string id, string back, string cursor, bool makeDefault)
+        /// <summary>Разбор «Назад» и курсора. Отдельно от записи: создание вью проверяет их до первой правки. Цель «Назад» — любая страница, и сама эта тоже.</summary>
+        private static void ParsePageOptions(NavigationSettings s, string id, string back, string cursor, out PageBackAction? backAction, out string backTarget, out PageCursorMode? cursorMode)
         {
-            var report = new Report();
-            var s = AppRegistry.Require();
-            if (s.IndexOf(ViewKind.Page, id) < 0) throw new AppToolException($"Страница «{id}» не зарегистрирована.");
-
-            PageBackAction? backAction = null;
-            string backTarget = null;
+            backAction = null;
+            backTarget = null;
+            cursorMode = null;
             if (!string.IsNullOrWhiteSpace(back))
             {
                 var b = back.Trim();
                 if (b.StartsWith("page:", StringComparison.OrdinalIgnoreCase))
                 {
                     backTarget = b.Substring(5).Trim();
-                    if (s.IndexOf(ViewKind.Page, backTarget) < 0) throw new AppToolException($"Страница «{backTarget}» не зарегистрирована.");
+                    if (backTarget != id && s.IndexOf(ViewKind.Page, backTarget) < 0) throw new AppToolException($"Страница «{backTarget}» не зарегистрирована.");
                     backAction = PageBackAction.ToPage;
                 }
                 else if (Enum.TryParse<PageBackAction>(b, true, out var action) && action != PageBackAction.ToPage)
@@ -495,12 +513,21 @@ namespace Exerussus.AppCore.Editor
                 }
             }
 
-            PageCursorMode? cursorMode = null;
             if (!string.IsNullOrWhiteSpace(cursor))
             {
                 if (!Enum.TryParse<PageCursorMode>(cursor.Trim(), true, out var mode)) throw new AppToolException("--cursor: keep, lock или unlock");
                 cursorMode = mode;
             }
+        }
+
+        /// <summary>«Назад», курсор, стартовая страница.</summary>
+        public static Report SetPageOptions(string id, string back, string cursor, bool makeDefault)
+        {
+            var report = new Report();
+            var s = AppRegistry.Require();
+            if (s.IndexOf(ViewKind.Page, id) < 0) throw new AppToolException($"Страница «{id}» не зарегистрирована.");
+
+            ParsePageOptions(s, id, back, cursor, out var backAction, out var backTarget, out var cursorMode);
 
             if (backAction.HasValue || cursorMode.HasValue)
             {
@@ -637,6 +664,8 @@ namespace Exerussus.AppCore.Editor
                     };
 
                     var resolved = ResolveType(expected, type);
+                    for (var t = resolved; t != null; t = t.DeclaringType)
+                        if (t.IsNestedPrivate || t.IsNestedFamily) throw new AppToolException($"«{resolved.FullName}» вложен как private — фабрика контроллеров его не создаст.");
                     row.ControllerType = resolved.FullName;
                     report.Add("✓ контроллер: " + resolved.FullName);
                 }

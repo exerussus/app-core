@@ -42,6 +42,15 @@ namespace Exerussus.AppCore.Analytics.Reports
                 if (!string.IsNullOrEmpty(e.Key)) byKey[e.Key] = e;
             foreach (var s in ReportCatalog.SystemEvents) byKey[s.Key] = s;
 
+            // поля, известные каталогу: имя вне списка — обычно опечатка (пустой каталог сверять не с чем)
+            HashSet<string> fields = null;
+            if (events.Count > 0)
+            {
+                fields = new HashSet<string>(StringComparer.Ordinal) { "subject", "measure", "value" };
+                foreach (var e in byKey.Values)
+                    foreach (var f in e.Fields) fields.Add(f.Name);
+            }
+
             var views = config.EffectiveViews();
             var ids = new HashSet<string>(StringComparer.Ordinal);
             foreach (var v in config.Views)
@@ -51,7 +60,7 @@ namespace Exerussus.AppCore.Analytics.Reports
                     issues.Add(new ReportIssue(ReportIssueLevel.Error, key, "id представления: латиница, цифры, «_», до 64 символов"));
                 else if (!ids.Add(v.Id))
                     issues.Add(new ReportIssue(ReportIssueLevel.Error, key, "id представления повторяется"));
-                ValidateView(v, issues);
+                ValidateView(v, issues, fields);
             }
 
             ReportView Find(string id)
@@ -160,7 +169,22 @@ namespace Exerussus.AppCore.Analytics.Reports
             return issues;
         }
 
-        private static void ValidateView(ReportView v, List<ReportIssue> issues)
+        private static void CheckNames(string key, string what, ReportExpr expr, ReportView v, HashSet<string> fields, List<ReportIssue> issues)
+        {
+            if (fields == null) return;
+            foreach (var name in expr.Names)
+            {
+                if (name.Length == 0 || fields.Contains(name)) continue;
+                if (name[0] == '@' && (name.StartsWith("@prop.", StringComparison.Ordinal) || Array.IndexOf(ViewTypes.Dimensions, name) >= 0)) continue;
+                var known = false;
+                foreach (var c in v.Computed)
+                    if (c.Name != null && c.Name.Trim() == name) known = true;
+                if (known) continue;
+                issues.Add(new ReportIssue(ReportIssueLevel.Warning, key, $"{what}: поля «{name}» нет ни у одного события каталога (свойство с дефисом в имени — @prop['ab-test'])"));
+            }
+        }
+
+        private static void ValidateView(ReportView v, List<ReportIssue> issues, HashSet<string> fields)
         {
             var key = "view:" + v.Id;
             if (v.BadType != null)
@@ -177,11 +201,15 @@ namespace Exerussus.AppCore.Analytics.Reports
             foreach (var c in v.Computed)
             {
                 if (string.IsNullOrWhiteSpace(c.Name) || !IdPattern.IsMatch(c.Name)) issues.Add(new ReportIssue(ReportIssueLevel.Error, key, $"вычисляемое поле «{c.Name}»: имя — латиница, цифры, «_»"));
-                if (!ReportExpr.TryCompile(c.Expr, out _, out var error)) issues.Add(new ReportIssue(ReportIssueLevel.Error, key, $"вычисляемое поле «{c.Name}»: {error}"));
+                if (ReportExpr.TryCompile(c.Expr, out var computed, out var error)) CheckNames(key, $"вычисляемое поле «{c.Name}»", computed, v, fields, issues);
+                else issues.Add(new ReportIssue(ReportIssueLevel.Error, key, $"вычисляемое поле «{c.Name}»: {error}"));
             }
 
-            if (!string.IsNullOrWhiteSpace(v.Where) && !ReportExpr.TryCompile(v.Where, out _, out var whereError))
-                issues.Add(new ReportIssue(ReportIssueLevel.Error, key, "фильтр: " + whereError));
+            if (!string.IsNullOrWhiteSpace(v.Where))
+            {
+                if (ReportExpr.TryCompile(v.Where, out var whereExpr, out var whereError)) CheckNames(key, "фильтр", whereExpr, v, fields, issues);
+                else issues.Add(new ReportIssue(ReportIssueLevel.Error, key, "фильтр: " + whereError));
+            }
 
             foreach (var a in v.Aggs)
             {
@@ -194,6 +222,10 @@ namespace Exerussus.AppCore.Analytics.Reports
                     issues.Add(new ReportIssue(ReportIssueLevel.Error, key, e.Message));
                 }
             }
+
+            foreach (var a in v.Aggs)
+                if (v.EffectiveUnit == CountUnit.Events && a != null && a.Trim().Equals("share", StringComparison.OrdinalIgnoreCase))
+                    issues.Add(new ReportIssue(ReportIssueLevel.Error, key, "агрегат share: у единицы «события» нет знаменателя — выберите прогоны, сессии или игроков"));
 
             foreach (var d in v.GroupBy) CheckDim(key, d, issues);
             CheckDim(key, v.Compare, issues);

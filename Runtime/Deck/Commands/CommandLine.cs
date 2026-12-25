@@ -147,7 +147,8 @@ namespace Exerussus.AppCore.Deck
             for (int i = token.Start; i < token.End; i++)
             {
                 char c = text[i];
-                if (c == '\\' && i + 1 < token.End) { i++; c = text[i]; }
+                // Экранируются только «"» и сама черта: путь Windows в кавычках остаётся путём.
+                if (c == '\\' && i + 1 < token.End && (text[i + 1] == '"' || text[i + 1] == '\\')) c = text[++i];
                 sb.Append(c);
             }
 
@@ -195,10 +196,12 @@ namespace Exerussus.AppCore.Deck
         }
 
         /// <summary>Значение в виде токена: как есть или в кавычках с экранированием.</summary>
-        public static string Quote(string value)
-        {
-            if (!NeedsQuotes(value)) return value;
+        public static string Quote(string value) => NeedsQuotes(value) ? ForceQuote(value) : value;
 
+        /// <summary>В кавычках всегда: слово «имя=…» без них — именованный аргумент.</summary>
+        internal static string ForceQuote(string value)
+        {
+            value ??= string.Empty;
             var sb = new StringBuilder(value.Length + 2).Append('"');
             for (var i = 0; i < value.Length; i++)
             {

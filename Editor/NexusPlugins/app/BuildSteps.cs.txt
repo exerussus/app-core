@@ -65,7 +65,11 @@ namespace Exerussus.Nexus.Pages.App
                     NexusDiagnostics.Error($"Build: шаг {type.FullName} не создаётся", ex);
                 }
             }
-            list.Sort((a, b) => string.CompareOrdinal(a.Meta.Id, b.Meta.Id));
+            list.Sort((a, b) =>
+            {
+                var c = a.Meta.Order.CompareTo(b.Meta.Order);
+                return c != 0 ? c : string.CompareOrdinal(a.Meta.Id, b.Meta.Id);
+            });
             return list;
         }
 
@@ -74,6 +78,27 @@ namespace Exerussus.Nexus.Pages.App
             foreach (var d in all)
                 if (d.Meta.Id == id) return d;
             return null;
+        }
+
+        /// <summary>
+        /// Публикация стоит раньше шага, чьи файлы она должна забрать (version.json, zip): наружу уйдёт сборка без них или
+        /// с прошлыми. Порядок задаёт пользователь, поэтому это предупреждения, а не отказ.
+        /// </summary>
+        public static List<string> OrderWarnings(ProfilePipeline pipeline, List<StepDescriptor> all)
+        {
+            var warnings = new List<string>();
+            var published = "";
+            foreach (var e in pipeline.steps)
+            {
+                if (e == null || !e.enabled) continue;
+                var d = Find(all, e.id);
+                if (d == null || d.Meta.Stage != BuildStage.Post) continue;
+                if (d.Meta.Order >= BuildStepAttribute.OrderPublish) published = d.Meta.Name;
+                else if (d.Meta.Order > 0 && published.Length > 0)
+                    warnings.Add($"шаг «{published}» стоит раньше «{d.Meta.Name}» и отправит сборку без его файлов — поменяйте их местами");
+            }
+
+            return warnings;
         }
 
         /// <summary>

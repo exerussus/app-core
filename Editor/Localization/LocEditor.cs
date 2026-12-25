@@ -83,11 +83,42 @@ namespace Exerussus.AppCore.Editor.Localization
             }
         }
 
+        /// <summary>
+        /// Текст файла строгим UTF-8 (BOM распознаётся). Другая кодировка — <see cref="System.Text.DecoderFallbackException"/>, а не
+        /// молчаливая замена знаков на «�».
+        /// </summary>
+        public static string ReadText(string path)
+        {
+            using var reader = new StreamReader(path, new System.Text.UTF8Encoding(false, true), true);
+            return reader.ReadToEnd();
+        }
+
+        /// <summary>
+        /// Значения, где у языка есть формы числа, но нет основного: дробь или форма, которой не хватило, показали бы другой язык.
+        /// </summary>
+        public static List<string> MissingMain(LocTable table)
+        {
+            var list = new List<string>();
+            foreach (var entry in table.Entries)
+            foreach (var language in table.Languages)
+            {
+                if (entry.Find(language.Code) != null) continue;
+                foreach (var value in entry.Values)
+                    if (value.Text != null && LocSlots.Same(value.Language, language.Code))
+                    {
+                        list.Add($"{entry.Key} / {language.Code}");
+                        break;
+                    }
+            }
+
+            return list;
+        }
+
         /// <summary>Читает базовую таблицу с диска. <c>null</c> — нет таблицы.</summary>
         public static LocParseResult ReadBaseTable()
         {
             var path = BaseTablePath;
-            return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : LocFormat.Parse(File.ReadAllText(path));
+            return string.IsNullOrEmpty(path) || !File.Exists(path) ? null : LocFormat.Parse(ReadText(path));
         }
 
         /// <summary>
@@ -150,9 +181,16 @@ namespace Exerussus.AppCore.Editor.Localization
         /// Сводная таблица всех файлов каталога (база + пакеты), как её сведёт игра. Ошибки разбора —
         /// в <paramref name="errors"/> с путями файлов.
         /// </summary>
-        public static LocTable ReadMerged(List<string> errors = null)
+        public static LocTable ReadMerged(List<string> errors = null) => ReadMerged(errors, null);
+
+        /// <param name="warnings">Замечания разбора: на сборку не влияют.</param>
+        public static LocTable ReadMerged(List<string> errors, List<string> warnings)
         {
             var workspace = LocWorkspace.Load();
+            if (warnings != null)
+                foreach (var file in workspace.Files)
+                    foreach (var warning in file.Warnings)
+                        warnings.Add($"{file.Info.Path}, {warning}");
             if (errors != null)
                 foreach (var file in workspace.FilesWithErrors)
                     foreach (var error in file.Errors)
@@ -350,6 +388,7 @@ namespace Exerussus.AppCore.Editor.Localization
             {
                 if (LocPackageCatalog.BakeRuntimeList(settings))
                     Debug.Log("[Loc] Список пакетов в LocalizationSettings обновлён — закоммитьте изменённый ассет.");
+                LocPackageCatalog.WarnForeign(settings);
             }
             catch (System.Exception e)
             {

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Exerussus.AppCore.Internal;
 using Exerussus.AppCore.Layers;
+using Exerussus.AppCore.Localization;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -30,6 +31,21 @@ namespace Exerussus.AppCore.UI
             Cancel = cancel;
             Tone = tone;
         }
+
+        /// <summary>Тексты по ключам: перевод берётся сейчас. <paramref name="cancel"/> не задан — кнопки отмены нет.</summary>
+        public ConfirmRequest(LocKey title, LocKey body, LocKey ok, LocKey cancel = default, ConfirmTone tone = ConfirmTone.Normal)
+            : this(Loc.Get(title), Loc.Get(body), Loc.Get(ok), Loc.Get(cancel), tone) { }
+
+        /// <summary>То же с готовым текстом вопроса: <c>Loc.Format(L.ASK_BODY, …)</c>.</summary>
+        public ConfirmRequest(LocKey title, string body, LocKey ok, LocKey cancel = default, ConfirmTone tone = ConfirmTone.Normal)
+            : this(Loc.Get(title), body, Loc.Get(ok), Loc.Get(cancel), tone) { }
+
+        /// <summary>Отмена строкой: <c>null</c> — кнопки нет.</summary>
+        public ConfirmRequest(LocKey title, LocKey body, LocKey ok, string cancel, ConfirmTone tone = ConfirmTone.Normal)
+            : this(Loc.Get(title), Loc.Get(body), Loc.Get(ok), cancel, tone) { }
+
+        public ConfirmRequest(LocKey title, string body, LocKey ok, string cancel, ConfirmTone tone = ConfirmTone.Normal)
+            : this(Loc.Get(title), body, Loc.Get(ok), cancel, tone) { }
     }
 
     /// <summary>
